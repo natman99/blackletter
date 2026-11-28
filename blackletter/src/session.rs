@@ -62,6 +62,21 @@ pub fn library_path() -> Option<PathBuf> {
     ProjectDirs::from("", "", "blackletter").map(|p| p.config_dir().join("library.json"))
 }
 
+/// Where a user content pack lives: 5e-database-shaped JSON merged
+/// into the corpus at startup (`Corpus::merge_dir`). Runtime-only
+/// private data for non-SRD owned content — never committed.
+pub fn user_corpus_dir() -> Option<PathBuf> {
+    ProjectDirs::from("", "", "blackletter").map(|p| p.config_dir().join("corpus"))
+}
+
+/// Where a campaign's own content pack lives: a `corpus/` folder in
+/// the campaign root, shipped with the campaign folder so a copied or
+/// synced campaign carries its non-SRD content. Merged AFTER the
+/// system pack, so campaign rows win on duplicate indexes.
+pub fn campaign_corpus_dir(campaign_root: &Path) -> PathBuf {
+    campaign_root.join("corpus")
+}
+
 pub fn load(path: &Path) -> Session {
     std::fs::read_to_string(path)
         .ok()

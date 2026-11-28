@@ -18,7 +18,7 @@ use super::{
     item::{Equipment, EquipmentCategory},
     level::DatabaseLevel,
     race::Race,
-    reference::Edition,
+    reference::{Edition, Reference},
     spell::DatabaseSpell,
     subclass::DatabaseSubclass,
     traits::Trait as DatabaseTrait,
@@ -125,6 +125,37 @@ impl Corpus {
         anyhow::bail!("no vendored 5e-database found; set BLACKLETTER_SRD_DIR")
     }
 
+    /// Merge a content pack from `dir`: the same optional
+    /// `5e-SRD-*.json` filenames as `load`. Rows are UPSERTED by index:
+    /// a pack row with an existing index REPLACES that row in its table
+    /// (not just in the index map), otherwise it is appended — so
+    /// pickers never show a shadowed row twice.
+    ///
+    /// Two layers load at startup, in this order: the SYSTEM pack
+    /// (`~/.config/blackletter/corpus`) and the CAMPAIGN pack
+    /// (`<campaign root>/corpus`, shipped inside the campaign folder so
+    /// a copied/synced campaign carries its own non-SRD content). The
+    /// campaign layer merges last, so campaign rows win on duplicate
+    /// indexes. Runtime-only private data: NEVER commit scraped
+    /// non-SRD content into the repo — SRD is CC-BY/OGL, owned books
+    /// are not.
+    pub fn merge_dir(&mut self, dir: &Path) -> Result<()> {
+        merge_by_index(&mut self.spells, dir, "5e-SRD-Spells.json", |e| &e.index)?;
+        merge_by_index(&mut self.items, dir, "5e-SRD-Equipment.json", |e| &e.index)?;
+        merge_by_index(&mut self.feats, dir, "5e-SRD-Feats.json", |e| &e.index)?;
+        merge_by_index(&mut self.levels, dir, "5e-SRD-Levels.json", |e| &e.index)?;
+        merge_by_index(&mut self.features, dir, "5e-SRD-Features.json", |e| &e.index)?;
+        merge_by_index(&mut self.races, dir, "5e-SRD-Races.json", |e| &e.index)?;
+        merge_by_index(&mut self.subraces, dir, "5e-SRD-Subraces.json", |e| &e.index)?;
+        merge_by_index(&mut self.classes, dir, "5e-SRD-Classes.json", |e| &e.index)?;
+        merge_by_index(&mut self.subclasses, dir, "5e-SRD-Subclasses.json", |e| &e.index)?;
+        merge_by_index(&mut self.backgrounds, dir, "5e-SRD-Backgrounds.json", |e| &e.index)?;
+        merge_by_index(&mut self.traits, dir, "5e-SRD-Traits.json", |e| &e.index)?;
+        merge_by_index(&mut self.conditions, dir, "5e-SRD-Conditions.json", |e| &e.index)?;
+        self.build_indexes();
+        Ok(())
+    }
+
     fn build_indexes(&mut self) {
         let mut by_index = HashMap::new();
         macro_rules! index {
@@ -145,6 +176,29 @@ impl Corpus {
         index!(backgrounds);
         index!(traits);
         index!(conditions);
+        // Link every subclass into its class's subclass list (the
+        // level-up picker reads the class row, not the subclass table):
+        // user-pack subclasses would otherwise never be offered.
+        let mut missing: Vec<(String, Reference)> = Vec::new();
+        for s in &self.subclasses {
+            if let Some(&cp) = by_index.get(&s.class.index) {
+                let cls = &self.classes[cp];
+                if !cls.subclasses.iter().any(|r| r.index == s.index) {
+                    missing.push((
+                        cls.index.clone(),
+                        Reference {
+                            index: s.index.clone(),
+                            name: s.name.clone(),
+                            url: s.url.clone(),
+                        },
+                    ));
+                }
+            }
+        }
+        for (class_index, r) in missing {
+            let cp = by_index[&class_index];
+            self.classes[cp].subclasses.push(r);
+        }
         let mut class_levels = HashMap::new();
         for (i, l) in self.levels.iter().enumerate() {
             class_levels
@@ -272,6 +326,30 @@ fn read<T: serde::de::DeserializeOwned>(path: &Path, out: &mut Vec<T>) -> Result
     Ok(())
 }
 
+/// Read `dir/file` (optional) and UPSERT its rows into `table` by
+/// `index_of`: a row whose index already exists REPLACES it in place,
+/// otherwise it is appended. Later merges win, so the campaign layer
+/// (merged last) shadows the system pack and the SRD.
+fn merge_by_index<T>(
+    table: &mut Vec<T>,
+    dir: &Path,
+    file: &str,
+    index_of: fn(&T) -> &String,
+) -> Result<()>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let mut incoming: Vec<T> = Vec::new();
+    read(&dir.join(file), &mut incoming)?;
+    for row in incoming {
+        match table.iter().position(|e| index_of(e) == index_of(&row)) {
+            Some(i) => table[i] = row,
+            None => table.push(row),
+        }
+    }
+    Ok(())
+}
+
 #[cfg(all(test, feature = "serde"))]
 mod tests {
     use super::*;
@@ -361,6 +439,80 @@ mod tests {
             }
         }
         assert_eq!(rows, 20 * c.classes.len());
+    }
+
+    #[test]
+    fn merge_dir_adds_a_non_srd_subclass_pack() {
+        // A user content pack (same filenames, 5e-database shape) must
+        // show up in subclass tables and drive levels_for grants. The
+        // fixture is written into a throwaway temp dir — nothing
+        // outside the project is read.
+        let dir =
+            std::env::temp_dir().join(format!("blackletter-user-pack-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("5e-SRD-Subclasses.json"),
+            r#"[{"index":"test-origin","name":"Test Origin","class":{"index":"sorcerer","name":"Sorcerer","url":"/api/2014/classes/sorcerer"},"subclass_flavor":"Sorcerous Origin","desc":["probe"],"url":""}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("5e-SRD-Features.json"),
+            r#"[{"index":"test-feature","name":"Test Feature","class":{"index":"sorcerer","name":"Sorcerer","url":"/api/2014/classes/sorcerer"},"subclass":{"index":"test-origin","name":"Test Origin","url":""},"level":6,"prerequisites":[],"desc":["probe feature"],"parent":null,"features":[],"url":""}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("5e-SRD-Levels.json"),
+            r#"[{"level":6,"ability_score_bonuses":0,"prof_bonus":0,"features":[{"index":"test-feature","name":"Test Feature","url":"/api/2014/features/test-feature"}],"spellcasting":null,"index":"test-origin-6","class":{"index":"sorcerer","name":"Sorcerer","url":"/api/2014/classes/sorcerer"},"subclass":{"index":"test-origin","name":"Test Origin","url":""},"url":""}]"#,
+        )
+        .unwrap();
+        let mut c = corpus();
+        let before = (c.subclasses.len(), c.features.len(), c.levels.len());
+        c.merge_dir(&dir).expect("user pack merges");
+        assert_eq!(c.subclasses.len(), before.0 + 1);
+        assert!(c.has_index("test-origin"));
+        let rows = c.levels_for("sorcerer", Some("test-origin"));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].level, 6);
+        assert!(c.feature("test-feature").is_some());
+        // The pack subclass must be linked into its class row so the
+        // level-up picker offers it (plan_level_up reads class.subclasses).
+        let sorc = c.class("sorcerer").expect("sorcerer class");
+        assert!(sorc.subclasses.iter().any(|r| r.index == "test-origin"));
+        // SRD tables are untouched otherwise (and the test pack must
+        // not accidentally read the real ~/.config user pack).
+        assert!(!c.has_index("clockwork-soul"), "no pack leak");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn merge_dir_campaign_layer_wins_on_duplicate_index() {
+        // Two pack layers (system, then campaign): a row sharing an
+        // index is UPSERTED — the last-merged layer replaces it in the
+        // table, so pickers never show the row twice.
+        let tag = std::process::id();
+        let sys = std::env::temp_dir().join(format!("bl_pack_sys_{tag}"));
+        let camp = std::env::temp_dir().join(format!("bl_pack_camp_{tag}"));
+        for (dir, name) in [(&sys, "System Chef"), (&camp, "Campaign Chef")] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(
+                dir.join("5e-SRD-Feats.json"),
+                format!(
+                    r#"[{{"index":"chef","name":"{name}","prerequisites":[],"desc":["probe"],"url":""}}]"#
+                ),
+            )
+            .unwrap();
+        }
+        let mut c = corpus();
+        let before = c.feats.len();
+        c.merge_dir(&sys).expect("system pack merges");
+        assert_eq!(c.feats.len(), before + 1);
+        c.merge_dir(&camp).expect("campaign pack merges");
+        assert_eq!(c.feats.len(), before + 1, "campaign layer must not duplicate the row");
+        let chefs: Vec<_> = c.feats.iter().filter(|f| f.index == "chef").collect();
+        assert_eq!(chefs.len(), 1);
+        assert_eq!(chefs[0].name, "Campaign Chef");
+        std::fs::remove_dir_all(&sys).ok();
+        std::fs::remove_dir_all(&camp).ok();
     }
 
     #[test]

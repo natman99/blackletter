@@ -43,7 +43,19 @@ fn main() {
         // 4.1); a missing corpus only disables the pickers, never the app.
         let corpus = blackletter_types::database::corpus::Corpus::load_vendored()
             .ok()
-            .map(std::sync::Arc::new);
+            .map(|mut corpus| {
+                // User content pack (non-SRD owned content, runtime-only):
+                // upserted into the SRD tables so subclass pickers and
+                // level grants see it. A campaign-level pack layers on
+                // top of this one (RootView::refresh_campaign_corpus).
+                // A malformed pack is reported but never blocks startup.
+                if let Some(dir) = session::user_corpus_dir()
+                    && let Err(e) = corpus.merge_dir(&dir)
+                {
+                    eprintln!("user corpus pack not loaded: {e:#}");
+                }
+                std::sync::Arc::new(corpus)
+            });
         // The custom-content library (Task 4.3) is the second content
         // source: cached on disk, merged into every picker.
         let library = session::library_path()

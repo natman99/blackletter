@@ -58,8 +58,13 @@ pub struct RootView {
     focus_handle: FocusHandle,
     session: Session,
     session_path: Option<PathBuf>,
-    /// The SRD corpus, loaded once at startup; `None` disables the pickers.
+    /// The effective corpus: base (vendored SRD + system pack) with the
+    /// open campaign's `corpus/` layer merged on top (campaign rows win
+    /// on duplicate indexes). `None` disables the pickers.
     corpus: Option<Arc<Corpus>>,
+    /// The corpus before the campaign layer, kept so switching
+    /// campaigns rebuilds the effective corpus instead of stacking.
+    corpus_base: Option<Corpus>,
     /// The custom-content library (plan Task 4.3), loaded at startup and
     /// saved on every change; every sheet view shares this one entity.
     library: Entity<Library>,
@@ -84,17 +89,13 @@ impl RootView {
     ) -> Self {
         let library = cx.new(|_| library);
         let mode = session.mode.into();
-        let status = if corpus.is_some() {
-            None
-        } else {
-            Some("SRD corpus not found — pickers disabled".into())
-        };
-        Self {
+        let mut view = Self {
             mode,
-            status,
+            status: None,
             focus_handle: cx.focus_handle(),
             session,
             session_path,
+            corpus_base: corpus.as_ref().map(|c| (**c).clone()),
             corpus,
             library,
             library_path,
@@ -102,7 +103,51 @@ impl RootView {
             sheet: None,
             wizard: None,
             picker: None,
+        };
+        // The session's campaign may ship a `corpus/` pack; merge it on
+        // top of the base so a reopened campaign restores its content.
+        if let Err(e) = view.refresh_campaign_corpus() {
+            eprintln!("campaign corpus pack not loaded: {e}");
         }
+        if view.corpus.is_none() {
+            view.status = Some("SRD corpus not found — pickers disabled".into());
+        }
+        view
+    }
+
+    /// Rebuild the effective corpus from the base plus the open
+    /// campaign's `corpus/` folder (merged last: campaign rows win on
+    /// duplicate indexes). Returns the pack's error text when the merge
+    /// failed; the base corpus stays usable either way.
+    fn refresh_campaign_corpus(&mut self) -> Result<(), String> {
+        let Some(root) = self.session.campaign.clone() else {
+            self.corpus = self.corpus_base.clone().map(Arc::new);
+            return Ok(());
+        };
+        let dir = crate::session::campaign_corpus_dir(&root);
+        if !dir.is_dir() {
+            self.corpus = self.corpus_base.clone().map(Arc::new);
+            return Ok(());
+        }
+        // With no vendored SRD the campaign pack still loads on its own.
+        let mut corpus = self.corpus_base.clone().unwrap_or_default();
+        match corpus.merge_dir(&dir) {
+            Ok(()) => {
+                self.corpus = Some(Arc::new(corpus));
+                Ok(())
+            }
+            Err(e) => {
+                self.corpus = self.corpus_base.clone().map(Arc::new);
+                Err(format!("{e:#}"))
+            }
+        }
+    }
+
+    /// The effective corpus (base + campaign layer). Read by tests; the
+    /// views hold their own clones.
+    #[allow(dead_code)]
+    pub fn corpus(&self) -> Option<&Arc<Corpus>> {
+        self.corpus.as_ref()
     }
 
     /// The shared custom-content library entity (plan Task 4.3).
@@ -602,13 +647,26 @@ impl RootView {
         let campaign = crate::campaign::Campaign { root: path.clone() };
         self.session.campaign = Some(path);
         self.save_session();
+        // The campaign may ship a `corpus/` pack: rebuild the effective
+        // corpus (base + campaign layer) before the views come back. A
+        // broken pack is reported but never blocks opening the campaign.
+        let corpus_note = match self.refresh_campaign_corpus() {
+            Ok(()) if self.session.campaign.as_deref().is_some_and(|root| {
+                crate::session::campaign_corpus_dir(root).is_dir()
+            }) =>
+            {
+                " (+ campaign corpus)".to_string()
+            }
+            Ok(()) => String::new(),
+            Err(e) => format!(" (campaign corpus not loaded: {e})"),
+        };
         // The mode views are campaign-scoped: rebuild them lazily so the new
         // campaign's docs (and their save dirs) take over.
         self.dungeon = None;
         self.sheet = None;
         self.set_status(
             format!(
-                "opened campaign {} — {} sheets, {} dungeons",
+                "opened campaign {} — {} sheets, {} dungeons{corpus_note}",
                 campaign.meta().name,
                 campaign.list_characters().len(),
                 campaign.list_dungeons().len()
@@ -623,6 +681,10 @@ impl RootView {
             Ok(campaign) => {
                 self.session.campaign = Some(path);
                 self.save_session();
+                // A fresh campaign has no `corpus/` pack, but dropping
+                // any previous campaign's layer here keeps the
+                // effective corpus honest.
+                let _ = self.refresh_campaign_corpus();
                 self.set_status(format!("created campaign {}", campaign.meta().name), cx);
             }
             Err(e) => self.set_status(format!("could not create campaign: {e}"), cx),
@@ -839,12 +901,38 @@ mod tests {
         assert!(cx.read(|cx| root.read(cx).session.campaign.is_none()));
 
         // A real campaign folder opens and is remembered in the session.
+        // Its `corpus/` pack layers onto the corpus (campaign wins).
         crate::campaign::Campaign::create(dir.clone()).unwrap();
+        std::fs::create_dir_all(dir.join("corpus")).unwrap();
+        std::fs::write(
+            dir.join("corpus").join("5e-SRD-Feats.json"),
+            r#"[{"index":"probe-feat","name":"Probe Feat","prerequisites":[],"desc":["probe"],"url":""}]"#,
+        )
+        .unwrap();
         root.update(cx, |view, cx| view.open_campaign(dir.clone(), cx));
         assert_eq!(
             cx.read(|cx| root.read(cx).session.campaign.clone()),
             Some(dir.clone())
         );
+        assert!(
+            cx.read(|cx| root.read(cx).corpus()
+                .is_some_and(|c| c.feats.iter().any(|f| f.index == "probe-feat"))),
+            "campaign corpus pack must merge on open"
+        );
+
+        // Switching to a campaign without a pack drops the layer — the
+        // effective corpus is rebuilt from the base, never stacked.
+        let dir2 =
+            std::env::temp_dir().join(format!("bl_open_campaign_{}_two", std::process::id()));
+        crate::campaign::Campaign::create(dir2.clone()).unwrap();
+        root.update(cx, |view, cx| view.open_campaign(dir2.clone(), cx));
+        assert!(
+            cx.read(|cx| root.read(cx)
+                .corpus()
+                .map_or(true, |c| c.feats.iter().all(|f| f.index != "probe-feat"))),
+            "campaign corpus layer must not leak into other campaigns"
+        );
         let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 }
