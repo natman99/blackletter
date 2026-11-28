@@ -250,6 +250,27 @@ properties etc. — the gap is form UI + parsing, not engine. Ordered by cheapne
 - Sequencing note (checked before starting 5.2): 5.2 creates no debt against
   this roadmap — 4.4a–d are orthogonal, and 4.4e consumes 5.2's structures.
 
+### Task 4.6 — Two-layer user corpus (system + campaign) — DONE (2026-11-28)
+**Why (user ruling 2026-11-28):** a campaign bundle should carry everything it needs —
+copy/sync the campaign folder and the non-SRD corpus rides along, so another machine
+(or another player) never has to scrape or place a corpus by hand.
+- Two pack layers, both attempted when present, merged in order: SYSTEM
+  (`~/.config/blackletter/corpus`, unchanged) then CAMPAIGN
+  (`<campaign root>/corpus/`, `session::campaign_corpus_dir`).
+- `Corpus::merge_user` → `merge_dir`, now UPSERT-by-index (`merge_by_index`):
+  a pack row with an existing index replaces the row in the table (not just the
+  index map), so shadowed rows never appear twice in pickers. Last layer merged
+  wins → campaign > system > SRD.
+- `RootView` keeps `corpus_base` (vendored + system) and rebuilds the effective
+  `Arc<Corpus>` on every `open_campaign`/`new_campaign`/startup-with-session —
+  switching campaigns never stacks or leaks a previous campaign's layer.
+  A campaign pack that fails to parse is reported in the status line but never
+  blocks opening the campaign; with no vendored SRD the campaign pack still
+  loads on its own.
+- Tests: `merge_dir_campaign_layer_wins_on_duplicate_index` (types) and the
+  extended `open_campaign_reports_happy_and_error_paths` (app: merge on open,
+  drop on switch).
+
 ## Phase 5 — Character creation wizard + level-up
 
 ### Task 5.1 — New-character wizard — DONE (2026-11-23)
@@ -335,3 +356,4 @@ blackletter_cli/ blackletter_scripting/   # untouched
 2. Windows: build `--tests` for `x86_64-pc-windows-gnu` every phase; full wine test run from Phase 2 on, once per phase at the end.
 3. Live: launch under `timeout`, locate window via `niri msg windows`, `grim` screenshot, vision-check both modes; keyboard recipes handed to the user (keys can't be injected into gpui).
 - STATUS (2026-11-24, live UI batch + ASI, 17feba1): 13-item live-bug batch DONE (expand-desc viewer on enter / rename→e, class-info popup + first-class demark + CLASS_CTX keys, ctrl-p character picker, charge usage via space + `charge_meter()` name parsing at import, hardened removal shift-d×2/shift-m, help-text reconciliation, stale spell_slot pruning, skipped-ASI re-offer via `asi_offered`). ASI batch DONE: `asi_view.rs` standalone overlay (six score rows, bumped values in highlight green, points-left readout — budget concept ready for wizard point-buy; PHB 2-total/+2-per-stat/cap-20 enforced in-view; j/k +/-/r/enter/escape), feat picker ASI row (`add_asi_row`, index "asi" intercepted in on_pick), apply = one undo snapshot raising `base`. gpui lessons: overlay entities whose callbacks re-enter the parent MUST own focus + their own on_action handlers (picker pattern) — parent cx.listener → child.finish → cb → parent.update = "cannot update while already being updated" panic; `esc` is not a gpui keysym (tests use `escape`). 71/71 bin + 127/127 types green.
+- STATUS (2026-11-27, ASI picker consolidation): the level-up overlay's own "ability boost" ASI step is DELETED — steps are now HP → subclass? → confirm only. When a level grants an ASI the outcome flags `asi_granted` and the sheet chains the FEAT picker (leading with the synthetic ASI row → the `asi_view` menu, the one with `15 → 17` rendering and h/l bumping — `h`/`l` added as decrease/increase, `+`/`-` kept as aliases). The level is held in `SheetView::pending_levelup` and NOTHING touches the sheet until the feat-or-ASI decision lands: cancelling the chained picker or the ASI menu cancels the whole level-up (fixes the incomplete-character-improvements bug). `finish_level_up` commits level+HP+subclass+grants+feat-or-ASI in ONE undo snapshot; feat pick moved out of `apply_pick` into the chain (duplicate feat aborts the commit). 72/72 bin green.
