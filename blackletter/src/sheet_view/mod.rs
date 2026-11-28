@@ -244,6 +244,15 @@ enum ProfKind {
     Weapon(WeaponProf),
 }
 
+/// A level-up confirmed in the overlay but not yet applied: the ASI
+/// decision (feat or ability bumps) has to land first, and cancelling
+/// it drops this so the sheet is never left half-improved.
+struct PendingLevelUp {
+    class_pos: usize,
+    hp_gain: i64,
+    subclass: Option<(String, String)>,
+}
+
 pub struct SheetView {
     doc: SheetDoc,
     /// The campaign's `characters/` dir for first-saves of new sheets.
@@ -271,6 +280,9 @@ pub struct SheetView {
     /// The class-detail popup opened by enter on the Basic tab.
     class_info: Option<Entity<ClassInfoView>>,
     asi: Option<Entity<AsiView>>,
+    /// A level-up that granted an ASI, waiting on the feat-or-ASI
+    /// decision before anything touches the sheet (see `on_levelup_done`).
+    pending_levelup: Option<PendingLevelUp>,
     /// Row whose full description is expanded for reading (enter toggles).
     expanded: Option<(Section, usize)>,
     /// Row armed for deletion by the two-keystroke `D` confirm.
@@ -312,6 +324,7 @@ impl SheetView {
             form: None,
             class_info: None,
             asi: None,
+            pending_levelup: None,
             expanded: None,
             armed_delete: None,
             roll_log: Vec::new(),
@@ -609,21 +622,11 @@ impl SheetView {
         };
         let cl = &self.doc.character.classes.classes[self.class_sel];
         let label = format!("{} {}", cl.class, cl.get_level());
-        let scores = &self.doc.character.ability_scores;
-        let bases = [
-            scores.str.base,
-            scores.dex.base,
-            scores.con.base,
-            scores.int.base,
-            scores.wis.base,
-            scores.cha.base,
-        ];
         let sheet = cx.entity().downgrade();
         let view = cx.new(|cx| {
             crate::levelup_view::LevelUpView::new(
                 plan,
                 label,
-                bases,
                 move |outcome, window, cx| {
                     sheet
                         .update(cx, |v, cx| v.on_levelup_done(outcome, window, cx))
@@ -638,8 +641,12 @@ impl SheetView {
         cx.notify();
     }
 
-    /// The level-up overlay's answer: apply the plan to the sheet in one
-    /// undo snapshot, then chain the feat picker if the ASI was swapped.
+    /// The level-up overlay's answer. When the level grants an ASI the
+    /// sheet is NOT touched yet: the feat picker (leading with the ASI
+    /// row, which opens the ASI menu) must resolve the feat-or-ASI
+    /// decision first — cancelling that chain cancels the whole
+    /// level-up, so a character can never end up with an unspent ASI.
+    /// Without an ASI the level applies in one undo snapshot.
     fn on_levelup_done(
         &mut self,
         outcome: crate::levelup_view::LevelUpOutcome,
@@ -653,22 +660,147 @@ impl SheetView {
         self.levelup = None;
         let crate::levelup_view::LevelUpOutcome::Apply {
             hp_gain,
-            asi,
             subclass,
-            feat_instead_of_asi,
-            asi_offered,
+            asi_granted,
         } = outcome
         else {
             self.report("level-up cancelled", cx);
             cx.notify();
             return;
         };
-        let Some(corpus) = self.corpus.clone() else {
+        self.pending_levelup = Some(PendingLevelUp {
+            class_pos: self.class_sel,
+            hp_gain,
+            subclass,
+        });
+        if asi_granted {
+            self.open_levelup_feat_picker(window, cx);
             cx.notify();
             return;
+        }
+        self.finish_level_up(None, &[], cx);
+    }
+
+    /// The chained feat picker for a level-up that granted an ASI. It
+    /// leads with the synthetic ASI row; cancelling it cancels the
+    /// whole level-up (the sheet has not been touched yet).
+    fn open_levelup_feat_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(corpus) = self.corpus.clone() else {
+            self.pending_levelup = None;
+            self.report("SRD corpus not found — level-up aborted", cx);
+            return;
         };
-        let class_pos = self.class_sel;
-        let sub = subclass.clone();
+        let lib = self.library.read(cx).clone();
+        let sheet = cx.entity().downgrade();
+        let picker = cx.new(|cx| {
+            Picker::new(
+                crate::picker::PickKind::Feat,
+                corpus,
+                Some(&lib),
+                move |outcome, window, cx| {
+                    sheet
+                        .update(cx, |v, cx| v.on_levelup_feat_pick(outcome, window, cx))
+                        .ok();
+                },
+                cx,
+            )
+        });
+        picker.update(cx, |p, _| p.add_asi_row());
+        self.picker = Some(picker.clone());
+        window.focus(&picker.read(cx).focus_handle(cx), cx);
+        self.report(
+            "level up: pick a feat or the ASI row (esc cancels the level-up)",
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn on_levelup_feat_pick(
+        &mut self,
+        outcome: PickerOutcome,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.picker = None;
+        window.focus(&self.focus_handle, cx);
+        match outcome {
+            PickerOutcome::Chosen(index) if index == "asi" => {
+                // The synthetic ASI row: swap the feat picker for the
+                // ASI menu (budget of 2, PHB rules).
+                self.open_levelup_asi_menu(2, window, cx);
+            }
+            PickerOutcome::Chosen(index) => self.finish_level_up(Some(&index), &[], cx),
+            PickerOutcome::Cancelled => {
+                self.pending_levelup = None;
+                self.report("level-up cancelled (the ASI/feat decision is required)", cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// ASI menu chained from a level-up's feat picker. Its answer
+    /// completes (or cancels) the pending level-up.
+    fn open_levelup_asi_menu(&mut self, budget: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let scores = self.doc.character.ability_scores.clone();
+        let sheet = cx.entity().downgrade();
+        let view = cx.new(|cx| {
+            crate::asi_view::AsiView::new(
+                &scores,
+                budget,
+                move |outcome, window, cx| {
+                    sheet
+                        .update(cx, |v, cx| v.on_levelup_asi_done(outcome, window, cx))
+                        .ok();
+                },
+                cx,
+            )
+        });
+        self.asi = Some(view.clone());
+        let fh = view.read(cx).focus_handle.clone();
+        window.focus(&fh, cx);
+        self.report("ASI: j/k score, h/l bump, enter applies, esc cancels the level-up", cx);
+        cx.notify();
+    }
+
+    fn on_levelup_asi_done(
+        &mut self,
+        outcome: AsiOutcome,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.asi = None;
+        window.focus(&self.focus_handle, cx);
+        match outcome {
+            AsiOutcome::Apply(deltas) => self.finish_level_up(None, &deltas, cx),
+            AsiOutcome::Cancelled => {
+                self.pending_levelup = None;
+                self.report("level-up cancelled (ASI not spent)", cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Commit the pending level-up in ONE undo snapshot: level, HP,
+    /// subclass, class grants, PB/slot resync, plus the feat OR the ASI
+    /// distribution. Any failure (bad class slot, duplicate feat)
+    /// aborts the whole thing — the sheet stays untouched.
+    fn finish_level_up(
+        &mut self,
+        feat_index: Option<&str>,
+        asi: &[(Score, i64)],
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self.pending_levelup.take() else {
+            return;
+        };
+        let Some(corpus) = self.corpus.clone() else {
+            self.report("SRD corpus not found — level-up aborted", cx);
+            return;
+        };
+        let class_pos = pending.class_pos;
+        let sub = pending.subclass.clone();
+        let feat_index = feat_index.map(ToString::to_string);
+        let asi = asi.to_vec();
         let res = self.doc.try_edit(|c| {
             let plan = crate::levelup_view::LevelUpView::plan_for(&corpus, c, class_pos)
                 .ok_or(())?
@@ -676,14 +808,25 @@ impl SheetView {
             if !c.apply_level_up(
                 class_pos,
                 &plan,
-                hp_gain,
+                pending.hp_gain,
                 &asi,
                 sub.as_ref().map(|(i, n)| (i.as_str(), n.as_str())),
             ) {
                 return Err(());
             }
             if let Some((i, _)) = &sub {
-                c.grant_subclass_features(&corpus, &plan.class_index, i, plan.new_level);
+                c.grant_subclass_features(class_pos, &corpus, &plan.class_index, i, plan.new_level);
+            }
+            if let Some(idx) = &feat_index {
+                let db = corpus.feats.iter().find(|f| f.index == *idx).ok_or(())?;
+                let feat = blackletter_types::sheet::feat::Feat::try_from_database(db.clone());
+                if c.has_grant(&feat.name) {
+                    return Err(());
+                }
+                c.add_feat(feat.clone());
+                // Provenance: the ledger records the feat swap too, so
+                // a level-down revokes it alongside the level.
+                c.tag_level_feat(class_pos, plan.new_level, &feat.name);
             }
             c.sync_proficiency_bonus();
             c.sync_spell_slots();
@@ -698,24 +841,18 @@ impl SheetView {
                         "{} is level {} (+{} HP, PB {})",
                         cl.class,
                         cl.get_level(),
-                        hp_gain,
+                        pending.hp_gain,
                         c.skills.proficiency_bonus
                     ),
                     cx,
                 );
             }
-            Err(_) => self.report("level-up could not be applied", cx),
+            Err(_) => self.report(
+                "level-up not applied (feat already granted or plan failed)",
+                cx,
+            ),
         }
         cx.notify();
-        if res.is_ok() && (feat_instead_of_asi || asi_offered) {
-            // The feat picker doubles as the ASI decision menu: it leads
-            // with an ASI row so the swap is reversible and a skipped
-            // ASI is never silently lost.
-            self.open_picker(crate::picker::PickKind::Feat, window, cx);
-            if let Some(p) = &self.picker {
-                p.update(cx, |p, _| p.add_asi_row());
-            }
-        }
     }
 
     /// Multiclass: add a second class at level 1 (plan Task 5.2). The
@@ -913,12 +1050,43 @@ impl SheetView {
                 return Err(());
             }
             class.level.0 = next;
+            // Level-down provenance: the ledger says exactly what the
+            // level being left gave (HP, features, ASI bumps, swap
+            // feat) — revoke all of it. No entry (pre-ledger sheet or
+            // a level granted outside the flow) revokes nothing but is
+            // reported honestly.
+            let revoked = if delta < 0 {
+                c.revoke_level_grants(self.class_sel, next + 1)
+            } else {
+                None
+            };
             c.sync_proficiency_bonus();
             c.sync_spell_slots();
-            Ok(())
+            Ok(revoked)
         });
         match changed {
-            Ok(()) => {
+            Ok(Some(grant)) => {
+                let c = &self.doc.character;
+                let name = c.classes.classes[self.class_sel].class.to_string();
+                let lvl = c.classes.classes[self.class_sel].level.0;
+                let mut parts: Vec<String> = vec![format!("HP -{}", grant.hp)];
+                parts.extend(grant.deltas.iter().map(|(s, n)| format!("{s:?} -{n}")));
+                for f in grant.feature_names.iter().chain(&grant.subclass_feature_names) {
+                    parts.push(format!("feature {f}"));
+                }
+                if let Some(f) = &grant.feat {
+                    parts.push(format!("feat {f}"));
+                }
+                self.report(
+                    format!(
+                        "{name} is level {lvl} (PB {}; revoked: {})",
+                        c.skills.proficiency_bonus,
+                        parts.join(", ")
+                    ),
+                    cx,
+                );
+            }
+            Ok(None) => {
                 let c = &self.doc.character;
                 let name = c.classes.classes[self.class_sel].class.to_string();
                 let lvl = c.classes.classes[self.class_sel].level.0;
@@ -1682,15 +1850,7 @@ impl SheetView {
         self.picker = None;
         window.focus(&self.focus_handle, cx);
         match outcome {
-            PickerOutcome::Chosen(index) => {
-                if index == "asi" {
-                    // The synthetic ASI row: swap the feat picker for
-                    // the ASI menu (budget of 2, PHB rules).
-                    self.open_asi_menu(2, window, cx);
-                    return;
-                }
-                self.apply_pick(kind, &index, cx);
-            }
+            PickerOutcome::Chosen(index) => self.apply_pick(kind, &index, cx),
             PickerOutcome::Cancelled => self.report("picker closed", cx),
         }
         cx.notify();
@@ -2224,6 +2384,16 @@ impl SheetView {
 
     fn abilities_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = &self.doc.character;
+        // Provenance (Phase 2): how much of each base came from ASI
+        // bumps on the level-up ledger.
+        let asi_total = |score: &Score| -> i64 {
+            c.level_grants
+                .iter()
+                .flat_map(|g| g.deltas.iter())
+                .filter(|(s, _)| s == score)
+                .map(|(_, n)| *n)
+                .sum()
+        };
         self.scrollable(div())
             .flex()
             .flex_col()
@@ -2235,13 +2405,19 @@ impl SheetView {
                     .enumerate()
                     .map(|(i, score)| {
                         let base = c.ability_scores.get(score).base;
+                        let from_asi = asi_total(score);
                         self.row(
                             i,
                             format!(
-                                "{:<14} {:>3}  ({:+})",
+                                "{:<14} {:>3}  ({:+}){}",
                                 format!("{score}"),
                                 base,
-                                c.ability_modifier_for(*score)
+                                c.ability_modifier_for(*score),
+                                if from_asi > 0 {
+                                    format!("  [ASI +{from_asi}]")
+                                } else {
+                                    String::new()
+                                }
                             ),
                             cx,
                         )
@@ -3089,55 +3265,6 @@ impl SheetView {
         cx.notify();
     }
 
-    /// Standalone ASI menu (budget points to spread, PHB caps): opened
-    /// from the feat picker's ASI row. The same budget readout shape the
-    /// wizard's point-buy should reuse later.
-    fn open_asi_menu(&mut self, budget: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let scores = self.doc.character.ability_scores.clone();
-        let sheet = cx.entity().downgrade();
-        let view = cx.new(|cx| {
-            crate::asi_view::AsiView::new(
-                &scores,
-                budget,
-                move |outcome, window, cx| {
-                    sheet
-                        .update(cx, |v, cx| v.on_asi_done(outcome, window, cx))
-                        .ok();
-                },
-                cx,
-            )
-        });
-        self.asi = Some(view.clone());
-        let fh = view.read(cx).focus_handle.clone();
-        window.focus(&fh, cx);
-        self.report("ASI: j/k score, +/- bump, enter applies, esc cancels", cx);
-        cx.notify();
-    }
-
-    fn on_asi_done(&mut self, outcome: AsiOutcome, window: &mut Window, cx: &mut Context<Self>) {
-        self.asi = None;
-        window.focus(&self.focus_handle, cx);
-        match outcome {
-            AsiOutcome::Apply(deltas) => {
-                let res: Result<(), ()> = self.doc.try_edit(|c| {
-                    for (score, n) in &deltas {
-                        c.ability_scores.get_mut(score).base += n;
-                    }
-                    Ok(())
-                });
-                if res.is_ok() {
-                    let parts: Vec<String> =
-                        deltas.iter().map(|(s, n)| format!("{s:?} +{n}")).collect();
-                    self.report(format!("ASI applied: {}", parts.join(", ")), cx);
-                } else {
-                    self.report("ASI could not be applied", cx);
-                }
-            }
-            AsiOutcome::Cancelled => self.report("ASI cancelled", cx),
-        }
-        cx.notify();
-    }
-
     /// Full SRD-ish text for a grant: stored Custom/Desc effects first,
     /// then the corpus entry by name as a fallback.
     fn grant_desc(&self, grant: &str) -> String {
@@ -3302,7 +3429,10 @@ impl SheetView {
         cx.notify();
     }
 
-    /// `M`: drop the selected class from a multiclass (never the only one).
+    /// `M`: drop a class from a multiclass. The FIRST class is never
+    /// removable (it's the original class everything keys off — D&D
+    /// multiclassing has no "delete your starting class" rule), and
+    /// only ever the SELECTED class, never a neighbor.
     fn on_remove_class(&mut self, _: &RemoveClass, _: &mut Window, cx: &mut Context<Self>) {
         if self.picker.is_some()
             || self.levelup.is_some()
@@ -3321,9 +3451,20 @@ impl SheetView {
             return;
         }
         let i = self.class_sel.min(n - 1);
-        let removed = self
-            .doc
-            .try_edit(|c| Ok::<_, ()>(c.classes.classes.remove(i)));
+        if i == 0 {
+            self.report(
+                "can't remove the first class — select a later class to remove it",
+                cx,
+            );
+            return;
+        }
+        let removed = self.doc.try_edit(|c| {
+            let cl = c.classes.classes.remove(i);
+            // Ledger integrity: entries for the removed class drop and
+            // every higher slot shifts down.
+            c.shift_class_pos_after_removal(i);
+            Ok::<_, ()>(cl)
+        });
         match removed {
             Ok(cl) => {
                 self.doc.character.sync_spell_slots();
@@ -4069,9 +4210,26 @@ mod tests {
                 "champion level-3 feature granted"
             );
         });
-        // L3 -> L4: HP enter; ASI step: row 0 (STR) is selected, two
-        // bumps, confirm.
-        cx.simulate_keystrokes(window.into(), "= enter = = enter enter");
+        // L3 -> L4: HP enter, confirm enter — the ASI level chains the
+        // feat picker (ASI row first) and the sheet stays untouched
+        // until the feat-or-ASI decision lands.
+        cx.simulate_keystrokes(window.into(), "= enter enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!(
+                v.doc.character.classes[0].get_level(),
+                3,
+                "the level is held until the ASI/feat decision"
+            );
+            assert_eq!(
+                v.picker.as_ref().unwrap().read(cx).row_indexes()[0],
+                "asi",
+                "the chained picker leads with the ASI row"
+            );
+        });
+        // Pick the ASI row: the ASI menu opens; `l` bumps STR twice.
+        cx.simulate_keystrokes(window.into(), "enter l l enter");
         cx.run_until_parked();
         cx.read(|cx| {
             let c = &view.read(cx).doc().character;
@@ -4081,34 +4239,39 @@ mod tests {
     }
 
     #[gpui::test]
-    fn level_up_asi_can_swap_for_a_feat_and_chains_the_picker(cx: &mut TestAppContext) {
+    fn level_up_feat_pick_applies_level_and_feat_in_one_snapshot(cx: &mut TestAppContext) {
         let (window, root) = open_sheet_with(cx, Some(test_corpus()));
         let view = sheet(cx, &root);
-        // Two quick levels first (no corpus-free path here: the overlay
-        // drives everything once a corpus is loaded).
         cx.simulate_keystrokes(window.into(), "= enter enter");
         cx.run_until_parked();
         cx.simulate_keystrokes(window.into(), "= enter enter enter");
         cx.run_until_parked();
-        // L4: HP enter, ASI step: `f` swaps the ASI for a feat, enter,
-        // confirm.
-        cx.simulate_keystrokes(window.into(), "= enter f enter enter");
+        // L4: the feat picker chains open; pick the first feat row
+        // (row 1, under the ASI row) — picker movement is arrows,
+        // printables go to the filter field.
+        cx.simulate_keystrokes(window.into(), "= enter enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "down enter");
         cx.run_until_parked();
         cx.read(|cx| {
             let v = view.read(cx);
             let c = &v.doc.character;
-            assert_eq!(c.classes[0].get_level(), 4);
+            assert_eq!(c.classes[0].get_level(), 4, "level applied with the feat");
             assert_eq!(
                 c.ability_scores.str.base, 10,
                 "no ASI bumps with feat chosen"
             );
-            assert!(v.picker.is_some(), "the feat picker chained open");
-            assert_eq!(
-                v.picker.as_ref().unwrap().read(cx).row_indexes()[0],
-                "asi",
-                "the chained picker leads with the ASI row so the swap \
-                 is reversible"
-            );
+            assert_eq!(c.feats.len(), 1, "the picked feat landed");
+        });
+        // One ctrl-z walks level + feat back together.
+        let hp0 = cx.read(|cx| view.read(cx).doc().character.health.max);
+        cx.simulate_keystrokes(window.into(), "ctrl-z");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!(v.doc().character.classes[0].get_level(), 3);
+            assert!(v.doc().character.feats.is_empty(), "undo took the feat too");
+            assert!(v.doc().character.health.max < hp0, "undo took the HP too");
         });
     }
 
@@ -4116,21 +4279,21 @@ mod tests {
     fn asi_menu_offers_two_points_capped_per_stat_and_applies(cx: &mut TestAppContext) {
         let (window, root) = open_sheet_with(cx, Some(test_corpus()));
         let view = sheet(cx, &root);
-        // Walk to L4 and skip the ASI step entirely: the picker chains
-        // open with the ASI row so the points are never silently lost.
+        // Walk to L4: the ASI level chains the feat picker open with
+        // the ASI row, so the points are never silently lost.
         cx.simulate_keystrokes(window.into(), "= enter enter");
         cx.run_until_parked();
         cx.simulate_keystrokes(window.into(), "= enter enter enter");
         cx.run_until_parked();
-        cx.simulate_keystrokes(window.into(), "= enter enter enter");
+        cx.simulate_keystrokes(window.into(), "= enter enter");
         cx.run_until_parked();
         cx.read(|cx| {
             let v = view.read(cx);
-            assert_eq!(v.doc.character.classes[0].get_level(), 4);
+            assert_eq!(v.doc.character.classes[0].get_level(), 3, "held for the decision");
             assert_eq!(
                 v.picker.as_ref().unwrap().read(cx).row_indexes()[0],
                 "asi",
-                "a skipped ASI re-offers itself through the picker"
+                "the ASI level offers the ASI row through the picker"
             );
         });
         // Pick the ASI row: the standalone menu opens.
@@ -4138,53 +4301,229 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.read(|cx| view.read(cx).asi.is_some()));
         // Three bumps on STR: the third is refused (max +2 per stat).
-        cx.simulate_keystrokes(window.into(), "+ + +");
+        cx.simulate_keystrokes(window.into(), "l l l");
         cx.run_until_parked();
         cx.read(|cx| {
             let asi = view.read(cx).asi.as_ref().unwrap().read(cx);
             assert_eq!(asi.deltas(), vec![(Score::Str, 2)], "PHB +2 cap");
         });
         // Splitting past the budget is refused too.
-        cx.simulate_keystrokes(window.into(), "j +");
+        cx.simulate_keystrokes(window.into(), "j l");
         cx.run_until_parked();
         cx.read(|cx| {
             let asi = view.read(cx).asi.as_ref().unwrap().read(cx);
             assert_eq!(asi.deltas(), vec![(Score::Str, 2)], "budget of 2 total");
         });
+        // `h` takes a bump back off the selected score (walk `k` back
+        // to STR first — `j` had moved selection to DEX).
+        cx.simulate_keystrokes(window.into(), "k h");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let asi = view.read(cx).asi.as_ref().unwrap().read(cx);
+            assert_eq!(asi.deltas(), vec![(Score::Str, 1)], "h decreases");
+        });
         // Reset, split 1/1, apply.
-        cx.simulate_keystrokes(window.into(), "r + j + enter");
+        cx.simulate_keystrokes(window.into(), "r l j l enter");
         cx.run_until_parked();
         cx.read(|cx| {
             let v = view.read(cx);
             assert!(v.asi.is_none(), "the menu closed on confirm");
             let c = &v.doc.character;
+            assert_eq!(c.classes[0].get_level(), 4, "the level applied with the ASI");
             assert_eq!(c.ability_scores.str.base, 11);
             assert_eq!(c.ability_scores.dex.base, 11);
         });
     }
 
     #[gpui::test]
-    fn asi_menu_escape_cancels(cx: &mut TestAppContext) {
+    fn cancelling_the_chained_asi_menu_cancels_the_whole_level_up(cx: &mut TestAppContext) {
         let (window, root) = open_sheet_with(cx, Some(test_corpus()));
         let view = sheet(cx, &root);
         cx.simulate_keystrokes(window.into(), "= enter enter");
         cx.run_until_parked();
         cx.simulate_keystrokes(window.into(), "= enter enter enter");
         cx.run_until_parked();
-        cx.simulate_keystrokes(window.into(), "= enter enter enter");
+        let hp0 = cx.read(|cx| view.read(cx).doc().character.health.max);
+        // L3 -> L4: the feat picker chains; pick the ASI row.
+        cx.simulate_keystrokes(window.into(), "= enter enter");
         cx.run_until_parked();
-        cx.simulate_keystrokes(window.into(), "enter"); // pick the ASI row
+        cx.simulate_keystrokes(window.into(), "enter");
         cx.run_until_parked();
         assert!(cx.read(|cx| view.read(cx).asi.is_some()));
+        // Esc in the ASI menu cancels the ENTIRE level-up: an
+        // incomplete character improvement must not land on the sheet.
         cx.simulate_keystrokes(window.into(), "escape");
         cx.run_until_parked();
         cx.read(|cx| {
             let v = view.read(cx);
             assert!(v.asi.is_none(), "esc closes the ASI menu");
-            assert_eq!(
-                v.doc.character.ability_scores.str.base, 10,
-                "cancelling changes nothing"
+            assert!(v.pending_levelup.is_none(), "the pending level-up was dropped");
+            let c = &v.doc.character;
+            assert_eq!(c.classes[0].get_level(), 3, "the level was NOT applied");
+            assert_eq!(c.health.max, hp0, "HP untouched");
+            assert_eq!(c.ability_scores.str.base, 10, "no bumps");
+        });
+    }
+
+    #[gpui::test]
+    fn level_down_revokes_asi_bumps_from_the_ledger(cx: &mut TestAppContext) {
+        let (window, root) = open_sheet_with(cx, Some(test_corpus()));
+        let view = sheet(cx, &root);
+        // Walk to L4 taking the ASI: +2 STR via the chained menu.
+        cx.simulate_keystrokes(window.into(), "= enter enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "= enter enter enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "= enter enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "enter l l enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let c = &view.read(cx).doc().character;
+            assert_eq!(c.ability_scores.str.base, 12);
+            assert_eq!(c.level_grants.len(), 3, "one entry per level entered");
+        });
+        // `-` down from 4: the ledger revokes exactly the L4 bumps.
+        cx.simulate_keystrokes(window.into(), "-");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let c = &view.read(cx).doc().character;
+            assert_eq!(c.classes[0].get_level(), 3);
+            assert_eq!(c.ability_scores.str.base, 10, "ASI bumps revoked");
+            assert!(c.level_grants.len() == 2, "only the L4 entry was consumed");
+        });
+        // `-` again (L3, no ASI level): nothing else changes.
+        cx.simulate_keystrokes(window.into(), "-");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let c = &view.read(cx).doc().character;
+            assert_eq!(c.classes[0].get_level(), 2);
+            assert_eq!(c.ability_scores.str.base, 10);
+        });
+    }
+
+    #[gpui::test]
+    fn level_down_revokes_an_asi_swap_feat(cx: &mut TestAppContext) {
+        let (window, root) = open_sheet_with(cx, Some(test_corpus()));
+        let view = sheet(cx, &root);
+        // Walk to L4 taking a FEAT instead of the bumps.
+        cx.simulate_keystrokes(window.into(), "= enter enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "= enter enter enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "= enter enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "down enter");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).doc().character.feats.len()), 1);
+        // `-` down from 4: the ledger's feat is revoked with the level.
+        cx.simulate_keystrokes(window.into(), "-");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let c = &view.read(cx).doc().character;
+            assert_eq!(c.classes[0].get_level(), 3);
+            assert!(c.feats.is_empty(), "the ASI-swap feat was revoked");
+            assert!(c.level_grants.iter().all(|g| g.level != 4));
+        });
+    }
+
+    #[gpui::test]
+    fn level_down_revokes_hp_and_granted_features(cx: &mut TestAppContext) {
+        let (window, root) = open_sheet_with(cx, Some(test_corpus()));
+        let view = sheet(cx, &root);
+        let hp0 = cx.read(|cx| view.read(cx).doc().character.health.max);
+        // L1 -> L2: Action Surge (with its charge meter) + fixed HP.
+        cx.simulate_keystrokes(window.into(), "= enter enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let c = &view.read(cx).doc().character;
+            assert_eq!(c.classes[0].get_level(), 2);
+            assert!(c.health.max > hp0);
+            assert!(c.features.inner.iter().any(|f| f.name.contains("Action Surge")));
+        });
+        // `-`: HP and the level-2 feature come back off.
+        cx.simulate_keystrokes(window.into(), "-");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let c = &view.read(cx).doc().character;
+            assert_eq!(c.classes[0].get_level(), 1);
+            assert_eq!(c.health.max, hp0, "the level's HP was revoked");
+            assert!(
+                !c.features.inner.iter().any(|f| f.name.contains("Action Surge")),
+                "the granted feature was revoked"
             );
+            assert!(!c.meters.meters.contains_key("Action Surge (1 use)"));
+        });
+    }
+
+    #[gpui::test]
+    fn the_first_class_can_never_be_removed(cx: &mut TestAppContext) {
+        let (window, root) = open_sheet_with(cx, Some(test_corpus()));
+        let view = sheet(cx, &root);
+        // Give the sheet a multiclass directly (wizard second, with one
+        // ledgered level of its own).
+        view.update(cx, |v, _| {
+            let mut w = v.doc.character.classes.classes[0].clone();
+            w.set_class("wizard");
+            w.set_level(1);
+            w.subclass = String::new();
+            v.doc.character.classes.classes.push(w);
+            v.doc.character.level_grants.push(blackletter_types::sheet::LevelGrant {
+                class_pos: 1,
+                class_index: "wizard".into(),
+                level: 1,
+                hp: 6,
+                feature_names: vec!["Spellcasting: Wizard".into()],
+                subclass_feature_names: Vec::new(),
+                deltas: Vec::new(),
+                feat: None,
+            });
+        });
+        // `M` with the FIRST class selected: refused, stack intact.
+        view.update(cx, |v, _| v.class_sel = 0);
+        cx.simulate_keystrokes(window.into(), "M");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!(v.doc().character.classes.classes.len(), 2, "first class kept");
+            assert_eq!(v.doc().character.level_grants.len(), 1, "ledger untouched");
+        });
+        // `M` with the SECOND class selected: removed, and its ledger
+        // entries drop with it.
+        view.update(cx, |v, _| v.class_sel = 1);
+        cx.simulate_keystrokes(window.into(), "M");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            let c = &v.doc().character;
+            assert_eq!(c.classes.classes.len(), 1, "the multiclass class was removed");
+            assert_eq!(c.classes.classes[0].class.to_string(), "Fighter");
+            assert!(c.level_grants.iter().all(|g| g.class_pos == 0));
+            assert!(c.level_grants.iter().all(|g| g.class_index != "wizard"));
+        });
+    }
+
+    #[gpui::test]
+    fn cancelling_the_chained_feat_picker_cancels_the_whole_level_up(cx: &mut TestAppContext) {
+        let (window, root) = open_sheet_with(cx, Some(test_corpus()));
+        let view = sheet(cx, &root);
+        cx.simulate_keystrokes(window.into(), "= enter enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "= enter enter enter");
+        cx.run_until_parked();
+        let hp0 = cx.read(|cx| view.read(cx).doc().character.health.max);
+        cx.simulate_keystrokes(window.into(), "= enter enter");
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).picker.is_some()));
+        cx.simulate_keystrokes(window.into(), "escape");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(v.picker.is_none(), "esc closes the picker");
+            assert!(v.pending_levelup.is_none(), "the pending level-up was dropped");
+            let c = &v.doc.character;
+            assert_eq!(c.classes[0].get_level(), 3, "the level was NOT applied");
+            assert_eq!(c.health.max, hp0, "HP untouched");
         });
     }
 

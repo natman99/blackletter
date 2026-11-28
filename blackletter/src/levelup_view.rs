@@ -3,10 +3,14 @@
 //! The engine (`blackletter_types::sheet::levelup`) computes the plan;
 //! this view walks the player through the choices the plan cannot make
 //! for them: HP gain (fixed or rolled), the subclass at the class's
-//! archetype level, ASI distribution (or the 2014 feat variant), then a
-//! confirm. Picker-shaped: its own key context (`LevelUp`) so sheet
-//! chords never leak in, and the owner paints it over a scrim. The
-//! owner applies the outcome through one undo snapshot.
+//! archetype level, then a confirm. The ASI decision is NOT made here:
+//! when the level grants one, the outcome flags `asi_granted` and the
+//! owner chains the feat picker (which leads with an ASI row opening
+//! the ASI menu) — the level only applies once that decision lands,
+//! so a level-up can never strand an unspent ASI. Picker-shaped: its
+//! own key context (`LevelUp`) so sheet chords never leak in, and the
+//! owner paints it over a scrim. The owner applies the outcome through
+//! one undo snapshot.
 
 use gpui::{
     App, Context, FocusHandle, Focusable, KeyBinding, Render, Window, actions, div, prelude::*,
@@ -14,7 +18,7 @@ use gpui::{
 
 use blackletter_types::database::corpus::Corpus;
 use blackletter_types::sheet::levelup::{LevelUpPlan, plan_level_up, roll_hp_gain};
-use blackletter_types::sheet::{Character, Score};
+use blackletter_types::sheet::Character;
 
 pub const LEVELUP_CTX: &str = "LevelUp";
 
@@ -25,15 +29,12 @@ actions!(
         LevelUpUp,
         LevelUpDown,
         LevelUpRoll,
-        LevelUpFeatToggle,
-        LevelUpBump,
-        LevelUpUnbump,
+        LevelUpFixed,
         LevelUpCancel
     ]
 );
 
-/// Keys the overlay answers. `+`/`-` here are ASI bumps — the sheet's
-/// section-aware adjusters live in a different key context.
+/// Keys the overlay answers.
 #[must_use]
 pub fn levelup_keys() -> Vec<KeyBinding> {
     let ctx = Some(LEVELUP_CTX);
@@ -44,11 +45,7 @@ pub fn levelup_keys() -> Vec<KeyBinding> {
         KeyBinding::new("j", LevelUpDown, ctx),
         KeyBinding::new("down", LevelUpDown, ctx),
         KeyBinding::new("r", LevelUpRoll, ctx),
-        KeyBinding::new("f", LevelUpFeatToggle, ctx),
-        KeyBinding::new("+", LevelUpBump, ctx),
-        KeyBinding::new("=", LevelUpBump, ctx),
-        KeyBinding::new("-", LevelUpUnbump, ctx),
-        KeyBinding::new("_", LevelUpUnbump, ctx),
+        KeyBinding::new("f", LevelUpFixed, ctx),
         KeyBinding::new("escape", LevelUpCancel, ctx),
     ]
 }
@@ -57,13 +54,12 @@ pub fn levelup_keys() -> Vec<KeyBinding> {
 pub enum LevelUpOutcome {
     Apply {
         hp_gain: i64,
-        asi: Vec<(Score, i64)>,
         subclass: Option<(String, String)>,
-        feat_instead_of_asi: bool,
-        /// True when this level granted an ASI that the user neither
-        /// spent nor swapped for a feat — the sheet re-offers it via the
-        /// feat picker's ASI row so it can't be silently lost.
-        asi_offered: bool,
+        /// True when this level granted an ASI. The owner must then
+        /// chain the feat picker (ASI row first) and only apply the
+        /// level once a feat or ASI distribution is chosen — cancelling
+        /// that chain cancels the whole level-up.
+        asi_granted: bool,
     },
     Cancelled,
 }
@@ -75,19 +71,8 @@ type OutcomeFn = Box<dyn FnMut(LevelUpOutcome, &mut Window, &mut App) + Send>;
 enum Step {
     Hp,
     Subclass,
-    Asi,
     Confirm,
 }
-
-const SCORE_LABELS: [&str; 6] = ["STR", "DEX", "CON", "INT", "WIS", "CHA"];
-const SCORE_KEYS: [Score; 6] = [
-    Score::Str,
-    Score::Dex,
-    Score::Con,
-    Score::Int,
-    Score::Wis,
-    Score::Cha,
-];
 
 pub struct LevelUpView {
     plan: LevelUpPlan,
@@ -100,12 +85,6 @@ pub struct LevelUpView {
     use_roll: bool,
     /// Subclass step: selection into `plan.subclass_options`.
     sub_sel: usize,
-    /// ASI step: +1 per point onto the six bases; `feat_instead` swaps
-    /// the whole ASI for a feat (2014 variant rule).
-    bases: [i64; 6],
-    alloc: [i64; 6],
-    asi_sel: usize,
-    feat_instead: bool,
     focus_handle: FocusHandle,
     on_outcome: Option<OutcomeFn>,
 }
@@ -134,16 +113,12 @@ impl LevelUpView {
     pub fn new(
         plan: LevelUpPlan,
         label: String,
-        bases: [i64; 6],
         on_outcome: impl FnMut(LevelUpOutcome, &mut Window, &mut App) + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut steps = vec![Step::Hp];
         if !plan.subclass_options.is_empty() {
             steps.push(Step::Subclass);
-        }
-        if plan.asi_points > 0 {
-            steps.push(Step::Asi);
         }
         steps.push(Step::Confirm);
         Self {
@@ -154,10 +129,6 @@ impl LevelUpView {
             rolled: None,
             use_roll: false,
             sub_sel: 0,
-            bases,
-            alloc: [0; 6],
-            asi_sel: 0,
-            feat_instead: false,
             focus_handle: cx.focus_handle(),
             on_outcome: Some(Box::new(on_outcome)),
         }
@@ -170,35 +141,9 @@ impl LevelUpView {
         }
     }
 
-    fn asi_spent(&self) -> i64 {
-        self.alloc.iter().sum()
-    }
-
     fn roll(&mut self) {
         self.rolled = Some(roll_hp_gain(&self.plan));
         self.use_roll = true;
-    }
-
-    fn bump(&mut self) {
-        if self.feat_instead || self.asi_spent() >= i64::from(self.plan.asi_points) {
-            return;
-        }
-        let i = self.asi_sel;
-        if self.bases[i] + self.alloc[i] < 30 {
-            self.alloc[i] += 1;
-        }
-    }
-
-    fn unbump(&mut self) {
-        let i = self.asi_sel;
-        self.alloc[i] = self.alloc[i].saturating_sub(1);
-    }
-
-    fn toggle_feat(&mut self) {
-        self.feat_instead = !self.feat_instead;
-        if self.feat_instead {
-            self.alloc = [0; 6];
-        }
     }
 
     fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -215,23 +160,11 @@ impl LevelUpView {
         } else {
             None
         };
-        let asi: Vec<(Score, i64)> = if self.feat_instead {
-            Vec::new()
-        } else {
-            self.alloc
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| **n > 0)
-                .map(|(i, n)| (SCORE_KEYS[i], *n))
-                .collect()
-        };
         cb(
             LevelUpOutcome::Apply {
                 hp_gain: self.hp_gain(),
-                asi: asi.clone(),
                 subclass,
-                feat_instead_of_asi: self.feat_instead,
-                asi_offered: self.plan.asi_points > 0 && !self.feat_instead && asi.is_empty(),
+                asi_granted: self.plan.asi_points > 0,
             },
             window,
             cx,
@@ -245,15 +178,9 @@ impl LevelUpView {
     }
 
     fn move_sel(&mut self, delta: isize) {
-        match self.steps[self.step] {
-            Step::Subclass => {
-                let n = self.plan.subclass_options.len().max(1) as isize;
-                self.sub_sel = (self.sub_sel as isize + delta).rem_euclid(n) as usize;
-            }
-            Step::Asi => {
-                self.asi_sel = (self.asi_sel as isize + delta).rem_euclid(6) as usize;
-            }
-            _ => {}
+        if self.steps[self.step] == Step::Subclass {
+            let n = self.plan.subclass_options.len().max(1) as isize;
+            self.sub_sel = (self.sub_sel as isize + delta).rem_euclid(n) as usize;
         }
     }
 
@@ -261,7 +188,6 @@ impl LevelUpView {
         match step {
             Step::Hp => "hit points",
             Step::Subclass => "subclass",
-            Step::Asi => "ability boost",
             Step::Confirm => "confirm",
         }
     }
@@ -347,46 +273,6 @@ impl Render for LevelUpView {
                     .child(div().flex().flex_col().children(rows))
                     .child("enter continues")
             }
-            Step::Asi => {
-                let rows: Vec<_> = SCORE_LABELS
-                    .iter()
-                    .enumerate()
-                    .map(|(i, label)| {
-                        let bumped = self.alloc[i] > 0;
-                        let text = format!("{label} {}", self.bases[i]);
-                        div()
-                            .id(("asi-row", i))
-                            .px_2()
-                            .rounded_sm()
-                            .flex()
-                            .gap_1()
-                            .when(i == self.asi_sel, |d| d.bg(gpui::rgb(0x35_35_48)))
-                            .when(i != self.asi_sel, |d| d.text_color(gpui::rgb(0x8a_90_b0)))
-                            .child(text)
-                            // Changed scores read in the highlight color,
-                            // matching the standalone ASI menu.
-                            .when(bumped, |d| {
-                                d.child(
-                                    div()
-                                        .text_color(gpui::rgb(0x8f_c8_6a))
-                                        .child(format!("(+{})", self.alloc[i])),
-                                )
-                            })
-                    })
-                    .collect();
-                let left = i64::from(self.plan.asi_points) - self.asi_spent();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(if self.feat_instead {
-                        "FEAT instead of ASI (f switches back)".to_string()
-                    } else {
-                        format!("+/- adjust · {left} point(s) left · f takes a feat instead")
-                    })
-                    .child(div().flex().flex_col().children(rows))
-                    .child("enter continues")
-            }
             Step::Confirm => {
                 let mut lines = vec![
                     format!("{} -> level {}", self.label, self.plan.new_level),
@@ -397,14 +283,11 @@ impl Render for LevelUpView {
                 {
                     lines.push(format!("subclass: {name}"));
                 }
-                if self.feat_instead {
-                    lines.push("ASI -> feat (picked after)".into());
-                } else {
-                    for (i, n) in self.alloc.iter().enumerate() {
-                        if *n > 0 {
-                            lines.push(format!("{} +{}", SCORE_LABELS[i], n));
-                        }
-                    }
+                if self.plan.asi_points > 0 {
+                    lines.push(format!(
+                        "ASI: pick a feat or ability bumps after ({} point(s))",
+                        self.plan.asi_points
+                    ));
                 }
                 if !self.plan.feature_names.is_empty() {
                     lines.push(format!("grants: {}", self.plan.feature_names.join(", ")));
@@ -460,25 +343,9 @@ impl Render for LevelUpView {
                 this.roll();
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &LevelUpFeatToggle, _window, cx| {
-                // `f` is step-aware: on the HP step it means "fixed"
-                // (undo a misclicked roll); only the ASI step treats it
-                // as the feat-swap toggle. Without this, pressing f at
-                // the HP step silently armed a feat and opened the feat
-                // picker after confirm — even at levels with no ASI.
-                match this.steps[this.step] {
-                    Step::Hp => this.use_roll = false,
-                    Step::Asi => this.toggle_feat(),
-                    _ => {}
-                }
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &LevelUpBump, _window, cx| {
-                this.bump();
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &LevelUpUnbump, _window, cx| {
-                this.unbump();
+            .on_action(cx.listener(|this, _: &LevelUpFixed, _window, cx| {
+                // `f` reverts a rolled HP gain to the fixed value.
+                this.use_roll = false;
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &LevelUpCancel, window, cx| {

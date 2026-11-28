@@ -11,7 +11,7 @@ use crate::sheet::AbilityScores;
 use crate::sheet::class::ClassType;
 use crate::sheet::feature::Feature;
 use crate::sheet::source::Source;
-use crate::sheet::{Character, Score};
+use crate::sheet::{Character, LevelGrant, Score};
 
 /// What the next level grants for one class in the stack.
 #[derive(Debug, Clone, PartialEq)]
@@ -185,6 +185,7 @@ impl Character {
         self.health.max += hp_gain;
         self.health.current += hp_gain;
 
+        let mut granted: Vec<String> = Vec::new();
         for name in &plan.feature_names {
             if !self.has_grant(name) {
                 let effects = plan
@@ -199,20 +200,30 @@ impl Character {
                     source: Some(Source::Single("SRD (2014)".into())),
                     effects,
                 });
+                granted.push(name.clone());
             }
         }
         for (score, n) in asi {
-            let scores: &mut AbilityScores = &mut self.ability_scores;
-            let s = match score {
-                Score::Str => &mut scores.str,
-                Score::Dex => &mut scores.dex,
-                Score::Con => &mut scores.con,
-                Score::Int => &mut scores.int,
-                Score::Wis => &mut scores.wis,
-                Score::Cha => &mut scores.cha,
-            };
+            let s = self.ability_scores.get_mut(score);
             s.base = (s.base + n).min(30);
         }
+        // Provenance ledger: record what this level actually gave, so a
+        // level-down can revoke it exactly (rolled HP and feat swaps are
+        // not reconstructible from the level number). Re-record (not
+        // append) keeps a re-applied level idempotent; the feat tag is
+        // patched in by the caller that owns the corpus lookup.
+        self.level_grants
+            .retain(|g| !(g.class_pos == class_pos && g.level == plan.new_level));
+        self.level_grants.push(LevelGrant {
+            class_pos,
+            class_index: plan.class_index.clone(),
+            level: plan.new_level,
+            hp: hp_gain,
+            feature_names: granted,
+            subclass_feature_names: Vec::new(),
+            deltas: asi.to_vec(),
+            feat: None,
+        });
         // The sheet's derived numbers ride the new level: proficiency
         // bonus (off total level) and spell-slot tables (off caster
         // level, pact kept separate).
@@ -223,18 +234,23 @@ impl Character {
 
     /// Grant the chosen subclass's prose features (levels up to
     /// `level`). Needs the corpus, so it's a separate step from
-    /// `apply_level_up` to keep the sheet corpus-free.
+    /// `apply_level_up` to keep the sheet corpus-free. Features granted
+    /// at exactly `level` are recorded on that level's ledger entry so
+    /// a level-down can revoke them.
     pub fn grant_subclass_features(
         &mut self,
+        class_pos: usize,
         corpus: &Corpus,
         class_index: &str,
         subclass_index: &str,
         level: i64,
     ) {
+        let mut at_this_level: Vec<String> = Vec::new();
         for row in corpus.levels_for(class_index, Some(subclass_index)) {
             if i64::from(row.level) > level {
                 continue;
             }
+            let exact = i64::from(row.level) == level;
             for f in &row.features {
                 if let Some(f) = corpus.feature(&f.index)
                     && !self.has_grant(&f.name)
@@ -246,8 +262,19 @@ impl Character {
                         source: Some(Source::Single("SRD (2014)".into())),
                         effects,
                     });
+                    if exact {
+                        at_this_level.push(f.name.clone());
+                    }
                 }
             }
+        }
+        if !at_this_level.is_empty()
+            && let Some(g) = self
+                .level_grants
+                .iter_mut()
+                .find(|g| g.class_pos == class_pos && g.level == level)
+        {
+            g.subclass_feature_names.extend(at_this_level);
         }
     }
 }
@@ -301,6 +328,139 @@ mod tests {
     }
 
     #[test]
+    fn level_grant_ledger_revokes_hp_features_and_asi() {
+        let corpus = corpus();
+        let mut c = fighter(0);
+        // Walk to level 4, taking +2 STR at the ASI level.
+        let hp0 = c.health.max;
+        for _ in 1..4 {
+            let lvl = c.classes[0].get_level();
+            let plan = plan_level_up(&corpus, &ClassType::Fighter, lvl, Some(""), 0).unwrap();
+            let asi: Vec<(Score, i64)> = if plan.asi_points > 0 {
+                vec![(Score::Str, 2)]
+            } else {
+                vec![]
+            };
+            assert!(c.apply_level_up(0, &plan, plan.hp_fixed, &asi, None));
+        }
+        assert_eq!(c.ability_scores.str.base, 12);
+        assert_eq!(c.level_grants.len(), 3, "one entry per level entered");
+        // Revoke L4: ASI bumps back off, L4 HP off, entry consumed.
+        let hp4 = c.health.max;
+        let g = c.revoke_level_grants(0, 4).expect("ledger entry");
+        assert_eq!(g.deltas, vec![(Score::Str, 2)]);
+        assert_eq!(c.ability_scores.str.base, 10);
+        assert_eq!(c.health.max, hp4 - g.hp, "the level's HP was revoked");
+        assert_eq!(c.level_grants.len(), 2);
+        // Revoke L2: the Action Surge feature (and its charge meter)
+        // came off with the level.
+        let g2 = c.revoke_level_grants(0, 2).expect("ledger entry");
+        assert!(
+            g2.feature_names.iter().any(|f| f.contains("Action Surge")),
+            "the level-2 feature is on the ledger"
+        );
+        assert!(
+            !c.features
+                .inner
+                .iter()
+                .any(|f| f.name.contains("Action Surge")),
+            "and off the sheet after revoke"
+        );
+        assert!(!c.meters.meters.contains_key("Action Surge (1 use)"));
+        // A second revoke honestly reports nothing.
+        assert!(c.revoke_level_grants(0, 2).is_none());
+        assert!(c.revoke_level_grants(1, 2).is_none(), "class_pos is keyed");
+        assert!(c.health.max > hp0, "L3's HP is still in");
+    }
+
+    #[test]
+    fn subclass_features_record_on_the_level_that_granted_them() {
+        let corpus = corpus();
+        let mut c = fighter(0);
+        for lvl in 1..3 {
+            let plan = plan_level_up(&corpus, &ClassType::Fighter, lvl, Some(""), 0).unwrap();
+            let sub_pick = plan
+                .subclass_options
+                .first()
+                .map(|(i, n)| (i.as_str(), n.as_str()));
+            assert!(c.apply_level_up(0, &plan, plan.hp_fixed, &[], sub_pick));
+            if lvl == 2 {
+                c.grant_subclass_features(0, &corpus, "fighter", "champion", 3);
+            }
+        }
+        // Champion's level-3 feature sits on the L3 entry only.
+        let g3 = c.level_grants.iter().find(|g| g.level == 3).unwrap();
+        assert!(
+            g3.subclass_feature_names
+                .iter()
+                .any(|f| f.contains("Improved Critical")),
+            "granted at exactly level 3"
+        );
+        assert!(
+            c.revoke_level_grants(0, 3)
+                .expect("L3 entry")
+                .subclass_feature_names
+                .iter()
+                .any(|f| f.contains("Improved Critical"))
+        );
+        assert!(
+            !c.features
+                .inner
+                .iter()
+                .any(|f| f.name.contains("Improved Critical")),
+            "the subclass feature was revoked with its level"
+        );
+    }
+
+    #[test]
+    fn asi_feat_tag_revokes_with_the_level() {
+        let corpus = corpus();
+        let mut c = fighter(0);
+        for _ in 1..4 {
+            let lvl = c.classes[0].get_level();
+            let plan = plan_level_up(&corpus, &ClassType::Fighter, lvl, Some(""), 0).unwrap();
+            assert!(c.apply_level_up(0, &plan, plan.hp_fixed, &[], None));
+        }
+        c.add_feat(crate::sheet::feat::Feat {
+            name: "Grappler".into(),
+            ..Default::default()
+        });
+        c.tag_level_feat(0, 4, "Grappler");
+        let g = c.revoke_level_grants(0, 4).expect("ledger entry");
+        assert_eq!(g.feat.as_deref(), Some("Grappler"));
+        assert!(c.feats.is_empty(), "the ASI-swap feat was revoked");
+    }
+
+    #[test]
+    fn class_removal_shifts_the_ledger() {
+        let corpus = corpus();
+        let mut c = fighter(0);
+        // Two classes: fighter levels and a wizard level at class_pos 1.
+        for _ in 1..3 {
+            let lvl = c.classes[0].get_level();
+            let plan = plan_level_up(&corpus, &ClassType::Fighter, lvl, Some(""), 0).unwrap();
+            assert!(c.apply_level_up(0, &plan, plan.hp_fixed, &[], None));
+        }
+        c.classes.classes.push(crate::sheet::class::Class {
+            class: ClassType::Wizard,
+            ..c.classes.classes[0].clone()
+        });
+        c.classes.classes[1].set_level(1);
+        c.classes.classes[1].subclass = String::new();
+        let wplan = plan_level_up(&corpus, &ClassType::Wizard, 1, Some(""), 0).unwrap();
+        assert!(c.apply_level_up(1, &wplan, wplan.hp_fixed, &[], None));
+        // Remove the FIRST class: its entries drop and the wizard's
+        // shift down to class_pos 0 (the UI blocks this case; the
+        // engine stays honest for any other caller).
+        c.shift_class_pos_after_removal(0);
+        assert!(c.level_grants.iter().all(|g| g.class_pos == 0));
+        assert!(c.level_grants.iter().all(|g| g.class_index == "wizard"));
+        // Remove the (now-first) wizard class: ledger empties.
+        c.shift_class_pos_after_removal(0);
+        assert!(c.level_grants.is_empty());
+    }
+
+    #[test]
     fn fighter_1_to_20_grants_match_levels_json() {
         let corpus = corpus();
         let mut c = fighter(2);
@@ -343,7 +503,7 @@ mod tests {
                 None => sub.clone(),
             };
             if !sub_now.is_empty() {
-                c.grant_subclass_features(&corpus, "fighter", &sub_now, plan.new_level);
+                c.grant_subclass_features(0, &corpus, "fighter", &sub_now, plan.new_level);
             }
         }
 

@@ -4,7 +4,8 @@
 //! row (no "type a stat name" field); bumped scores render as
 //! `15 → 17` in a highlight color, and the header counts the points
 //! left to spend — the same budget readout the creation wizard's
-//! point-buy should reuse later.
+//! point-buy should reuse later. `j`/`k` walk the scores, `h`/`l`
+//! decrease/increase the selected one (`+`/`-` alias).
 
 use gpui::{App, Context, FocusHandle, Focusable, Render, Window, actions, div, prelude::*};
 
@@ -29,6 +30,8 @@ pub fn asi_keys() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("down", AsiNext, ctx),
         KeyBinding::new("k", AsiPrev, ctx),
         KeyBinding::new("up", AsiPrev, ctx),
+        KeyBinding::new("h", AsiDec, ctx),
+        KeyBinding::new("l", AsiInc, ctx),
         KeyBinding::new("+", AsiInc, ctx),
         KeyBinding::new("=", AsiInc, ctx),
         KeyBinding::new("-", AsiDec, ctx),
@@ -217,7 +220,7 @@ impl Render for AsiView {
             )
             .child(div().flex().flex_col().gap_0().children(rows))
             .child(div().text_xs().text_color(gpui::rgb(0x6c_70_86)).child(
-                "j/k score   +/- bump (max +2, cap 20)   r reset   enter apply   esc cancel",
+                "j/k score   h/l bump (max +2, cap 20)   r reset   enter apply   esc cancel",
             ))
             .into_any_element()
     }

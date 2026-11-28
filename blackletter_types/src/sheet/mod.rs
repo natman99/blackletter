@@ -129,6 +129,39 @@ pub struct Character {
     /// 1..=9 (index 0 = 1st level). When set, replaces the derived table
     /// until cleared; Pact Magic is unaffected (edit its meter directly).
     pub spell_slots_override: Option<Vec<i64>>,
+    /// Provenance ledger (provenance plan, Phase 2): one entry per
+    /// class level ENTERED via the level-up flow, recording exactly what
+    /// that level gave — HP, class/subclass features, ASI bumps, and any
+    /// feat taken instead of the bumps. Level-down consumes the entry,
+    /// so revocation is exact even for rolled HP and feat swaps; a bare
+    /// level number cannot reconstruct any of that.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub level_grants: Vec<LevelGrant>,
+}
+
+/// Provenance for one class level entered. Keyed by `class_pos` (the
+/// slot in the class stack) because the same class can legitimately
+/// appear twice in a multiclass; `class_index` rides along for display.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+pub struct LevelGrant {
+    /// Slot in `classes.classes` this level belongs to.
+    pub class_pos: usize,
+    /// Corpus class index, e.g. "fighter" (display only).
+    pub class_index: String,
+    /// The class level that was entered (the level this entry describes).
+    pub level: i64,
+    /// HP added to `health.max`/`current` by this level (rolled or fixed).
+    pub hp: i64,
+    /// Class features granted at exactly this level (newly added only).
+    pub feature_names: Vec<String>,
+    /// Subclass features granted at exactly this level.
+    pub subclass_feature_names: Vec<String>,
+    /// ASI bumps applied to score bases, e.g. `[(Str, 2)]`.
+    pub deltas: Vec<(Score, i64)>,
+    /// Feat name when the ASI was taken as a feat instead.
+    pub feat: Option<String>,
 }
 
 impl Character {
@@ -144,6 +177,7 @@ impl Character {
             health,
             needs_spell_prep: false,
             concentrating: None,
+            level_grants: Vec::new(),
             background: None,
             classes: Classes {
                 classes: vec![Class {
@@ -442,6 +476,60 @@ impl Character {
         self.feats.push(feat);
         self.sync_grant_meters();
     }
+    /// Attach the feat name to the ledger entry for `class_pos` at
+    /// `level` (the level-up flow calls this after `add_feat`, since
+    /// the corpus lookup lives outside the sheet).
+    pub fn tag_level_feat(&mut self, class_pos: usize, level: i64, feat: &str) {
+        if let Some(g) = self
+            .level_grants
+            .iter_mut()
+            .find(|g| g.class_pos == class_pos && g.level == level)
+        {
+            g.feat = Some(feat.to_string());
+        }
+    }
+    /// Revoke everything the ledger says `class_pos` gained on entering
+    /// `level`: HP, class + subclass features, ASI bumps, and any feat
+    /// taken instead. Returns the consumed entry — `None` when that
+    /// level has no ledger entry (a level granted outside the level-up
+    /// flow, or a sheet predating the ledger, in which case there is
+    /// nothing to revoke honestly).
+    pub fn revoke_level_grants(&mut self, class_pos: usize, level: i64) -> Option<LevelGrant> {
+        let i = self
+            .level_grants
+            .iter()
+            .position(|g| g.class_pos == class_pos && g.level == level)?;
+        let grant = self.level_grants.remove(i);
+        self.health.max = (self.health.max - grant.hp).max(1);
+        self.health.current = self.health.current.min(self.health.max);
+        for (score, n) in &grant.deltas {
+            let s = self.ability_scores.get_mut(score);
+            s.base = (s.base - n).max(1);
+        }
+        for name in grant
+            .feature_names
+            .iter()
+            .chain(&grant.subclass_feature_names)
+        {
+            self.features.inner.retain(|f| &f.name != name);
+        }
+        if let Some(name) = &grant.feat {
+            self.feats.retain(|f| &f.name != name);
+        }
+        self.prune_grant_meters();
+        Some(grant)
+    }
+    /// A class was removed from slot `removed_pos`: ledger entries for
+    /// it are dropped, and every higher slot's `class_pos` shifts down
+    /// so the ledger keeps pointing at the right class.
+    pub fn shift_class_pos_after_removal(&mut self, removed_pos: usize) {
+        self.level_grants.retain(|g| g.class_pos != removed_pos);
+        for g in &mut self.level_grants {
+            if g.class_pos > removed_pos {
+                g.class_pos -= 1;
+            }
+        }
+    }
     /// Add a trait grant.
     pub fn add_trait(&mut self, trait_: Trait) {
         self.traits.push(trait_);
@@ -487,6 +575,7 @@ impl Character {
             .position(|f| f.name.eq_ignore_ascii_case(name))
         {
             self.features.inner.remove(i);
+            self.prune_grant_meters();
             return true;
         }
         if let Some(i) = self
@@ -495,6 +584,7 @@ impl Character {
             .position(|f| f.name.eq_ignore_ascii_case(name))
         {
             self.feats.remove(i);
+            self.prune_grant_meters();
             return true;
         }
         if let Some(i) = self
@@ -503,6 +593,7 @@ impl Character {
             .position(|t| t.name.eq_ignore_ascii_case(name))
         {
             self.traits.remove(i);
+            self.prune_grant_meters();
             return true;
         }
         if let Some(i) = self
@@ -955,6 +1046,21 @@ impl Character {
             entry.spent = entry.spent.min(entry.slot_number);
         }
     }
+    /// Drop grant-derived meters that no longer have a grant behind
+    /// them — revoked or removed features used to leave their charge
+    /// meters (Action Surge etc.) orphaned on the sheet. Spell-slot
+    /// meters are owned by `sync_spell_slots` and never touched here.
+    pub fn prune_grant_meters(&mut self) {
+        let wanted: std::collections::BTreeSet<String> = self
+            .modifiers()
+            .meters
+            .iter()
+            .map(|m| m.name.clone())
+            .collect();
+        self.meters
+            .meters
+            .retain(|name, _| name.starts_with("spell_slot_") || wanted.contains(name));
+    }
 
     /// Spend one hit die from the given class to heal (SRD short-rest
     /// healing; the player chooses each die). `roll` = roll the die,
@@ -1101,6 +1207,7 @@ impl Default for Character {
             race: Some(Race::new("Elf")),
             needs_spell_prep: false,
             concentrating: None,
+            level_grants: Vec::new(),
             background: None,
             gold: 0,
             classes: Default::default(),

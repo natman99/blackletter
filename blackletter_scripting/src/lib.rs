@@ -115,6 +115,7 @@ impl Interface {
             // No Rhai CustomType for Proficiencies yet; scripts read xp
             // but not the typed proficiency sets.
             proficiencies: _proficiencies,
+            level_grants: _,
             xp,
             spells,
             senses,
@@ -219,6 +220,7 @@ impl Interface {
             // No Rhai CustomType for Proficiencies yet; scripts read xp
             // but not the typed proficiency sets.
             proficiencies: _proficiencies,
+            level_grants: _,
             xp,
             spells,
             senses,
@@ -392,6 +394,7 @@ impl Interface {
             death_saves,
             exhaustion,
             spell_slots_override,
+            level_grants: Vec::new(),
         })
     }
 }
