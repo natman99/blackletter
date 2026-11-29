@@ -295,6 +295,9 @@ pub struct SheetView {
     log_scroll: gpui::ScrollHandle,
     /// Meter name of the slot spent by the most recent cast (for `z`).
     last_cast_slot: Option<String>,
+    /// Meter name of the grant charge spent most recently (for `z` on
+    /// the Features tab, mirroring last_cast_slot; user ask 2026-11-29).
+    last_spent_charge: Option<String>,
     blank: Field,
     /// Scroll viewport for the center column's section (user ruling
     /// 2026-11-24: every section tab must scroll at short window heights).
@@ -333,6 +336,7 @@ impl SheetView {
             roll_log: Vec::new(),
             log_scroll: gpui::ScrollHandle::new(),
             last_cast_slot: None,
+            last_spent_charge: None,
             blank: Field::new(""),
             scroll: gpui::ScrollHandle::new(),
         }
@@ -1151,8 +1155,16 @@ impl SheetView {
     /// Restore the spell slot spent by the most recent cast (plan ask
     /// 2026-11-24: accidents happen, ctrl-z is too blunt an undo).
     fn on_restore_slot(&mut self, _: &RestoreSlot, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = self.last_cast_slot.clone() else {
-            self.report("no cast to undo — space on a slot row also restores it", cx);
+        let from_cast = self.last_cast_slot.is_some();
+        let Some(name) = self
+            .last_cast_slot
+            .clone()
+            .or_else(|| self.last_spent_charge.clone())
+        else {
+            self.report(
+                "nothing to restore — z undoes the last cast or charge spent",
+                cx,
+            );
             cx.notify();
             return;
         };
@@ -1170,7 +1182,11 @@ impl SheetView {
         });
         match &res {
             Ok(()) => {
-                self.last_cast_slot = None;
+                if from_cast {
+                    self.last_cast_slot = None;
+                } else {
+                    self.last_spent_charge = None;
+                }
                 let m = &self.doc.character.meters.meters[&name];
                 self.report(
                     format!(
@@ -3266,8 +3282,30 @@ impl SheetView {
             } else {
                 format!("{name} — {effects}")
             };
-            if let Some(c) = self.charge_summary(&name) {
-                text.push_str(&format!("   [{c}]"));
+            // Charge meters render as pips, like the Spells tab slot rows
+            // (user ask 2026-11-29); the raw "Meter <name>" summary entry
+            // is redundant once the pips show.
+            if let Some(mname) = self.charge_meter_name(&name)
+                && let Some(m) = self.doc.character.meters.meters.get(&mname)
+            {
+                let pips: String = "\u{25cf}"
+                    .repeat((m.slot_number - m.spent) as usize)
+                    .chars()
+                    .chain("\u{25cb}".repeat(m.spent as usize).chars())
+                    .collect();
+                let effects = effects
+                    .split("; ")
+                    .filter(|s| !s.starts_with("Meter "))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                text = if effects.is_empty() {
+                    format!("{name}  {pips}  ({} left)", m.slot_number - m.spent)
+                } else {
+                    format!(
+                        "{name} — {effects}  {pips}  ({} left)",
+                        m.slot_number - m.spent
+                    )
+                };
             }
             rows.push(self.row(i, text, cx));
             if self.expanded == Some((Section::Features, i)) {
@@ -3512,12 +3550,6 @@ impl SheetView {
         })
     }
 
-    fn charge_summary(&self, grant: &str) -> Option<String> {
-        let mname = self.charge_meter_name(grant)?;
-        let m = self.doc.character.meters.meters.get(&mname)?;
-        Some(format!("{}/{}", m.slot_number - m.spent, m.slot_number))
-    }
-
     /// `u`: spend one charge of the selected grant's meter.
     fn on_use_charge(&mut self, _: &UseCharge, _: &mut Window, cx: &mut Context<Self>) {
         if self.picker.is_some()
@@ -3555,6 +3587,7 @@ impl SheetView {
         });
         match spent {
             Ok(()) => {
+                self.last_spent_charge = Some(mname.clone());
                 let m = &self.doc.character.meters.meters[&mname];
                 self.report(
                     format!(
@@ -3752,7 +3785,7 @@ impl SheetView {
                  / add item (SRD)  n custom item"
             }
             Section::Features => {
-                "space/u use charge  enter read  D delete (twice)\n\
+                "space/u use charge  z restore charge  enter read  D delete (twice)\n\
                  / add from SRD  n custom entry"
             }
             Section::Conditions => {
@@ -3788,7 +3821,7 @@ impl SheetView {
                         div()
                             .text_xs()
                             .text_color(gpui::rgb(0x6c_70_86))
-                            .child("a attack   v save   c check   x roll damage   d apply damage   f heal   z restore slot   r death save   s/S rest"),
+                            .child("a attack   v save   c check   x roll damage   d apply damage   f heal   z restore slot/charge   r death save   s/S rest"),
                     )
                     .child(
                         div()
@@ -5714,6 +5747,60 @@ mod tests {
     }
 
     // ---- live-bug pass 2026-11-29 ----
+
+    #[gpui::test]
+    fn feature_charges_spend_and_z_restores(cx: &mut TestAppContext) {
+        use blackletter_types::feature::{Effect, Feature};
+        use blackletter_types::meter::{Meter, RestoreTime};
+        let (window, root) = open_sheet(cx);
+        let view = sheet(cx, &root);
+        view.update(cx, |v, _| {
+            v.doc.edit(|c| {
+                c.meters.meters.insert(
+                    "test_charge".into(),
+                    Meter::new(
+                        "test_charge".into(),
+                        2,
+                        RestoreTime {
+                            short_rest: true,
+                            long_rest: true,
+                        },
+                    ),
+                );
+                c.features.inner.push(Feature {
+                    name: "Test Charge".into(),
+                    source: None,
+                    effects: vec![Effect::Meter(c.meters.meters["test_charge"].clone())],
+                });
+            });
+        });
+        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ]"); // Features
+        cx.run_until_parked();
+        // Row 0 = Test Charge: space spends one charge.
+        cx.simulate_keystrokes(window.into(), "space");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).doc().character.meters.meters["test_charge"].spent),
+            1,
+            "space spends a charge"
+        );
+        // z restores the charge just spent (mirrors the Spells tab).
+        cx.simulate_keystrokes(window.into(), "z");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).doc().character.meters.meters["test_charge"].spent),
+            0,
+            "z restores the last spent charge"
+        );
+        // A second z has nothing left to restore (one restore per spend).
+        cx.simulate_keystrokes(window.into(), "z");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).doc().character.meters.meters["test_charge"].spent),
+            0,
+            "z does not over-restore"
+        );
+    }
 
     #[gpui::test]
     fn level_up_only_opens_from_the_basic_tab(cx: &mut TestAppContext) {
