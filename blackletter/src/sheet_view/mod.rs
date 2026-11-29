@@ -2235,13 +2235,6 @@ impl SheetView {
                     }))
                     .child(s.label())
             }))
-            .child(
-                div()
-                    .mt_2()
-                    .text_xs()
-                    .text_color(gpui::rgb(0x6c_70_86))
-                    .child("[]: sections\nj/k: select\n/: picker  n: new\nctrl-s: save"),
-            )
     }
 
     fn summary(&self) -> AnyElement {
@@ -2358,18 +2351,6 @@ impl SheetView {
                     .children(rows),
             )
             .children(footers)
-            .into_any_element()
-    }
-
-    /// A dim legend line for the section footer.
-    fn legend(text: impl Into<SharedString>) -> AnyElement {
-        let text: SharedString = text.into();
-        div()
-            .px_2()
-            .pb_1()
-            .text_sm()
-            .text_color(gpui::rgb(0x6c_70_86))
-            .child(text)
             .into_any_element()
     }
 
@@ -2555,7 +2536,7 @@ impl SheetView {
                     )
                 })
                 .collect::<Vec<_>>(),
-            vec![Self::legend("j/k select  +/- adjust score (3-30)")],
+            vec![],
         )
     }
 
@@ -2660,7 +2641,6 @@ impl SheetView {
                         )
                     })
                     .into_any_element(),
-                Self::legend("j/k select  space toggles proficiency (* = proficient)"),
             ],
         )
     }
@@ -2891,10 +2871,7 @@ impl SheetView {
                     .into_any_element(),
             ),
             rows,
-            vec![Self::legend(
-                "j/k select  enter read  space spend-slot/toggle-prepared  t cast\n\
-                 D remove spell (press twice)   /: add spell (SRD)   n: custom spell",
-            )],
+            vec![],
         )
     }
 
@@ -3144,13 +3121,7 @@ impl SheetView {
                 );
             }
         }
-        self.section_frame(
-            None,
-            rows,
-            vec![Self::legend(
-                "space add/remove   +/- duration   t tick all durations   enter read description",
-            )],
-        )
+        self.section_frame(None, rows, vec![])
     }
 
     /// Inventory rows: the character's items, sorted by name.
@@ -3209,10 +3180,7 @@ impl SheetView {
                     .into_any_element(),
             ),
             rows,
-            vec![Self::legend(
-                "j/k select  enter read  space equip/unequip  +/- quantity\n\
-                 (- to 0 removes the item)   /: SRD item picker   n: custom item",
-            )],
+            vec![],
         )
     }
 
@@ -3313,14 +3281,7 @@ impl SheetView {
         rows.push(self.row(grants, "+ add feat (SRD picker)".into(), cx));
         rows.push(self.row(grants + 1, "+ add feature (SRD picker)".into(), cx));
         rows.push(self.row(grants + 2, "+ add trait (SRD picker)".into(), cx));
-        self.section_frame(
-            None,
-            rows,
-            vec![Self::legend(
-                "j/k select  enter read  u use charge  D delete (press twice)\n\
-                 add rows: enter opens the SRD picker   n: custom entry",
-            )],
-        )
+        self.section_frame(None, rows, vec![])
     }
 
     fn grant_activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3912,10 +3873,7 @@ impl SheetView {
                     .into_any_element(),
             ),
             rows,
-            vec![Self::legend(
-                "j/k select  space activates  +/- adjusts the selected row's value\n\
-                 d damage  t cycle type  r roll death save  s/S rest",
-            )],
+            vec![],
         )
     }
 }
