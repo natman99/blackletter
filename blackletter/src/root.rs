@@ -188,10 +188,20 @@ impl RootView {
         let b = window.bounds();
         self.session.window_size = Some((f32::from(b.size.width), f32::from(b.size.height)));
         self.save_session();
+        // Focus the incoming view unconditionally (live bug 2026-11-29:
+        // clicking the Sheet/Dungeon tab only focused a *newly built*
+        // view, so switching back to an existing one left the keyboard
+        // parked until a second click).
         if mode == Mode::Dungeon {
             self.ensure_dungeon(window, cx);
+            if let Some(view) = self.dungeon.clone() {
+                window.focus(&view.read(cx).focus_handle(cx), cx);
+            }
         } else {
             self.ensure_sheet(window, cx);
+            if let Some(view) = self.sheet.clone() {
+                window.focus(&view.read(cx).focus_handle(cx), cx);
+            }
         }
         cx.notify();
     }
@@ -651,9 +661,12 @@ impl RootView {
         // corpus (base + campaign layer) before the views come back. A
         // broken pack is reported but never blocks opening the campaign.
         let corpus_note = match self.refresh_campaign_corpus() {
-            Ok(()) if self.session.campaign.as_deref().is_some_and(|root| {
-                crate::session::campaign_corpus_dir(root).is_dir()
-            }) =>
+            Ok(())
+                if self
+                    .session
+                    .campaign
+                    .as_deref()
+                    .is_some_and(|root| crate::session::campaign_corpus_dir(root).is_dir()) =>
             {
                 " (+ campaign corpus)".to_string()
             }
@@ -915,7 +928,9 @@ mod tests {
             Some(dir.clone())
         );
         assert!(
-            cx.read(|cx| root.read(cx).corpus()
+            cx.read(|cx| root
+                .read(cx)
+                .corpus()
                 .is_some_and(|c| c.feats.iter().any(|f| f.index == "probe-feat"))),
             "campaign corpus pack must merge on open"
         );
@@ -927,7 +942,8 @@ mod tests {
         crate::campaign::Campaign::create(dir2.clone()).unwrap();
         root.update(cx, |view, cx| view.open_campaign(dir2.clone(), cx));
         assert!(
-            cx.read(|cx| root.read(cx)
+            cx.read(|cx| root
+                .read(cx)
                 .corpus()
                 .map_or(true, |c| c.feats.iter().all(|f| f.index != "probe-feat"))),
             "campaign corpus layer must not leak into other campaigns"

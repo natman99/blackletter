@@ -212,7 +212,7 @@ const SCORE_ROWS: [Score; 6] = [
 ];
 
 /// The action rows in the Combat section.
-const COMBAT_ROWS: usize = 11;
+const COMBAT_ROWS: usize = 14;
 const COMBAT_LABELS: [&str; COMBAT_ROWS] = [
     "apply damage (amount via d)",
     "heal (amount via enter)",
@@ -225,6 +225,9 @@ const COMBAT_LABELS: [&str; COMBAT_ROWS] = [
     "spend hit die (space)",
     "roll death save (space)",
     "xp (+/- by 100)",
+    "death save successes (+/-)",
+    "death save failures (+/-)",
+    "stable (space toggles)",
 ];
 
 /// The six toggleable proficiency categories (Skills section rows
@@ -603,6 +606,22 @@ impl SheetView {
         if self.levelup.is_some() || self.picker.is_some() || self.form.is_some() {
             return;
         }
+        // User ruling 2026-11-29: a level-up only happens through the
+        // level-up screen, and only for the class selected on the Basic
+        // tab — where that selection is visible. Everywhere else `+`
+        // means the section-local increment (scores, quantities,
+        // durations, row values), never a hidden level bump.
+        match self.section {
+            Section::Basic => {}
+            Section::Abilities | Section::Combat | Section::Inventory | Section::Conditions => {
+                self.on_adjust(1, cx);
+                return;
+            }
+            _ => {
+                self.report("+ does nothing on this tab ([ ] to switch)", cx);
+                return;
+            }
+        }
         // No corpus means no level rows to drive the flow: fall back to
         // the quick +1 bump so the key never becomes a dead end.
         let Some(corpus) = self.corpus.clone() else {
@@ -758,7 +777,10 @@ impl SheetView {
         self.asi = Some(view.clone());
         let fh = view.read(cx).focus_handle.clone();
         window.focus(&fh, cx);
-        self.report("ASI: j/k score, h/l bump, enter applies, esc cancels the level-up", cx);
+        self.report(
+            "ASI: j/k score, h/l bump, enter applies, esc cancels the level-up",
+            cx,
+        );
         cx.notify();
     }
 
@@ -1071,7 +1093,11 @@ impl SheetView {
                 let lvl = c.classes.classes[self.class_sel].level.0;
                 let mut parts: Vec<String> = vec![format!("HP -{}", grant.hp)];
                 parts.extend(grant.deltas.iter().map(|(s, n)| format!("{s:?} -{n}")));
-                for f in grant.feature_names.iter().chain(&grant.subclass_feature_names) {
+                for f in grant
+                    .feature_names
+                    .iter()
+                    .chain(&grant.subclass_feature_names)
+                {
                     parts.push(format!("feature {f}"));
                 }
                 if let Some(f) = &grant.feat {
@@ -1240,6 +1266,18 @@ impl SheetView {
     }
 
     fn do_death_save(&mut self, cx: &mut Context<Self>) {
+        // The engine resets the pips whenever HP > 0 (SRD: saves end when
+        // you're no longer at 0 HP). Rolling from a standing sheet looked
+        // like a counter that flip-flopped at 1 (live bug report
+        // 2026-11-29) — refuse the roll instead of silently resetting.
+        if self.doc.character.health.current > 0 {
+            self.report(
+                "not at 0 HP — death saves only apply while down \
+                 (set saves manually on the Combat rows below)",
+                cx,
+            );
+            return;
+        }
         let outcome = self.doc.edit_return(|c| {
             let (roll, outcome) = c.roll_death_save(&mut rand::rng());
             (roll.natural, outcome)
@@ -1386,6 +1424,21 @@ impl SheetView {
             7 => self.do_long_rest(cx),
             8 => self.do_spend_hit_die(cx),
             9 => self.do_death_save(cx),
+            13 => {
+                let on = self.doc.edit_return(|c| {
+                    c.death_saves.stable = !c.death_saves.stable;
+                    c.death_saves.stable
+                });
+                self.report(
+                    format!(
+                        "death saves: {} ({}S/{}F)",
+                        if on { "stable" } else { "unstable" },
+                        self.doc.character.death_saves.successes,
+                        self.doc.character.death_saves.failures
+                    ),
+                    cx,
+                );
+            }
             _ => {}
         }
     }
@@ -1485,6 +1538,35 @@ impl SheetView {
                         .map_or(String::new(), |t| format!(" (next level at {t})"))
                 };
                 self.report(format!("xp {}{}", c.xp, hint), cx);
+            }
+            // Manual death saves (user ask 2026-11-29: external rolls).
+            // Three successes stabilize; three failures kill — the
+            // `stable` pip follows the successes automatically.
+            11 => {
+                let v = self.doc.edit_return(|c| {
+                    c.death_saves.successes = (c.death_saves.successes + delta as i32).clamp(0, 3);
+                    if c.death_saves.successes >= 3 {
+                        c.death_saves.stable = true;
+                    } else if delta < 0 {
+                        c.death_saves.stable = false;
+                    }
+                    c.death_saves.successes
+                });
+                self.report(format!("death save successes {v}/3"), cx);
+            }
+            12 => {
+                let v = self.doc.edit_return(|c| {
+                    c.death_saves.failures = (c.death_saves.failures + delta as i32).clamp(0, 3);
+                    c.death_saves.failures
+                });
+                let dead = self.doc.character.is_dead();
+                self.report(
+                    format!(
+                        "death save failures {v}/3{}",
+                        if dead { " — DEAD" } else { "" }
+                    ),
+                    cx,
+                );
             }
             _ => self.report("+/- does nothing on this row", cx),
         }
@@ -2158,7 +2240,7 @@ impl SheetView {
                     .mt_2()
                     .text_xs()
                     .text_color(gpui::rgb(0x6c_70_86))
-                    .child("[]: sections\nj/k: class  +/-: level\nenter: name  /: SRD picker\nctrl-s: save"),
+                    .child("[]: sections\nj/k: select\n/: picker  n: new\nctrl-s: save"),
             )
     }
 
@@ -2255,23 +2337,69 @@ impl SheetView {
             .track_scroll(&self.scroll)
     }
 
-    /// Child index (within the section root's direct children) of the
+    /// Standard section frame (user ruling 2026-11-29): the header line
+    /// and the hotkey legend live OUTSIDE the scroll viewport, so
+    /// keyboard scrolling can never push them out of view; only the rows
+    /// scroll. `scroll_child` indexes the rows as direct children.
+    fn section_frame(
+        &self,
+        header: Option<AnyElement>,
+        rows: Vec<AnyElement>,
+        footers: Vec<AnyElement>,
+    ) -> AnyElement {
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .when_some(header, |d, h| d.child(h))
+            .child(
+                self.scrollable(div().flex().flex_col().gap_0().px_2().py_1())
+                    .children(rows),
+            )
+            .children(footers)
+            .into_any_element()
+    }
+
+    /// A dim legend line for the section footer.
+    fn legend(text: impl Into<SharedString>) -> AnyElement {
+        let text: SharedString = text.into();
+        div()
+            .px_2()
+            .pb_1()
+            .text_sm()
+            .text_color(gpui::rgb(0x6c_70_86))
+            .child(text)
+            .into_any_element()
+    }
+
+    /// 1 when an expanded description block sits above the selected row
+    /// (expanded rows paint an extra child after themselves).
+    fn expanded_before(&self) -> usize {
+        match self.expanded {
+            Some((s, i)) if s == self.section && i < self.sel => 1,
+            _ => 0,
+        }
+    }
+
+    /// Child index (within the scroll viewport's direct children) of the
     /// selected row, for ScrollHandle::scroll_to_item.
     fn scroll_child(&self) -> usize {
         match self.section {
-            // name, Race, Background, Level, XP, CLASSES header, then class rows.
-            Section::Basic => 6 + self.class_sel,
+            // name, Race, Background, Languages, Level, XP, CLASSES
+            // header, then class rows.
+            Section::Basic => 7 + self.class_sel,
             // rows are the first children.
-            Section::Abilities | Section::Features => self.sel,
+            Section::Abilities => self.sel,
             // 18 skills, saves header, 6 saves, profs header, 6 profs.
             Section::Skills => match self.sel {
                 s if s < 18 => s,
                 s if s < 24 => s + 1,
                 s => s + 2,
             },
-            // every other section leads with a header line.
-            Section::Combat | Section::Spells | Section::Conditions | Section::Inventory => {
-                self.sel + 1
+            Section::Combat => self.sel,
+            Section::Spells | Section::Inventory | Section::Features | Section::Conditions => {
+                self.sel + self.expanded_before()
             }
             Section::Notes => 0,
         }
@@ -2345,6 +2473,14 @@ impl SheetView {
                 "Background",
                 c.background.as_ref().map_or("—".into(), |b| b.name.clone()),
             ))
+            .child(row(
+                "Languages",
+                if c.languages.languages.is_empty() {
+                    "—".into()
+                } else {
+                    c.languages.to_string()
+                },
+            ))
             .child(row("Level", c.classes.total_level().to_string()))
             .child(row("XP", {
                 let mut xp = c.xp.to_string();
@@ -2394,44 +2530,33 @@ impl SheetView {
                 .map(|(_, n)| *n)
                 .sum()
         };
-        self.scrollable(div())
-            .flex()
-            .flex_col()
-            .gap_1()
-            .p_2()
-            .children(
-                SCORE_ROWS
-                    .iter()
-                    .enumerate()
-                    .map(|(i, score)| {
-                        let base = c.ability_scores.get(score).base;
-                        let from_asi = asi_total(score);
-                        self.row(
-                            i,
-                            format!(
-                                "{:<14} {:>3}  ({:+}){}",
-                                format!("{score}"),
-                                base,
-                                c.ability_modifier_for(*score),
-                                if from_asi > 0 {
-                                    format!("  [ASI +{from_asi}]")
-                                } else {
-                                    String::new()
-                                }
-                            ),
-                            cx,
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            )
-            .child(
-                div()
-                    .mt_2()
-                    .text_sm()
-                    .text_color(gpui::rgb(0x6c_70_86))
-                    .child("j/k select  +/- adjust score (3-30)"),
-            )
-            .into_any_element()
+        self.section_frame(
+            None,
+            SCORE_ROWS
+                .iter()
+                .enumerate()
+                .map(|(i, score)| {
+                    let base = c.ability_scores.get(score).base;
+                    let from_asi = asi_total(score);
+                    self.row(
+                        i,
+                        format!(
+                            "{:<14} {:>3}  ({:+}){}",
+                            format!("{score}"),
+                            base,
+                            c.ability_modifier_for(*score),
+                            if from_asi > 0 {
+                                format!("  [ASI +{from_asi}]")
+                            } else {
+                                String::new()
+                            }
+                        ),
+                        cx,
+                    )
+                })
+                .collect::<Vec<_>>(),
+            vec![Self::legend("j/k select  +/- adjust score (3-30)")],
+        )
     }
 
     fn skills_section(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2493,31 +2618,32 @@ impl SheetView {
                 )
             })
             .collect();
-        self.scrollable(div())
-            .flex()
-            .flex_col()
-            .gap_0()
-            .p_2()
-            .children(skills)
-            .child(
+        let mut rows = skills;
+        rows.push(
+            div()
+                .mt_2()
+                .text_sm()
+                .text_color(gpui::rgb(0x6c_70_86))
+                .child("SAVING THROWS")
+                .into_any_element(),
+        );
+        rows.extend(saves);
+        rows.push(
+            div()
+                .mt_2()
+                .text_sm()
+                .text_color(gpui::rgb(0x6c_70_86))
+                .child("PROFICIENCIES")
+                .into_any_element(),
+        );
+        rows.extend(profs);
+        self.section_frame(
+            None,
+            rows,
+            vec![
                 div()
-                    .mt_2()
-                    .text_sm()
-                    .text_color(gpui::rgb(0x6c_70_86))
-                    .child("SAVING THROWS"),
-            )
-            .children(saves)
-            .child(
-                div()
-                    .mt_2()
-                    .text_sm()
-                    .text_color(gpui::rgb(0x6c_70_86))
-                    .child("PROFICIENCIES"),
-            )
-            .children(profs)
-            .child(
-                div()
-                    .mt_1()
+                    .px_2()
+                    .pb_1()
                     .text_sm()
                     .text_color(gpui::rgb(0x9c_af_c9))
                     .child(if c.proficiencies.specific.is_empty() {
@@ -2532,16 +2658,11 @@ impl SheetView {
                                 .collect::<Vec<_>>()
                                 .join(", ")
                         )
-                    }),
-            )
-            .child(
-                div()
-                    .mt_2()
-                    .text_sm()
-                    .text_color(gpui::rgb(0x6c_70_86))
-                    .child("j/k select  space toggles proficiency (* = proficient)"),
-            )
-            .into_any_element()
+                    })
+                    .into_any_element(),
+                Self::legend("j/k select  space toggles proficiency (* = proficient)"),
+            ],
+        )
     }
 
     /// Slot meters (classic + pact), sorted by level then pact-last.
@@ -2753,27 +2874,28 @@ impl SheetView {
                 );
             }
         }
-        self.scrollable(div())
-            .flex()
-            .flex_col()
-            .gap_0()
-            .p_2()
-            .child(div().text_sm().child(format!(
-                "casting: {:?}   save DC {}   [P] prepared [k] known [c] cantrip",
-                c.casting_mechanic(),
-                c.save_dc()
-            )))
-            .children(rows)
-            .child(
+        let mech = match c.casting_mechanic() {
+            Some(CastingMechanic::Prepared) => "prepared",
+            Some(CastingMechanic::PreparedWithSpellbook) => "prepared (spellbook)",
+            Some(CastingMechanic::Known) => "known",
+            None => "no spellcasting",
+        };
+        self.section_frame(
+            Some(
                 div()
-                    .mt_2()
                     .text_sm()
-                    .text_color(gpui::rgb(0x6c_70_86))
-                    .child(
-                        "j/k select  enter read  space spend-slot/toggle-prepared  t cast\n/: add spell (SRD)",
-                    ),
-            )
-            .into_any_element()
+                    .child(format!(
+                        "casting: {mech}   save DC {}   [P] prepared [k] known [c] cantrip",
+                        c.save_dc()
+                    ))
+                    .into_any_element(),
+            ),
+            rows,
+            vec![Self::legend(
+                "j/k select  enter read  space spend-slot/toggle-prepared  t cast\n\
+                 D remove spell (press twice)   /: add spell (SRD)   n: custom spell",
+            )],
+        )
     }
 
     /// The fifteen SRD conditions (PHB appendix A), in a fixed picker order.
@@ -2851,10 +2973,23 @@ impl SheetView {
             });
             self.report(format!("{kind} ended"), cx);
         } else {
+            // Persist the SRD text on the applied condition so the
+            // fold-out (enter) has something to read even without the
+            // corpus in memory later.
+            let desc = self
+                .corpus
+                .as_ref()
+                .and_then(|k| {
+                    k.conditions
+                        .iter()
+                        .find(|db| db.name == kind.to_string())
+                        .map(|db| db.desc.join("\n"))
+                })
+                .unwrap_or_default();
             let added = self.doc.edit_return(|c| {
                 c.add_condition(Condition {
                     kind: kind.clone(),
-                    desc: String::new(),
+                    desc,
                     duration: -1,
                 })
             });
@@ -2915,24 +3050,64 @@ impl SheetView {
         );
     }
 
+    /// Fold-out text for a condition kind: the stored description on the
+    /// applied condition first, then the SRD corpus entry, so every
+    /// condition row can be read in place (user ask 2026-11-29).
+    fn condition_desc(&self, kind: &ConditionKind) -> String {
+        if let Some(c) = self
+            .doc
+            .character
+            .conditions
+            .conditions
+            .iter()
+            .find(|c| &c.kind == kind)
+            && !c.desc.is_empty()
+        {
+            return c.desc.clone();
+        }
+        if let Some(db) = self
+            .corpus
+            .as_ref()
+            .and_then(|k| k.conditions.iter().find(|db| db.name == kind.to_string()))
+        {
+            return db.desc.join("\n");
+        }
+        "(no stored description — the SRD entry has none either)".to_string()
+    }
+
     fn conditions_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = &self.doc.character;
-        let mut rows: Vec<_> = c
+        let mut rows: Vec<_> = Vec::new();
+        for (i, cond) in c
             .conditions
             .conditions
             .iter()
             .filter(|cond| matches!(cond.kind, ConditionKind::Custom(_)))
             .enumerate()
-            .map(|(i, cond)| {
-                self.row(
-                    i,
-                    format!("* {:<16}  duration {}", cond.kind, cond.duration),
-                    cx,
-                )
-            })
-            .collect();
+        {
+            rows.push(self.row(
+                i,
+                format!("* {:<16}  duration {}", cond.kind, cond.duration),
+                cx,
+            ));
+            if self.expanded == Some((Section::Conditions, i)) {
+                rows.push(
+                    div()
+                        .id(("cond-desc", i))
+                        .max_h(gpui::px(200.))
+                        .overflow_y_scroll()
+                        .px_4()
+                        .py_1()
+                        .text_sm()
+                        .text_color(gpui::rgb(0xba_b2_c8))
+                        .child(self.condition_desc(&cond.kind))
+                        .into_any_element(),
+                );
+            }
+        }
         let customs = rows.len();
-        rows.extend(Self::KIND_ROWS.iter().enumerate().map(|(j, kind)| {
+        for (j, kind) in Self::KIND_ROWS.iter().enumerate() {
+            let i = customs + j;
             let active = c
                 .conditions
                 .conditions
@@ -2949,24 +3124,33 @@ impl SheetView {
             } else {
                 String::new()
             };
-            self.row(
-                customs + j,
+            rows.push(self.row(
+                i,
                 format!("{} {kind:<16}{detail}", if active { "*" } else { " " },),
                 cx,
-            )
-        }));
-        self.scrollable(div())
-            .flex()
-            .flex_col()
-            .gap_0()
-            .p_2()
-            .child(
-                div()
-                    .text_sm()
-                    .child("space add/remove   +/- duration   t tick all durations"),
-            )
-            .children(rows)
-            .into_any_element()
+            ));
+            if self.expanded == Some((Section::Conditions, i)) {
+                rows.push(
+                    div()
+                        .id(("cond-desc", i))
+                        .max_h(gpui::px(200.))
+                        .overflow_y_scroll()
+                        .px_4()
+                        .py_1()
+                        .text_sm()
+                        .text_color(gpui::rgb(0xba_b2_c8))
+                        .child(self.condition_desc(kind))
+                        .into_any_element(),
+                );
+            }
+        }
+        self.section_frame(
+            None,
+            rows,
+            vec![Self::legend(
+                "space add/remove   +/- duration   t tick all durations   enter read description",
+            )],
+        )
     }
 
     /// Inventory rows: the character's items, sorted by name.
@@ -3012,28 +3196,24 @@ impl SheetView {
                 );
             }
         }
-        self.scrollable(div())
-            .flex()
-            .flex_col()
-            .gap_0()
-            .p_2()
-            .child(div().text_sm().child(format!(
-                "gold {}   items {}",
-                self.doc.character.gold,
-                self.item_rows().len()
-            )))
-            .children(rows)
-            .child(self.row(self.item_rows().len(), "+ add item (space)".into(), cx))
-            .child(
+        rows.push(self.row(self.item_rows().len(), "+ add item (space)".into(), cx));
+        self.section_frame(
+            Some(
                 div()
-                    .mt_2()
                     .text_sm()
-                    .text_color(gpui::rgb(0x6c_70_86))
-                    .child(
-                        "j/k select  enter read  space equip/unequip  +/- quantity\n(- to 0 removes the item)   /: SRD item picker",
-                    ),
-            )
-            .into_any_element()
+                    .child(format!(
+                        "gold {}   items {}",
+                        self.doc.character.gold,
+                        self.item_rows().len()
+                    ))
+                    .into_any_element(),
+            ),
+            rows,
+            vec![Self::legend(
+                "j/k select  enter read  space equip/unequip  +/- quantity\n\
+                 (- to 0 removes the item)   /: SRD item picker   n: custom item",
+            )],
+        )
     }
 
     fn toggle_item_row(&mut self, cx: &mut Context<Self>) {
@@ -3130,25 +3310,17 @@ impl SheetView {
                 );
             }
         }
-        self.scrollable(div())
-            .flex()
-            .flex_col()
-            .gap_0()
-            .p_2()
-            .children(rows)
-            .child(self.row(grants, "+ add feat (SRD picker)".into(), cx))
-            .child(self.row(grants + 1, "+ add feature (SRD picker)".into(), cx))
-            .child(self.row(grants + 2, "+ add trait (SRD picker)".into(), cx))
-            .child(
-                div()
-                    .mt_2()
-                    .text_sm()
-                    .text_color(gpui::rgb(0x6c_70_86))
-                    .child(
-                        "j/k select  enter read  u use charge  D delete (press twice)\nadd rows: enter opens the SRD picker",
-                    ),
-            )
-            .into_any_element()
+        rows.push(self.row(grants, "+ add feat (SRD picker)".into(), cx));
+        rows.push(self.row(grants + 1, "+ add feature (SRD picker)".into(), cx));
+        rows.push(self.row(grants + 2, "+ add trait (SRD picker)".into(), cx));
+        self.section_frame(
+            None,
+            rows,
+            vec![Self::legend(
+                "j/k select  enter read  u use charge  D delete (press twice)\n\
+                 add rows: enter opens the SRD picker   n: custom entry",
+            )],
+        )
     }
 
     fn grant_activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3183,6 +3355,42 @@ impl SheetView {
         );
     }
 
+    /// Two-keystroke `D` on a spell row: drop the spell from the
+    /// spellbook (slot meters are derived, not spells, so they're
+    /// refused). Undo restores it.
+    fn delete_spell_row(&mut self, cx: &mut Context<Self>) {
+        let slots = self.slot_rows().len();
+        let Some(idx) = self.sel.checked_sub(slots) else {
+            self.report(
+                "select a spell row to remove (slot rows are not spells)",
+                cx,
+            );
+            return;
+        };
+        let spells = self.spell_rows();
+        if idx >= spells.len() {
+            return;
+        }
+        if self.armed_delete == Some(self.sel) {
+            self.armed_delete = None;
+            let name = spells[idx].0.clone();
+            let removed = self
+                .doc
+                .try_edit(|c| Ok::<_, ()>(c.spells.spells.remove(&name).is_some()));
+            self.report(
+                match removed {
+                    Ok(true) => format!("{name} removed from the spellbook (ctrl-z to undo)"),
+                    _ => "nothing to remove".to_string(),
+                },
+                cx,
+            );
+            self.sel = self.sel.min(self.rows().saturating_sub(1));
+        } else {
+            self.armed_delete = Some(self.sel);
+            self.report(format!("D again to remove {}", spells[idx].0), cx);
+        }
+    }
+
     /// enter: expand the selected entry's full description (features,
     /// spells, items), open the SRD picker on add rows, and open the
     /// class-detail popup on the Basic tab.
@@ -3208,6 +3416,7 @@ impl SheetView {
             }
             Section::Spells if self.sel >= self.slot_rows().len() => self.toggle_expanded(cx),
             Section::Inventory if self.sel < self.item_rows().len() => self.toggle_expanded(cx),
+            Section::Conditions => self.toggle_expanded(cx),
             _ => {}
         }
     }
@@ -3398,8 +3607,9 @@ impl SheetView {
         true
     }
 
-    /// `D`: delete a grant, but only after the same key re-arms on the
-    /// same row (user ruling 2026-11-24: removal must be hard to fat-finger).
+    /// `D`: delete a grant or a known spell, but only after the same key
+    /// re-arms on the same row (user ruling 2026-11-24: removal must be
+    /// hard to fat-finger; spell removal added 2026-11-29).
     fn on_delete_grant(&mut self, _: &DeleteGrant, _: &mut Window, cx: &mut Context<Self>) {
         if self.picker.is_some()
             || self.levelup.is_some()
@@ -3409,7 +3619,13 @@ impl SheetView {
         {
             return;
         }
+        if self.section == Section::Spells {
+            self.delete_spell_row(cx);
+            cx.notify();
+            return;
+        }
         if self.section != Section::Features {
+            self.report("D removes entries on the Spells and Features tabs", cx);
             return;
         }
         let grants = self.grant_rows().len();
@@ -3545,6 +3761,37 @@ impl SheetView {
     /// never park the keyboard somewhere it can't get back from.
     fn tray(&self, cx: &mut Context<Self>) -> AnyElement {
         let _ = cx;
+        // The legend is CONTEXT-DEPENDENT (user ruling 2026-11-29): two
+        // global lines for keys that work everywhere, plus one line of
+        // keys that actually do something on the visible section.
+        let section_line: &str = match self.section {
+            Section::Basic => {
+                "j/k select class  + level up (opens the level-up screen)  - level down\n\
+                 m add class  M remove class  enter class details  e rename  / race picker"
+            }
+            Section::Abilities => "j/k select  +/- adjust score",
+            Section::Skills => "j/k select  space toggles proficiency",
+            Section::Combat => {
+                "space activates row  +/- adjusts row value  d damage  t cycle type\n\
+                 r roll death save  s/S rest  (death-save rows set saves manually)"
+            }
+            Section::Spells => {
+                "space slot/prepared  t cast  z restore slot  enter read  D remove spell (twice)\n\
+                 / add spell (SRD)  n custom spell"
+            }
+            Section::Inventory => {
+                "space equip/add  +/- quantity (to 0 removes)  enter read\n\
+                 / add item (SRD)  n custom item"
+            }
+            Section::Features => {
+                "space/u use charge  enter read  D delete (twice)\n\
+                 / add from SRD  n custom entry"
+            }
+            Section::Conditions => {
+                "space add/remove  +/- duration  t tick durations  enter read description"
+            }
+            Section::Notes => "lore is read-only here",
+        };
         let lines: Vec<_> = self
             .roll_log
             .iter()
@@ -3573,14 +3820,15 @@ impl SheetView {
                         div()
                             .text_xs()
                             .text_color(gpui::rgb(0x6c_70_86))
-                            .child("a attack   v save   c check   x roll damage   d apply damage   f heal   z restore slot"),
+                            .child("a attack   v save   c check   x roll damage   d apply damage   f heal   z restore slot   r death save   s/S rest"),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(gpui::rgb(0x6c_70_86))
-                            .child("[ ] section   j/k select   enter read   e rename (Basic)   u use charge   s/S rest\n+ level up   - level down   m add class   M remove class   / picker   n new   ctrl-,/. character   ctrl-p pick character"),
-                    ),
+                            .child("[ ] section   ctrl-z undo   ctrl-s save   ctrl-,/. character   ctrl-p pick character"),
+                    )
+                    .child(div().text_xs().text_color(gpui::rgb(0x9c_af_c9)).child(section_line)),
             )
             .child(
                 div()
@@ -3633,18 +3881,24 @@ impl SheetView {
                         c.death_saves.failures,
                         if c.death_saves.stable { ", stable" } else { "" }
                     ),
+                    11 => format!("  ({} now)", c.death_saves.successes),
+                    12 => format!("  ({} now)", c.death_saves.failures),
+                    13 => format!(
+                        "  ({})",
+                        if c.death_saves.stable {
+                            "stable"
+                        } else {
+                            "unstable"
+                        }
+                    ),
                     _ => String::new(),
                 };
                 self.row(i, format!("{label}{detail}"), cx)
             })
             .collect();
         let ds = &c.death_saves;
-        self.scrollable(div())
-            .flex()
-            .flex_col()
-            .gap_0()
-            .p_2()
-            .child(
+        self.section_frame(
+            Some(
                 div()
                     .text_sm()
                     .child(format!(
@@ -3654,17 +3908,15 @@ impl SheetView {
                         ds.successes,
                         ds.failures,
                         if ds.stable { "  STABLE" } else { "" }
-                    )),
-            )
-            .children(rows)
-            .child(
-                div()
-                    .mt_2()
-                    .text_sm()
-                    .text_color(gpui::rgb(0x6c_70_86))
-                    .child("j/k select  space activates  d damage  t cycle type\nr death save  s/S rest"),
-            )
-            .into_any_element()
+                    ))
+                    .into_any_element(),
+            ),
+            rows,
+            vec![Self::legend(
+                "j/k select  space activates  +/- adjusts the selected row's value\n\
+                 d damage  t cycle type  r roll death save  s/S rest",
+            )],
+        )
     }
 }
 
@@ -4289,7 +4541,11 @@ mod tests {
         cx.run_until_parked();
         cx.read(|cx| {
             let v = view.read(cx);
-            assert_eq!(v.doc.character.classes[0].get_level(), 3, "held for the decision");
+            assert_eq!(
+                v.doc.character.classes[0].get_level(),
+                3,
+                "held for the decision"
+            );
             assert_eq!(
                 v.picker.as_ref().unwrap().read(cx).row_indexes()[0],
                 "asi",
@@ -4329,7 +4585,11 @@ mod tests {
             let v = view.read(cx);
             assert!(v.asi.is_none(), "the menu closed on confirm");
             let c = &v.doc.character;
-            assert_eq!(c.classes[0].get_level(), 4, "the level applied with the ASI");
+            assert_eq!(
+                c.classes[0].get_level(),
+                4,
+                "the level applied with the ASI"
+            );
             assert_eq!(c.ability_scores.str.base, 11);
             assert_eq!(c.ability_scores.dex.base, 11);
         });
@@ -4357,7 +4617,10 @@ mod tests {
         cx.read(|cx| {
             let v = view.read(cx);
             assert!(v.asi.is_none(), "esc closes the ASI menu");
-            assert!(v.pending_levelup.is_none(), "the pending level-up was dropped");
+            assert!(
+                v.pending_levelup.is_none(),
+                "the pending level-up was dropped"
+            );
             let c = &v.doc.character;
             assert_eq!(c.classes[0].get_level(), 3, "the level was NOT applied");
             assert_eq!(c.health.max, hp0, "HP untouched");
@@ -4439,7 +4702,12 @@ mod tests {
             let c = &view.read(cx).doc().character;
             assert_eq!(c.classes[0].get_level(), 2);
             assert!(c.health.max > hp0);
-            assert!(c.features.inner.iter().any(|f| f.name.contains("Action Surge")));
+            assert!(
+                c.features
+                    .inner
+                    .iter()
+                    .any(|f| f.name.contains("Action Surge"))
+            );
         });
         // `-`: HP and the level-2 feature come back off.
         cx.simulate_keystrokes(window.into(), "-");
@@ -4449,7 +4717,10 @@ mod tests {
             assert_eq!(c.classes[0].get_level(), 1);
             assert_eq!(c.health.max, hp0, "the level's HP was revoked");
             assert!(
-                !c.features.inner.iter().any(|f| f.name.contains("Action Surge")),
+                !c.features
+                    .inner
+                    .iter()
+                    .any(|f| f.name.contains("Action Surge")),
                 "the granted feature was revoked"
             );
             assert!(!c.meters.meters.contains_key("Action Surge (1 use)"));
@@ -4468,16 +4739,19 @@ mod tests {
             w.set_level(1);
             w.subclass = String::new();
             v.doc.character.classes.classes.push(w);
-            v.doc.character.level_grants.push(blackletter_types::sheet::LevelGrant {
-                class_pos: 1,
-                class_index: "wizard".into(),
-                level: 1,
-                hp: 6,
-                feature_names: vec!["Spellcasting: Wizard".into()],
-                subclass_feature_names: Vec::new(),
-                deltas: Vec::new(),
-                feat: None,
-            });
+            v.doc
+                .character
+                .level_grants
+                .push(blackletter_types::sheet::LevelGrant {
+                    class_pos: 1,
+                    class_index: "wizard".into(),
+                    level: 1,
+                    hp: 6,
+                    feature_names: vec!["Spellcasting: Wizard".into()],
+                    subclass_feature_names: Vec::new(),
+                    deltas: Vec::new(),
+                    feat: None,
+                });
         });
         // `M` with the FIRST class selected: refused, stack intact.
         view.update(cx, |v, _| v.class_sel = 0);
@@ -4485,7 +4759,11 @@ mod tests {
         cx.run_until_parked();
         cx.read(|cx| {
             let v = view.read(cx);
-            assert_eq!(v.doc().character.classes.classes.len(), 2, "first class kept");
+            assert_eq!(
+                v.doc().character.classes.classes.len(),
+                2,
+                "first class kept"
+            );
             assert_eq!(v.doc().character.level_grants.len(), 1, "ledger untouched");
         });
         // `M` with the SECOND class selected: removed, and its ledger
@@ -4496,7 +4774,11 @@ mod tests {
         cx.read(|cx| {
             let v = view.read(cx);
             let c = &v.doc().character;
-            assert_eq!(c.classes.classes.len(), 1, "the multiclass class was removed");
+            assert_eq!(
+                c.classes.classes.len(),
+                1,
+                "the multiclass class was removed"
+            );
             assert_eq!(c.classes.classes[0].class.to_string(), "Fighter");
             assert!(c.level_grants.iter().all(|g| g.class_pos == 0));
             assert!(c.level_grants.iter().all(|g| g.class_index != "wizard"));
@@ -4520,7 +4802,10 @@ mod tests {
         cx.read(|cx| {
             let v = view.read(cx);
             assert!(v.picker.is_none(), "esc closes the picker");
-            assert!(v.pending_levelup.is_none(), "the pending level-up was dropped");
+            assert!(
+                v.pending_levelup.is_none(),
+                "the pending level-up was dropped"
+            );
             let c = &v.doc.character;
             assert_eq!(c.classes[0].get_level(), 3, "the level was NOT applied");
             assert_eq!(c.health.max, hp0, "HP untouched");
@@ -4986,9 +5271,24 @@ mod tests {
             0,
             "no dice left to spend"
         );
-        // Row 9 = death save roll (only meaningful while down; the engine
-        // still tracks pips, and long rest clears them).
+        // Row 9 = death save roll. While standing (HP > 0) the roll is
+        // REFUSED (2026-11-29: the engine resets pips at HP > 0, which
+        // looked like a flip-flopping counter), so pips stay at zero.
         cx.simulate_keystrokes(window.into(), "j");
+        cx.simulate_keystrokes(window.into(), "space");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let c = &view.read(cx).doc().character;
+            assert_eq!(
+                c.death_saves.successes + c.death_saves.failures,
+                0,
+                "no pips from a death save rolled while standing"
+            );
+            assert!(c.health.current > 0, "the refused roll changed nothing");
+        });
+        // Down at 0 HP: the roll records a pip (or a nat 20 revives, or
+        // a third success stabilizes — any of those is consistent).
+        view.update(cx, |v, _| v.doc.edit(|c| c.health.current = 0));
         let hp_before = cx.read(|cx| view.read(cx).doc().character.health.current);
         cx.simulate_keystrokes(window.into(), "space");
         cx.run_until_parked();
@@ -4998,9 +5298,7 @@ mod tests {
         });
         // RNG branches: a pip is recorded; a nat 20 revives (regain 1 HP,
         // pips reset) or stabilizes — both leave no pips behind, so ANY HP
-        // change and `stable` are accepted alternates (flaky-proof). This
-        // sheet is standing (HP > 0), where the engine's nat-20 branch
-        // sets current to 1 — a *drop* — so compare inequality, not >.
+        // change and `stable` are accepted alternates (flaky-proof).
         assert!(
             ds.successes + ds.failures > 0 || ds.stable || hp_after != hp_before,
             "a save was recorded, a nat 20 moved HP, or stabilized"
@@ -5448,5 +5746,166 @@ mod tests {
                 .collect::<Vec<_>>()
         });
         assert!(items.iter().any(|i| i == "Flail"), "items: {items:?}");
+    }
+
+    // ---- live-bug pass 2026-11-29 ----
+
+    #[gpui::test]
+    fn level_up_only_opens_from_the_basic_tab(cx: &mut TestAppContext) {
+        let (window, root) = open_sheet_with(cx, Some(test_corpus()));
+        let view = sheet(cx, &root);
+        cx.simulate_keystrokes(window.into(), "] ] ] ]"); // Spells
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "=");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(
+                v.levelup.is_none(),
+                "no level-up screen opens from another tab"
+            );
+            assert_eq!(
+                v.doc.character.classes[0].get_level(),
+                1,
+                "no silent level bump outside Basic"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn manual_death_saves_on_the_combat_rows(cx: &mut TestAppContext) {
+        let (window, root) = open_sheet(cx);
+        let view = sheet(cx, &root);
+        cx.simulate_keystrokes(window.into(), "] ] ]"); // Combat
+        cx.run_until_parked();
+        // Row 11: successes via +.
+        cx.simulate_keystrokes(window.into(), "j j j j j j j j j j j");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).sel), 11);
+        cx.simulate_keystrokes(window.into(), "+ +");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).doc().character.death_saves.successes),
+            2,
+            "+/- sets successes manually"
+        );
+        // Row 12: failures via +.
+        cx.simulate_keystrokes(window.into(), "j +");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).doc().character.death_saves.failures),
+            1,
+            "+/- sets failures manually"
+        );
+        // Row 13: space toggles stable.
+        cx.simulate_keystrokes(window.into(), "j space");
+        cx.run_until_parked();
+        assert!(
+            cx.read(|cx| view.read(cx).doc().character.death_saves.stable),
+            "space toggles stable"
+        );
+        // A third success on row 11 auto-stabilizes.
+        cx.simulate_keystrokes(window.into(), "k k +");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let ds = &view.read(cx).doc().character.death_saves;
+            assert_eq!(ds.successes, 3);
+            assert!(ds.stable, "three successes stabilize");
+        });
+        // Undo walks every manual change back.
+        cx.simulate_keystrokes(window.into(), "ctrl-z ctrl-z ctrl-z ctrl-z ctrl-z");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let ds = &view.read(cx).doc().character.death_saves;
+            assert_eq!(ds.successes, 0);
+            assert_eq!(ds.failures, 0);
+            assert!(!ds.stable);
+        });
+    }
+
+    #[gpui::test]
+    fn d_removes_a_known_spell(cx: &mut TestAppContext) {
+        use blackletter_types::spells::Spell;
+        let (window, root) = open_sheet(cx);
+        let view = sheet(cx, &root);
+        view.update(cx, |v, _| {
+            v.doc.edit(|c| {
+                c.spells.spells.insert(
+                    "shield".into(),
+                    Spell {
+                        name: "shield".into(),
+                        level: 1,
+                        ..Default::default()
+                    },
+                );
+            });
+        });
+        cx.simulate_keystrokes(window.into(), "] ] ] ]"); // Spells
+        cx.run_until_parked();
+        // No slot meters on this sheet (no casting class), so row 0 is
+        // the spell row. One D arms, the second removes.
+        cx.simulate_keystrokes(window.into(), "shift-d");
+        cx.run_until_parked();
+        assert!(
+            cx.read(|cx| view
+                .read(cx)
+                .doc()
+                .character
+                .spells
+                .spells
+                .contains_key("shield")),
+            "one D only arms"
+        );
+        cx.simulate_keystrokes(window.into(), "shift-d");
+        cx.run_until_parked();
+        assert!(
+            cx.read(|cx| view.read(cx).doc().character.spells.spells.is_empty()),
+            "the second D removes the spell"
+        );
+        cx.simulate_keystrokes(window.into(), "ctrl-z");
+        cx.run_until_parked();
+        assert!(
+            cx.read(|cx| view
+                .read(cx)
+                .doc()
+                .character
+                .spells
+                .spells
+                .contains_key("shield")),
+            "undo restores it"
+        );
+    }
+
+    #[gpui::test]
+    fn conditions_fold_out_their_descriptions(cx: &mut TestAppContext) {
+        let (window, root) = open_sheet_with(cx, Some(test_corpus()));
+        let view = sheet(cx, &root);
+        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ] ]"); // Conditions
+        cx.run_until_parked();
+        // Applying a condition stores the SRD text on it (fold-out source).
+        cx.simulate_keystrokes(window.into(), "space");
+        cx.run_until_parked();
+        let desc = cx.read(|cx| {
+            view.read(cx)
+                .doc()
+                .character
+                .conditions
+                .conditions
+                .iter()
+                .find(|c| c.kind.to_string() == "Blinded")
+                .map(|c| c.desc.clone())
+                .unwrap_or_default()
+        });
+        assert!(desc.contains("can't see"), "SRD text stored: {desc:?}");
+        // enter folds the description out (and back).
+        cx.simulate_keystrokes(window.into(), "enter");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).expanded),
+            Some((Section::Conditions, 0))
+        );
+        cx.simulate_keystrokes(window.into(), "enter");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).expanded), None);
     }
 }
