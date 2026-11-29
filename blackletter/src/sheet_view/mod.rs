@@ -3235,15 +3235,22 @@ impl SheetView {
                 )
             }))
         {
+            // Prose (Custom) effects belong to the fold-out, not the row
+            // header — the summary lists only mechanical effects.
+            let mech: Vec<_> = f
+                .1
+                .iter()
+                .filter(|e| !matches!(e, Effect::Custom(_)))
+                .collect();
             let mut sum = String::new();
-            for e in f.1.iter().take(4) {
+            for e in mech.iter().take(4) {
                 if !sum.is_empty() {
                     sum.push_str("; ");
                 }
                 let _ = write!(sum, "{e}");
             }
-            if f.1.len() > 4 {
-                let _ = write!(sum, " (+{})", f.1.len() - 4);
+            if mech.len() > 4 {
+                let _ = write!(sum, " (+{})", mech.len() - 4);
             }
             out.push((f.0.clone(), sum));
         }
