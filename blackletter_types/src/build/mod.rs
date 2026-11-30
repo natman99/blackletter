@@ -31,6 +31,9 @@ pub struct Draft {
     /// Spell indexes chosen for the starting-spell prompts.
     pub cantrips: Vec<String>,
     pub known: Vec<String>,
+    /// Picks for a race whose ability bonuses are a choice (variant
+    /// human pack row): ability-score indexes like "dex", "int".
+    pub ability_bonuses: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +147,47 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
     // Race (+ subrace).
     let race_db = corpus.race(ri).ctx_missing("race", ri)?;
     let mut race = crate::sheet::race::Race::try_from_database(race_db.clone());
+    // A race whose row grants bonuses as a CHOICE (variant human pack
+    // row: +1 to two different scores): the draft's picks replace the
+    // empty fixed list.
+    if let Some(opts) = &race_db.ability_bonus_options {
+        let need = usize::try_from(opts.choose).unwrap_or(0);
+        if draft.ability_bonuses.len() != need {
+            anyhow::bail!(
+                "race {} offers {need} ability bonus choice(s); draft gives {:?}",
+                race_db.name,
+                draft.ability_bonuses
+            );
+        }
+        let mut picked = Vec::new();
+        for want in &draft.ability_bonuses {
+            let Some(o) = opts
+                .from
+                .options
+                .iter()
+                .find(|o| o.ability_score.index.eq_ignore_ascii_case(want))
+            else {
+                anyhow::bail!(
+                    "no ability bonus option {want:?}; {} offers: {}",
+                    race_db.name,
+                    opts.from
+                        .options
+                        .iter()
+                        .map(|o| o.ability_score.index.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            };
+            let Some(pos) = Score::ALL_STR.iter().position(|s| *s == o.ability_score.index) else {
+                anyhow::bail!("ability bonus option {:?} is not str..cha", o.ability_score.index);
+            };
+            picked.push(crate::feature::AbilityScoreBonus {
+                score: Score::ALL[pos],
+                bonus: o.bonus as i32,
+            });
+        }
+        race.ability_bonuses = picked;
+    }
     if let Some(si) = &draft.subrace {
         let sub = corpus.subrace(si).ctx_missing("subrace", si)?;
         race.apply_subrace(sub);
@@ -236,6 +280,19 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
         .map_err(anyhow::Error::msg)?;
     for skill in bg.skill_proficiencies.clone() {
         c.skills.proficiencies.insert(skill);
+    }
+    // Tool/language proficiencies the background row carries beyond
+    // its skills: tools land in `specific` (the free-form seam).
+    for p in &bg_db.starting_proficiencies {
+        let idx = p.index.as_str();
+        if idx.starts_with("skill-")
+            || idx.starts_with("language-")
+            || idx.starts_with("saving-throw-")
+            || idx == "tools"
+        {
+            continue;
+        }
+        c.proficiencies.add_index(idx);
     }
     c.gold = bg.gold;
     c.background = Some(bg);
@@ -435,6 +492,10 @@ pub struct BuildSpec {
     pub choices: Choices,
     #[serde(default)]
     pub spells: SpellPicks,
+    /// Level-1 feats from non-level sources (variant human's bonus feat).
+    /// ASI feats live in `progression.levels`.
+    #[serde(default)]
+    pub feats: Vec<String>,
     #[serde(default)]
     pub progression: Progression,
 }
@@ -469,6 +530,19 @@ pub struct Choices {
     /// ("component-pouch"); the fixed package is automatic.
     #[serde(default)]
     pub equipment: Vec<String>,
+    /// Picks from a race's `skill_options` (variant human). Class skill
+    /// picks stay in `skills`; background skills are automatic.
+    #[serde(default)]
+    pub race_skills: Vec<String>,
+    /// Named feature rows to grant at level 1 (e.g. the chosen fighting
+    /// style "archery"). The generic parent feature is granted by the
+    /// class rows; these name the specific option.
+    #[serde(default)]
+    pub features: Vec<String>,
+    /// Picks for a race with chosen ability bonuses (variant human:
+    /// ["dex", "int"]).
+    #[serde(default)]
+    pub ability_bonuses: Vec<String>,
 }
 
 /// Starting spells, name-keyed. `known` is the TOTAL known list

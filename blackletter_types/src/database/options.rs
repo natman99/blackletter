@@ -56,6 +56,9 @@ pub struct OptionItem {
     pub item: Option<Reference>,
     pub of: Option<Reference>,
     pub count: Option<i64>,
+    /// `multiple` groups spell their members `items` in the SRD;
+    /// nested `choice` sets use `options`. Accept both.
+    #[serde(alias = "items")]
     pub options: Vec<OptionItem>,
     pub desc: String,
     /// For `option_type: "choice"`: a nested option set (e.g. "an arcane
@@ -174,6 +177,28 @@ fn expand_set(set: &mut OptionSet, categories: &[EquipmentCategory]) {
 #[cfg(all(test, feature = "serde"))]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn srd_multiple_groups_spelled_items_flatten() {
+        // The SRD's fighter prompt "(a) a light crossbow and 20 bolts
+        // or (b) two handaxes" uses `items:` inside `multiple` — the
+        // members must flatten into candidates or the prompt is
+        // unmatchable (found via the tabletopbuilds fighter build).
+        let f = classes()
+            .into_iter()
+            .find(|c| c.index == "fighter")
+            .expect("fighter");
+        let prompt = f
+            .starting_equipment_options
+            .iter()
+            .find(|o| o.desc.contains("light crossbow"))
+            .expect("crossbow prompt");
+        let cands: Vec<String> = prompt.candidates().into_iter().map(|c| c.index).collect();
+        assert!(cands.contains(&"crossbow-light".to_string()), "{cands:?}");
+        assert!(cands.contains(&"crossbow-bolt".to_string()), "{cands:?}");
+        assert!(cands.contains(&"handaxe".to_string()), "{cands:?}");
+    }
 
     #[cfg(feature = "serde")]
     fn classes() -> Vec<super::super::class::DatabaseClass> {

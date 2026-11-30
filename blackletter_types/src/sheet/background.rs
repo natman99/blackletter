@@ -76,15 +76,19 @@ impl TryFrom<crate::database::background::Background> for Background {
         let mut skill_proficiencies = Vec::new();
         for p in &value.starting_proficiencies {
             match p.index.split_once('-') {
-                // Only skills are mechanical in SRD backgrounds; tool/weapon
-                // proficiencies would land at the feature layer later.
+                // Only skills are mechanical here; tool/weapon refs are
+                // skipped and land in `Proficiencies::specific` via
+                // build_character's add_index pass (pack backgrounds
+                // like custom sailor carry tools).
                 Some(("skill", _)) => {
                     let skill = skill_from_index(&p.index)
                         .ok_or_else(|| format!("unknown skill proficiency: {}", p.index))?;
                     skill_proficiencies.push(skill);
                 }
-                Some((other, _)) => return Err(format!("unsupported proficiency kind: {other}")),
-                None => return Err(format!("malformed proficiency index: {}", p.index)),
+                Some((_, _)) => continue,
+                // Bare "tools" (SRD soldier vehicle kits) and other
+                // dashless refs: not skills, skip like the rest.
+                None => continue,
             }
         }
         let feature = value.feature.map(|f| Feature {

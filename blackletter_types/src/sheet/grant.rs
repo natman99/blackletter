@@ -165,6 +165,9 @@ pub struct Modifiers {
     pub armor_bases: Vec<(i64, Option<i64>)>,
     /// Scores whose modifier adds to AC (Barbarian/Monk unarmored defense).
     pub ability_ac_bonuses: Vec<Score>,
+    /// Summed `HealthBonusPerLevel` effects (Tough: +2/level). Applied to
+    /// max HP as `sum x character level` once grants are settled.
+    pub health_bonus_per_level: i64,
 }
 
 impl Modifiers {
@@ -205,9 +208,11 @@ impl Modifiers {
                 Effect::AbilityAcBonus(score) => {
                     self.ability_ac_bonuses.push(score);
                 }
-                // Not computable: health-per-level is tracked on HitPoints,
+                Effect::HealthBonusPerLevel(h) => {
+                    self.health_bonus_per_level += h;
+                }
                 // Custom is display-only.
-                Effect::HealthBonusPerLevel(_) | Effect::Custom(_) => {}
+                Effect::Custom(_) => {}
             }
         }
     }
@@ -378,5 +383,26 @@ impl Modifiers {
                 .iter()
                 .any(|k| k.disadvantage_on_saves().contains(&score));
         crate::sheet::roll::Advantage::resolve(false, dis)
+    }
+}
+
+#[cfg(all(test, feature = "serde"))]
+mod tests {
+    use super::*;
+    use crate::sheet::feat::Feat;
+
+    #[test]
+    fn health_bonus_per_level_absorbs() {
+        // Tough's +2/level lands in the aggregate (the executor
+        // multiplies by character level; found via the tabletopbuilds
+        // fighter — Tough was prose-only and did nothing).
+        let mut f = Feat {
+            name: "Tough".into(),
+            ..Default::default()
+        };
+        f.add(Effect::HealthBonusPerLevel(2));
+        let mut m = Modifiers::default();
+        m.absorb(&f);
+        assert_eq!(m.health_bonus_per_level, 2);
     }
 }

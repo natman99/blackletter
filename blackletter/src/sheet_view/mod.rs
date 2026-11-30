@@ -842,6 +842,19 @@ impl SheetView {
             }
             if let Some((i, _)) = &sub {
                 c.grant_subclass_features(class_pos, &corpus, &plan.class_index, i, plan.new_level);
+            } else {
+                let sub_idx = c
+                    .classes
+                    .classes
+                    .get(class_pos)
+                    .map(|cls| cls.subclass.clone())
+                    .unwrap_or_default();
+                if !sub_idx.is_empty() {
+                    // Subclass features land at EVERY level once chosen
+                    // (champion's Improved Critical at 15 lives on a
+                    // subclass Levels row, not the pick level).
+                    c.grant_subclass_features(class_pos, &corpus, &plan.class_index, &sub_idx, plan.new_level);
+                }
             }
             if let Some(idx) = &feat_index {
                 let db = corpus.feats.iter().find(|f| f.index == *idx).ok_or(())?;

@@ -116,6 +116,7 @@ pub fn spec_to_draft(corpus: &Corpus, spec: &BuildSpec) -> anyhow::Result<Draft>
     for (i, key) in Score::ALL_STR.iter().enumerate() {
         d.scores[i] = spec.scores.get(*key).copied();
     }
+    d.ability_bonuses = spec.choices.ability_bonuses.clone();
 
     // Equipment prompts: assign each spec pick to the prompt whose
     // candidate list contains it; every prompt must get exactly
@@ -290,9 +291,21 @@ fn grant_spell_gains(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> an
                 spec.spells.cantrips
             );
         }
-        if spec.spells.known.len() != expect_known {
+        // Wizards may exceed the minimum (spellbook copies are legal);
+        // other known-casters must match the column exactly.
+        if spec.spells.known.len() < expect_known {
             bail!(
                 "{} {} expects {expect_known} spell(s) known by level {}, spec gives {}: {:?}",
+                class.name,
+                entry.levels,
+                entry.levels,
+                spec.spells.known.len(),
+                spec.spells.known
+            );
+        }
+        if !is_wizard && spec.spells.known.len() != expect_known {
+            bail!(
+                "{} {} expects exactly {expect_known} spell(s) known by level {}, spec gives {}: {:?}",
                 class.name,
                 entry.levels,
                 entry.levels,
@@ -418,6 +431,90 @@ fn apply_languages(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> anyh
     Ok(())
 }
 
+/// Race skill choices (variant human): the race row's `skill_options`
+/// is a pack-only seam; SRD races have none, so any pick is a hard
+/// error naming the race.
+fn apply_race_skills(
+    corpus: &Corpus,
+    c: &mut Character,
+    spec: &BuildSpec,
+) -> anyhow::Result<()> {
+    if spec.choices.race_skills.is_empty() {
+        return Ok(());
+    }
+    let race = find_row(&corpus.races, "race", &spec.race, |r| &r.index, |r| &r.name)?;
+    let Some(opt) = &race.skill_options else {
+        bail!("race {} offers no skill choices; spec gives {:?}", race.name, spec.choices.race_skills);
+    };
+    let cands = opt.candidates();
+    let need = usize::try_from(opt.choose).unwrap_or(0);
+    if spec.choices.race_skills.len() != need {
+        bail!(
+            "race {} offers {need} skill choice(s); spec gives {}",
+            race.name,
+            spec.choices.race_skills.len()
+        );
+    }
+    for want in &spec.choices.race_skills {
+        let Some(cand) = cands.iter().find(|cd| cand_match(cd, want)) else {
+            bail!(
+                "no skill match for {want:?}; race {} options: {}",
+                race.name,
+                cands
+                    .iter()
+                    .map(|cd| cd.index.trim_start_matches("skill-").to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        };
+        let skill = crate::sheet::skills::Skill::from_str(
+            cand.index.trim_start_matches("skill-"),
+        )
+        .map_err(|_| anyhow!("candidate {want:?} is not a skill"))?;
+        c.skills.proficiencies.insert(skill);
+    }
+    Ok(())
+}
+
+/// Level-1 feats from non-level sources (variant human's bonus feat).
+fn apply_starting_feats(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> anyhow::Result<()> {
+    for want in &spec.feats {
+        let row = find_row(&corpus.feats, "feat", want, |f| &f.index, |f| &f.name)?;
+        if !c.feats.iter().any(|f| f.name == row.name) {
+            c.feats.push(Feat::try_from_database(row.clone()));
+        }
+    }
+    Ok(())
+}
+
+/// Named feature rows granted at level 1 — the specific option behind a
+/// generic choice feature (fighting style "archery" next to the SRD's
+/// generic "Fighting Style" row).
+fn apply_named_features(
+    corpus: &Corpus,
+    c: &mut Character,
+    spec: &BuildSpec,
+) -> anyhow::Result<()> {
+    for want in &spec.choices.features {
+        let row = find_row(&corpus.features, "feature", want, |f| &f.index, |f| &f.name)?;
+        if c.has_grant(&row.name) {
+            continue;
+        }
+        let desc = row.desc.join("\n");
+        let mut effects = Vec::new();
+        if let Some(m) = crate::feature::charge_meter(&row.name, &desc) {
+            c.meters.meters.insert(m.name.clone(), m.clone());
+            effects.push(crate::feature::Effect::Meter(m));
+        }
+        c.add_feature(crate::feature::Feature {
+            name: row.name.clone(),
+            source: Some(crate::sheet::source::Source::Single("corpus pack".into())),
+            effects,
+        });
+    }
+    Ok(())
+}
+
 /// Run the whole build. `seed` makes `hp: "rolled"` reproducible.
 pub fn execute_build(
     corpus: &Corpus,
@@ -430,6 +527,9 @@ pub fn execute_build(
     }
     let mut c = build_character(corpus, &spec_to_draft(corpus, spec)?)?;
     let mut rng = seed.map(StdRng::seed_from_u64);
+    apply_race_skills(corpus, &mut c, spec)?;
+    apply_starting_feats(corpus, &mut c, spec)?;
+    apply_named_features(corpus, &mut c, spec)?;
 
     // Feats resolved up front so a bad feat name fails before mutation.
     let mut feat_for_level = std::collections::BTreeMap::new();
@@ -609,7 +709,17 @@ pub fn execute_build(
             if !c.apply_level_up(pos, &plan, hp_gain, &asi, sub_pick) {
                 bail!("apply_level_up failed for {} at class slot {pos}", row.name);
             }
-            if let Some((i, _)) = sub_pick {
+            // Subclass features land at EVERY level once chosen (the GUI
+            // level-up flow calls grant_subclass_features after each
+            // apply_level_up, not just at the archetype pick).
+            let sub_now: Option<String> = match sub_pick {
+                Some((i, _)) => Some(i.to_string()),
+                None => {
+                    let s = c.classes.classes[pos].subclass.clone();
+                    (!s.is_empty()).then_some(s)
+                }
+            };
+            if let Some(i) = sub_now.as_deref() {
                 c.grant_subclass_features(pos, corpus, &plan.class_index, i, plan.new_level);
             }
             if let Some(f) = feat {
@@ -626,6 +736,16 @@ pub fn execute_build(
     apply_languages(corpus, &mut c, spec)?;
     c.sync_proficiency_bonus();
     c.sync_spell_slots();
+    // HealthBonusPerLevel grants (Tough: +2 HP per character level,
+    // retroactive on acquisition). The class-row
+    // `health_bonus_per_level` path only covers homebrew classes;
+    // feat/trait effects land here.
+    let hpl = c.modifiers().health_bonus_per_level;
+    if hpl != 0 {
+        let total_level: i64 = c.classes.classes.iter().map(|cl| cl.get_level()).sum();
+        c.health.max += hpl * total_level;
+        c.health.current += hpl * total_level;
+    }
     Ok(c)
 }
 
@@ -633,6 +753,35 @@ pub fn execute_build(
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn subclass_features_land_at_their_own_levels() {
+        // Champion's Improved Critical (15) and Remarkable Athlete (18)
+        // live on SUBCLASS Levels rows, not the pick level — the
+        // executor must apply them at every level-up (found via the
+        // tabletopbuilds Battle Master build).
+        let corpus = test_corpus();
+        let spec = spec(
+            r#"{
+                "name": "Crit",
+                "race": "human",
+                "background": "acolyte",
+                "classes": [{"class": "fighter", "levels": 15, "subclass": "champion"}],
+                "scores": {"str": 15, "dex": 12, "con": 14, "int": 8, "wis": 12, "cha": 8},
+                "choices": {"skills": ["athletics", "perception"],
+                            "equipment": ["chain-mail", "longsword", "crossbow-light", "dungeoneers-pack"]},
+                "progression": {"hp": "fixed", "levels": [
+                    {"level": 4, "asi": {"str": 2}},
+                    {"level": 6, "asi": {"str": 2}},
+                    {"level": 8, "asi": {"str": 1, "con": 1}},
+                    {"level": 12, "asi": {"str": 2}},
+                    {"level": 14, "asi": {"str": 1, "con": 1}}
+                ]}
+            }"#,
+        );
+        let c = execute_build(&corpus, &spec, None).expect("champion 15 builds");
+        assert!(c.has_grant("Improved Critical"), "features: {:?}", c.features.inner.iter().map(|f| &f.name).collect::<Vec<_>>());
+    }
 
     fn test_corpus() -> Arc<Corpus> {
         use crate::database::reference::Edition;

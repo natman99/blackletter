@@ -20,6 +20,11 @@ pub struct Race {
     pub url: String,
     pub language_options: Option<LanguageOptions>,
     pub ability_bonus_options: Option<AbilityBonusOptions>,
+    /// Pack-only seam for races whose row grants a skill choice
+    /// (variant human). The 2014 SRD has no such row; non-SRD packs
+    /// fill it with a `ChoiceOption` over `skill-*` references.
+    #[serde(default)]
+    pub skill_options: Option<crate::database::options::ChoiceOption>,
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]

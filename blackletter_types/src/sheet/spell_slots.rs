@@ -43,9 +43,9 @@ const FULL_CASTER_TABLE: [[i64; 9]; 20] = [
     [4, 3, 3, 3, 2, 1, 1, 1, 0],
     [4, 3, 3, 3, 2, 1, 1, 1, 0],
     [4, 3, 3, 3, 2, 1, 1, 1, 1],
-    [4, 3, 3, 3, 3, 1, 1, 1, 0],
-    [4, 3, 3, 3, 3, 2, 1, 0, 0],
-    [4, 3, 3, 3, 3, 2, 2, 0, 0],
+    [4, 3, 3, 3, 3, 1, 1, 1, 1],
+    [4, 3, 3, 3, 3, 2, 1, 1, 1],
+    [4, 3, 3, 3, 3, 2, 2, 1, 1],
 ];
 
 /// Pact Magic (Warlock): `PACT_TABLE[level-1] = (slot_count, slot_level)`.
@@ -121,6 +121,18 @@ mod tests {
         assert_eq!(full_caster_slots(12).get(&7), None);
         assert_eq!(full_caster_slots(13).get(&7), Some(&1));
         assert_eq!(full_caster_slots(16).get(&9), None);
+    }
+
+    #[test]
+    fn full_caster_high_levels_phb() {
+        // PHB full-caster rows 18-20: the tail rows had 8th/9th-level
+        // slots dropped (found via the tabletopbuilds wizard build —
+        // a level-20 wizard must have 8th AND 9th slots).
+        assert_eq!(full_caster_slots(18).get(&9), Some(&1));
+        assert_eq!(full_caster_slots(19).get(&8), Some(&1));
+        assert_eq!(full_caster_slots(19).get(&9), Some(&1));
+        assert_eq!(full_caster_slots(20).get(&8), Some(&1));
+        assert_eq!(full_caster_slots(20).get(&9), Some(&1));
     }
 
     #[test]

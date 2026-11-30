@@ -45,16 +45,20 @@ impl HasSource for Feat {
 }
 
 impl Feat {
-    /// Convert a raw SRD feat. Mechanical effects are not parsed from
-    /// prose — the sheet's Feature stays for the table to attach.
+    /// Convert a raw SRD feat. The SRD row is prose; pack rows may
+    /// carry structured effects, which become the wrapped feature.
     #[cfg(feature = "serde")]
     pub fn try_from_database(value: crate::database::feat::DatabaseFeat) -> Self {
-        Self {
+        let mut feat = Self {
             name: value.name,
             desc: value.desc.join("\n"),
             feature: None,
             source: None,
+        };
+        for effect in value.effects {
+            feat.add(effect);
         }
+        feat
     }
 
     /// The effects this feat grants (its wrapped feature, if any).

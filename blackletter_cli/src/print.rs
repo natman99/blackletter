@@ -75,9 +75,12 @@ pub fn dump(c: &Character) {
     }
 
     // ---- scores & saves ----
+    let mods = c.modifiers();
     let mut row = String::from("  scores:");
     for s in Score::ALL {
-        let total = c.ability_scores.get(&s).get();
+        // Effective total: base+ASI plus grant-layer bonuses (racial,
+        // feat +1s) — same sum the modifier is derived from.
+        let total = c.ability_scores.get(&s).get() + mods.score_bonus(s);
         let m = c.ability_modifier_for(s);
         row.push_str(&format!(
             " {} {total} ({:+})",
