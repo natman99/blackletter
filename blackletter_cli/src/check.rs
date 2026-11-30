@@ -22,8 +22,8 @@ use blackletter_types::database::{
     item::Equipment,
     level::DatabaseLevel,
     race::{DatabaseSubrace, Race},
-    subclass::DatabaseSubclass,
     spell::DatabaseSpell,
+    subclass::DatabaseSubclass,
     traits::Trait as DatabaseTrait,
 };
 use serde::de::DeserializeOwned;
@@ -202,18 +202,27 @@ fn integrity_sweep(c: &Corpus) -> Vec<String> {
     for r in &c.races {
         for t in &r.traits {
             if !has_trait(&t.index) {
-                out.push(format!("race {} references missing trait: {}", r.index, t.index));
+                out.push(format!(
+                    "race {} references missing trait: {}",
+                    r.index, t.index
+                ));
             }
         }
         for s in &r.subraces {
             if !has_subrace(&s.index) {
-                out.push(format!("race {} references missing subrace: {}", r.index, s.index));
+                out.push(format!(
+                    "race {} references missing subrace: {}",
+                    r.index, s.index
+                ));
             }
         }
     }
     for s in &c.subraces {
         if !has_race(&s.race.index) {
-            out.push(format!("subrace {} references missing race: {}", s.index, s.race.index));
+            out.push(format!(
+                "subrace {} references missing race: {}",
+                s.index, s.race.index
+            ));
         }
         for t in &s.racial_traits {
             if !has_trait(&t.index) {
@@ -227,22 +236,34 @@ fn integrity_sweep(c: &Corpus) -> Vec<String> {
     for cl in &c.classes {
         for s in &cl.subclasses {
             if !has_subrace_or_subclass(&c.subclasses, &s.index) {
-                out.push(format!("class {} references missing subclass: {}", cl.index, s.index));
+                out.push(format!(
+                    "class {} references missing subclass: {}",
+                    cl.index, s.index
+                ));
             }
         }
     }
     for l in &c.levels {
         if !has_class(&l.class.index) {
-            out.push(format!("level {} references missing class: {}", l.index, l.class.index));
+            out.push(format!(
+                "level {} references missing class: {}",
+                l.index, l.class.index
+            ));
         }
         if let Some(s) = &l.subclass
             && !has_subrace_or_subclass(&c.subclasses, &s.index)
         {
-            out.push(format!("level {} references missing subclass: {}", l.index, s.index));
+            out.push(format!(
+                "level {} references missing subclass: {}",
+                l.index, s.index
+            ));
         }
         for f in &l.features {
             if !has_feature(&f.index) {
-                out.push(format!("level {} references missing feature: {}", l.index, f.index));
+                out.push(format!(
+                    "level {} references missing feature: {}",
+                    l.index, f.index
+                ));
             }
         }
     }

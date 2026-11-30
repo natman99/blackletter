@@ -144,14 +144,24 @@ impl Corpus {
         merge_by_index(&mut self.items, dir, "5e-SRD-Equipment.json", |e| &e.index)?;
         merge_by_index(&mut self.feats, dir, "5e-SRD-Feats.json", |e| &e.index)?;
         merge_by_index(&mut self.levels, dir, "5e-SRD-Levels.json", |e| &e.index)?;
-        merge_by_index(&mut self.features, dir, "5e-SRD-Features.json", |e| &e.index)?;
+        merge_by_index(&mut self.features, dir, "5e-SRD-Features.json", |e| {
+            &e.index
+        })?;
         merge_by_index(&mut self.races, dir, "5e-SRD-Races.json", |e| &e.index)?;
-        merge_by_index(&mut self.subraces, dir, "5e-SRD-Subraces.json", |e| &e.index)?;
+        merge_by_index(&mut self.subraces, dir, "5e-SRD-Subraces.json", |e| {
+            &e.index
+        })?;
         merge_by_index(&mut self.classes, dir, "5e-SRD-Classes.json", |e| &e.index)?;
-        merge_by_index(&mut self.subclasses, dir, "5e-SRD-Subclasses.json", |e| &e.index)?;
-        merge_by_index(&mut self.backgrounds, dir, "5e-SRD-Backgrounds.json", |e| &e.index)?;
+        merge_by_index(&mut self.subclasses, dir, "5e-SRD-Subclasses.json", |e| {
+            &e.index
+        })?;
+        merge_by_index(&mut self.backgrounds, dir, "5e-SRD-Backgrounds.json", |e| {
+            &e.index
+        })?;
         merge_by_index(&mut self.traits, dir, "5e-SRD-Traits.json", |e| &e.index)?;
-        merge_by_index(&mut self.conditions, dir, "5e-SRD-Conditions.json", |e| &e.index)?;
+        merge_by_index(&mut self.conditions, dir, "5e-SRD-Conditions.json", |e| {
+            &e.index
+        })?;
         self.build_indexes();
         Ok(())
     }
@@ -507,7 +517,11 @@ mod tests {
         c.merge_dir(&sys).expect("system pack merges");
         assert_eq!(c.feats.len(), before + 1);
         c.merge_dir(&camp).expect("campaign pack merges");
-        assert_eq!(c.feats.len(), before + 1, "campaign layer must not duplicate the row");
+        assert_eq!(
+            c.feats.len(),
+            before + 1,
+            "campaign layer must not duplicate the row"
+        );
         let chefs: Vec<_> = c.feats.iter().filter(|f| f.index == "chef").collect();
         assert_eq!(chefs.len(), 1);
         assert_eq!(chefs[0].name, "Campaign Chef");

@@ -4,8 +4,8 @@
 
 use clap::ValueEnum;
 use schemars::schema_for;
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 #[derive(ValueEnum, Clone, Copy, Debug)]
 pub enum Kind {
@@ -50,8 +50,8 @@ fn parse<T: DeserializeOwned + Serialize>(text: &str) -> anyhow::Result<serde_js
     // serde_path_to_error gives `field.subfield` on failure — the whole
     // point of `check` is naming the offending field.
     let de = &mut serde_json::Deserializer::from_str(text);
-    let value: T = serde_path_to_error::deserialize(de)
-        .map_err(|e| anyhow::anyhow!("{}: {}", e.path(), e))?;
+    let value: T =
+        serde_path_to_error::deserialize(de).map_err(|e| anyhow::anyhow!("{}: {}", e.path(), e))?;
     Ok(serde_json::to_value(&value)?)
 }
 
@@ -72,9 +72,10 @@ pub fn schema_json(kind: Kind) -> anyhow::Result<String> {
         // Corpus-row kinds carry no JsonSchema derive (they mirror the
         // SRD JSON verbatim); `check --as subrace|subclass` still works.
         Kind::Subrace | Kind::Subclass => {
-            anyhow::bail!("{kind:?} is a raw corpus-row kind: no JSON Schema; use `check --as {kind:?}`")
+            anyhow::bail!(
+                "{kind:?} is a raw corpus-row kind: no JSON Schema; use `check --as {kind:?}`"
+            )
         }
-        Kind::Build => anyhow::bail!("build schema arrives with BuildSpec (plan Task 4)"),
     };
     Ok(serde_json::to_string_pretty(&schema)?)
 }

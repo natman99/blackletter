@@ -33,14 +33,12 @@ fn find_row<'a, T>(
     name: impl Fn(&'a T) -> &'a str,
 ) -> anyhow::Result<&'a T> {
     anyhow::ensure!(!want.trim().is_empty(), "empty {what} name in build spec");
-    let hit = table.iter()
-        .find(|r| index(r) == want)
-        .or_else(|| {
-            table.iter().find(|r| {
-                name(r).eq_ignore_ascii_case(want)
-                    || index(r).replace('-', " ").eq_ignore_ascii_case(want)
-            })
-        });
+    let hit = table.iter().find(|r| index(r) == want).or_else(|| {
+        table.iter().find(|r| {
+            name(r).eq_ignore_ascii_case(want)
+                || index(r).replace('-', " ").eq_ignore_ascii_case(want)
+        })
+    });
     hit.ok_or_else(|| {
         let mut names: Vec<String> = table.iter().map(|r| name(r).to_string()).collect();
         if names.len() > 25 {
@@ -330,7 +328,11 @@ fn grant_spell_gains(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> an
         for want in spec.spells.cantrips.iter().skip(skip_c) {
             let db = find_row(&corpus.spells, "spell", want, |s| &s.index, |s| &s.name)?;
             if db.level != 0 {
-                bail!("{} is level {}, but listed under cantrips", db.name, db.level);
+                bail!(
+                    "{} is level {}, but listed under cantrips",
+                    db.name,
+                    db.level
+                );
             }
             let mut sp = Spell::try_from_database(db.clone(), c)?;
             sp.prepared = true;
@@ -340,19 +342,55 @@ fn grant_spell_gains(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> an
     Ok(())
 }
 
-/// Race language options: the SRD encodes them free-form ("choose a
-/// language"), so a selection must name a known Language; the count is
-/// capped by the race's `choose`.
-fn apply_languages(
-    corpus: &Corpus,
-    c: &mut Character,
-    spec: &BuildSpec,
-) -> anyhow::Result<()> {
+/// Race language options: the SRD encodes them two ways — data
+/// (`race.language_options`, e.g. half-elf) or prose (a subrace's
+/// "Extra Language" trait, e.g. high elf: one pick, any race language).
+/// A selection must name a known Language; the count is capped.
+fn apply_languages(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> anyhow::Result<()> {
     if spec.choices.languages.is_empty() {
         return Ok(());
     }
     let race = find_row(&corpus.races, "race", &spec.race, |r| &r.index, |r| &r.name)?;
-    let Some(opts) = &race.language_options else {
+    let subrace = spec
+        .subrace
+        .as_ref()
+        .map(|want| find_row(&corpus.subraces, "subrace", want, |s| &s.index, |s| &s.name))
+        .transpose()?;
+    // Data-driven choice from the race row...
+    if let Some(opts) = &race.language_options {
+        let choose = usize::try_from(opts.choose).unwrap_or(0);
+        if spec.choices.languages.len() > choose {
+            bail!(
+                "race {} offers {choose} extra language(s); spec gives {}",
+                race.name,
+                spec.choices.languages.len()
+            );
+        }
+        for want in &spec.choices.languages {
+            let lang = Language::from_str(want).unwrap_or(Language::Other(want.clone()));
+            if matches!(lang, Language::Other(_)) {
+                let known: Vec<String> = opts
+                    .from
+                    .options
+                    .iter()
+                    .map(|o| format!("{} ({})", o.item.name, o.item.index))
+                    .collect();
+                bail!(
+                    "no language match for {want:?}; race {} options: {}",
+                    race.name,
+                    known.join(", ")
+                );
+            }
+            if !c.languages.languages.contains(&lang) {
+                c.languages.languages.push(lang);
+            }
+        }
+        return Ok(());
+    }
+    // ...or the subrace's prose "Extra Language" trait: one pick.
+    let extra_lang =
+        subrace.is_some_and(|s| s.racial_traits.iter().any(|t| t.index == "extra-language"));
+    if !extra_lang {
         bail!(
             "race {} offers no language choices; its fixed languages are: {}",
             race.name,
@@ -362,26 +400,17 @@ fn apply_languages(
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-    };
-    let choose = usize::try_from(opts.choose).unwrap_or(0);
-    if spec.choices.languages.len() > choose {
+    }
+    if spec.choices.languages.len() > 1 {
         bail!(
-            "race {} offers {choose} extra language(s); spec gives {}",
-            race.name,
+            "subrace offers 1 extra language; spec gives {}",
             spec.choices.languages.len()
         );
     }
     for want in &spec.choices.languages {
-        let lang = Language::from_str(want).unwrap_or(Language::Other(want.clone()));
-        if matches!(lang, Language::Other(_)) {
-            let known: Vec<String> = opts
-                .from
-                .options
-                .iter()
-                .map(|o| format!("{} ({})", o.item.name, o.item.index))
-                .collect();
-            bail!("no language match for {want:?}; race {} options: {}", race.name, known.join(", "));
-        }
+        let Ok(lang) = Language::from_str(want) else {
+            bail!("no language match for {want:?}")
+        };
         if !c.languages.languages.contains(&lang) {
             c.languages.languages.push(lang);
         }
@@ -397,10 +426,7 @@ pub fn execute_build(
 ) -> anyhow::Result<Character> {
     let problems = spec.validate();
     if !problems.is_empty() {
-        bail!(
-            "build spec invalid:\n  - {}",
-            problems.join("\n  - ")
-        );
+        bail!("build spec invalid:\n  - {}", problems.join("\n  - "));
     }
     let mut c = build_character(corpus, &spec_to_draft(corpus, spec)?)?;
     let mut rng = seed.map(StdRng::seed_from_u64);
@@ -426,7 +452,15 @@ pub fn execute_build(
         let subclass = entry
             .subclass
             .as_deref()
-            .map(|s| find_row(&corpus.subclasses, "subclass", s, |sc| &sc.index, |sc| &sc.name))
+            .map(|s| {
+                find_row(
+                    &corpus.subclasses,
+                    "subclass",
+                    s,
+                    |sc| &sc.index,
+                    |sc| &sc.name,
+                )
+            })
             .transpose()?;
 
         if pos > 0 {
@@ -547,7 +581,12 @@ pub fn execute_build(
                         .ok_or_else(|| anyhow!("asi key {k:?} is not str..cha"))?;
                     asi.push((score, *v));
                 }
-            } else if spec.progression.levels.iter().any(|l| l.level == char_level) {
+            } else if spec
+                .progression
+                .levels
+                .iter()
+                .any(|l| l.level == char_level)
+            {
                 bail!(
                     "spec gives a progression entry for level {} but {} level {} grants no ASI/feat",
                     char_level,
@@ -639,15 +678,28 @@ mod tests {
         assert!(c.meters.meters.contains_key("spell_slot_3"));
         assert!(!c.meters.meters.contains_key("spell_slot_4"));
         // Subclass features landed.
-        assert!(c.has_grant("Sculpt Spells"), "grants: {:?}", c.features.inner.iter().map(|f| &f.name).collect::<Vec<_>>());
+        assert!(
+            c.has_grant("Sculpt Spells"),
+            "grants: {:?}",
+            c.features.inner.iter().map(|f| &f.name).collect::<Vec<_>>()
+        );
         // Feat at 4 (SRD feats table only carries Grappler — the one
         // feat the 2014 SRD corpus actually has).
         assert!(c.has_grant("Grappler"));
         // Provenance: one ledger entry per level entered.
         assert_eq!(c.level_grants.len(), 4);
-        assert!(c.level_grants.iter().any(|g| g.level == 4 && g.feat.as_deref() == Some("Grappler")));
+        assert!(
+            c.level_grants
+                .iter()
+                .any(|g| g.level == 4 && g.feat.as_deref() == Some("Grappler"))
+        );
         // Spells: 4 cantrips + 14 known.
-        assert_eq!(c.spells.spells.len(), 18, "spells: {:?}", c.spells.spells.keys());
+        assert_eq!(
+            c.spells.spells.len(),
+            18,
+            "spells: {:?}",
+            c.spells.spells.keys()
+        );
         assert!(
             !c.spells.spells["Fireball"].prepared,
             "wizard spellbook entries stay unprepared"
@@ -660,7 +712,9 @@ mod tests {
     fn missing_asi_choice_is_a_hard_error() {
         let mut s = spec(EVOKER);
         s.progression.levels.clear();
-        let e = execute_build(&test_corpus(), &s, None).unwrap_err().to_string();
+        let e = execute_build(&test_corpus(), &s, None)
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("grants an ASI"), "{e}");
     }
 
@@ -668,7 +722,9 @@ mod tests {
     fn unknown_feat_names_the_table() {
         let mut s = spec(EVOKER);
         s.progression.levels[0].feat = Some("skulker".into());
-        let e = execute_build(&test_corpus(), &s, None).unwrap_err().to_string();
+        let e = execute_build(&test_corpus(), &s, None)
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("no feat matching"), "{e}");
     }
 
@@ -676,13 +732,16 @@ mod tests {
     fn spell_counts_are_validated_against_the_levels_rows() {
         let mut s = spec(EVOKER);
         s.spells.known.pop();
-        let e = execute_build(&test_corpus(), &s, None).unwrap_err().to_string();
+        let e = execute_build(&test_corpus(), &s, None)
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("expects 14"), "{e}");
     }
 
     #[test]
     fn champion_fighter_with_feat_and_human_language_choice() {
-        let s = spec(r#"{
+        let s = spec(
+            r#"{
             "name": "Borri",
             "race": "human",
             "background": "acolyte",
@@ -694,7 +753,8 @@ mod tests {
                 "equipment": ["chain-mail", "longsword", "handaxe", "explorers-pack"]
             },
             "progression": {"hp": "fixed", "levels": [{"level": 4, "feat": "grappler"}]}
-        }"#);
+        }"#,
+        );
         let c = execute_build(&test_corpus(), &s, None).expect("builds");
         assert_eq!(c.health.max, 36, "hp {}", c.health.max); // 10+2 then 5+1+2 x3
         assert_eq!(c.classes.classes[0].subclass, "champion");
@@ -712,7 +772,8 @@ mod tests {
 
     #[test]
     fn multiclass_fighter_wizard_enters_with_reduced_package() {
-        let s = spec(r#"{
+        let s = spec(
+            r#"{
             "name": "Warden",
             "race": "human",
             "background": "acolyte",
@@ -731,7 +792,8 @@ mod tests {
                           "charm-person", "feather-fall", "identify", "mirror-image"]
             },
             "progression": {"hp": "fixed"}
-        }"#);
+        }"#,
+        );
         let c = execute_build(&test_corpus(), &s, None).expect("builds");
         assert_eq!(c.classes.classes.len(), 2);
         assert_eq!(c.classes.classes[1].get_level(), 2);
@@ -741,13 +803,19 @@ mod tests {
         assert!(!c.meters.meters.contains_key("spell_slot_2"));
         // All 8 wizard spells landed (the second class's level-1 picks
         // are granted by the executor, not build_character).
-        assert_eq!(c.spells.spells.len(), 11, "spells: {:?}", c.spells.spells.keys());
+        assert_eq!(
+            c.spells.spells.len(),
+            11,
+            "spells: {:?}",
+            c.spells.spells.keys()
+        );
         assert_eq!(c.level_grants.len(), 2);
     }
 
     #[test]
     fn multiclass_prerequisites_are_enforced() {
-        let s = spec(r#"{
+        let s = spec(
+            r#"{
             "name": "Wisp",
             "race": "elf",
             "background": "acolyte",
@@ -764,8 +832,11 @@ mod tests {
                        "known": ["magic-missile", "shield", "detect-magic",
                                  "burning-hands", "charm-person", "feather-fall"]},
             "progression": {"hp": "fixed"}
-        }"#);
-        let e = execute_build(&test_corpus(), &s, None).unwrap_err().to_string();
+        }"#,
+        );
+        let e = execute_build(&test_corpus(), &s, None)
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("prerequisites unmet"), "{e}");
     }
 }

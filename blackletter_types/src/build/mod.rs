@@ -263,10 +263,8 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
 
     // Level-1 class features (prose; mechanics ride in with later phases).
     for f in corpus.level_features(ci, 1) {
-        let effects = crate::sheet::feature::charge_meter(&f.name, &f.desc.join("\n")).map_or_else(
-            Vec::new,
-            |m| vec![crate::feature::Effect::Meter(m)],
-        );
+        let effects = crate::sheet::feature::charge_meter(&f.name, &f.desc.join("\n"))
+            .map_or_else(Vec::new, |m| vec![crate::feature::Effect::Meter(m)]);
         let feat = crate::feature::Feature {
             name: f.name.clone(),
             source: Some(Source::Single("SRD (2014)".into())),
@@ -556,8 +554,7 @@ impl BuildSpec {
         if total > 20 {
             bad.push(format!("total level {total} exceeds 20"));
         }
-        let want: std::collections::BTreeSet<&str> =
-            Score::ALL_STR.iter().copied().collect();
+        let want: std::collections::BTreeSet<&str> = Score::ALL_STR.iter().copied().collect();
         let got: std::collections::BTreeSet<&str> =
             self.scores.keys().map(String::as_str).collect();
         if got != want {
@@ -584,7 +581,10 @@ impl BuildSpec {
             let has_asi = !lc.asi.is_empty();
             match (&lc.feat, has_asi) {
                 (Some(_), true) => {
-                    bad.push(format!("progression level {}: give either feat or asi", lc.level));
+                    bad.push(format!(
+                        "progression level {}: give either feat or asi",
+                        lc.level
+                    ));
                 }
                 (None, false) => {
                     bad.push(format!("progression level {}: needs feat or asi", lc.level));
@@ -595,10 +595,16 @@ impl BuildSpec {
                 let mut sum = 0i64;
                 for (k, v) in &lc.asi {
                     if !Score::ALL_STR.contains(&k.as_str()) {
-                        bad.push(format!("progression level {}: asi key {k:?} is not str..cha", lc.level));
+                        bad.push(format!(
+                            "progression level {}: asi key {k:?} is not str..cha",
+                            lc.level
+                        ));
                     }
                     if !(1..=2).contains(v) {
-                        bad.push(format!("progression level {}: asi[{k}] = {v}, must be 1 or 2", lc.level));
+                        bad.push(format!(
+                            "progression level {}: asi[{k}] = {v}, must be 1 or 2",
+                            lc.level
+                        ));
                     }
                     sum += *v.max(&0);
                 }
@@ -689,7 +695,10 @@ mod tests {
             spell_prompts(&c, "sorcerer"),
             vec![(SpellPrompt::Cantrips, 4), (SpellPrompt::Known, 2)]
         );
-        assert_eq!(spell_prompts(&c, "cleric"), vec![(SpellPrompt::Cantrips, 3)]);
+        assert_eq!(
+            spell_prompts(&c, "cleric"),
+            vec![(SpellPrompt::Cantrips, 3)]
+        );
         assert!(spell_prompts(&c, "fighter").is_empty());
         assert!(
             spell_prompts(&c, "ranger").is_empty(),
@@ -701,10 +710,7 @@ mod tests {
     fn a_full_draft_builds_a_granted_level_one_character() {
         let c = build_character(&test_corpus(), &wizard_draft()).expect("builds");
         assert_eq!(c.name, "Testy");
-        assert_eq!(
-            c.classes.classes[0].class,
-            crate::class::ClassType::Wizard
-        );
+        assert_eq!(c.classes.classes[0].class, crate::class::ClassType::Wizard);
         assert_eq!(c.classes.classes[0].level, crate::class::Level(1));
         let race = c.race.clone().expect("race set");
         assert_eq!(race.name, "High Elf");
@@ -712,10 +718,7 @@ mod tests {
         // HP: d6 max + CON mod (14 => +2) = 8.
         assert_eq!(c.health.max, 8, "hp {}", c.health.max);
         // The class row's spellcasting ability landed on the sheet class.
-        assert_eq!(
-            c.classes.classes[0].spellcasting_ability,
-            Some(Score::Int)
-        );
+        assert_eq!(c.classes.classes[0].spellcasting_ability, Some(Score::Int));
         // Wizard proficiencies: no armor, no weapons, hand crossbow
         // (from the fixed equipment package? no — from class row: none).
         // SRD wizard class proficiencies are only the two saves + skills.
@@ -823,7 +826,10 @@ mod tests {
             },
         ];
         let bad = spec.validate();
-        assert!(bad.iter().any(|b| b.contains("either feat or asi")), "{bad:?}");
+        assert!(
+            bad.iter().any(|b| b.contains("either feat or asi")),
+            "{bad:?}"
+        );
         assert!(bad.iter().any(|b| b.contains("listed twice")), "{bad:?}");
         assert!(bad.iter().any(|b| b.contains("sum to 1")), "{bad:?}");
     }

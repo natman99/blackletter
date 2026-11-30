@@ -14,9 +14,11 @@ Statically typed using Rust's type system. Nearly all mechanics covered and cust
 - Types implement serde, JsonSchema, and Rhai bindings under the respective `serde`, `schema` and `rhai` features.
 
 ### Blackletter Cli
-Tui for viewing character sheets.
-Abandoned in favor of [Blackletter](#Blackletter).
-- To be repurposed into a cli for AI agents to write Blackletter scripts and types.
+Headless CLI — the harness for humans and AI agents writing Blackletter types and builds.
+- `schema <kind>` / `template <kind>` — JSON Schema and starter JSON for every type (spell, item, race, class, character, build, ...).
+- `check [--as <kind>] [--pack <dir>] <file>...` — validate JSON against the typed structs, with field paths; `--pack` validates a whole corpus pack and sweeps reference integrity.
+- `build <spec.json> [--out sheet.json] [--seed N]` — end-to-end character from a declarative BuildSpec (race/subrace, class stack with multiclass entry gates, subclass, background, scores, skill/language/equipment picks, spells, ASI/feat per level); every unresolvable choice is a hard error naming the valid options.
+- `print <sheet.json>` — human-readable dump of a saved sheet.
 
 ### Blackletter Scripting
 Integration with (rhai)[https://rhai.rs/] for building characters in a scripting language.

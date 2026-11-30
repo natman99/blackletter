@@ -3,9 +3,12 @@
 //! This CLI is the human/agent harness: type contracts (`schema`),
 //! JSON validation (`check`), and end-to-end character builds (`build`).
 
+mod build_cmd;
 mod check;
 mod kinds;
+mod print;
 
+use anyhow::Context as _;
 use clap::Parser;
 use std::path::PathBuf;
 
@@ -67,7 +70,22 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Check { paths, kind, pack } => check::run(&paths, kind, pack),
-        Command::Build { .. } => anyhow::bail!("build: not yet implemented (plan Task 6)"),
-        Command::Print { .. } => anyhow::bail!("print: not yet implemented (plan Task 7)"),
+        Command::Build {
+            spec,
+            out,
+            pack,
+            seed,
+        } => build_cmd::run(&spec, out.as_deref(), &pack, seed),
+        Command::Print { sheet, pack } => {
+            let _pack = pack; // reserved: pack-aware names in a future dump refinement
+            let text =
+                std::fs::read_to_string(&sheet).with_context(|| format!("reading {sheet:?}"))?;
+            let de = &mut serde_json::Deserializer::from_str(&text);
+            let c: blackletter_types::Character = serde_path_to_error::deserialize(de)
+                .map_err(|e| anyhow::anyhow!("{}: {}", e.path(), e))
+                .with_context(|| format!("{sheet:?} is not a character sheet"))?;
+            print::dump(&c);
+            Ok(())
+        }
     }
 }

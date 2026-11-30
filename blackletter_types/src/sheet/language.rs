@@ -107,13 +107,13 @@ impl FromStr for Language {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Ok(match s.to_lowercase().as_str() {
             "common" => Language::Common,
-            "dwarvish" => Language::Dwarvish,
-            "elvish" => Language::Elvish,
+            "dwarvish" | "dwarven" => Language::Dwarvish,
+            "elvish" | "elven" => Language::Elvish,
             "giant" => Language::Giant,
             "gnomish" => Language::Gnomish,
             "goblin" => Language::Goblin,
             "halfling" => Language::Halfling,
-            "orcish" => Language::Orcish,
+            "orcish" | "orc" => Language::Orcish,
             "abyssal" => Language::Abyssal,
             "celestial" => Language::Celestial,
             "draconic" => Language::Draconic,
