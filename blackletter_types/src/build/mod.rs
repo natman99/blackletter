@@ -14,6 +14,8 @@ use crate::sheet::{
 };
 use serde::{Deserialize, Serialize};
 
+pub mod execute;
+
 /// Everything the wizard collects, as plain data (testable without gpui).
 #[derive(Clone, Debug, Default)]
 pub struct Draft {
@@ -153,6 +155,9 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
 
     // Scores: standard array as bases; race bonuses ride the grant layer
     // (modifiers()), except CON, which the level-1 HP math needs inline.
+    // The inline mod must be computed from the TOTAL (base + racial CON
+    // bonus), not modifier(base) + bonus — modifiers are not additive
+    // (CON 14 +1 = 15 is still +2, not +3).
     let mut scores = AbilityScores::default();
     for (i, v) in draft.scores.iter().enumerate() {
         let base = v.unwrap_or(8);
@@ -165,13 +170,13 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
             Score::Cha => scores.cha = AbilityScore::new(base, 0),
         }
     }
-    let con_mod = scores.con.modifier()
-        + race
-            .ability_bonuses
-            .iter()
-            .filter(|b| b.score == Score::Con)
-            .map(|b| b.bonus as i64)
-            .sum::<i64>();
+    let con_bonus: i64 = race
+        .ability_bonuses
+        .iter()
+        .filter(|b| b.score == Score::Con)
+        .map(|b| b.bonus as i64)
+        .sum();
+    let con_mod = ((scores.con.get() + con_bonus) - 10).div_euclid(2);
     let hp = (i64::from(class_db.hit_die) + con_mod).max(1);
 
     let mut c = Character::new(
@@ -188,6 +193,16 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
     );
     c.classes.classes[0] = class;
     c.race = Some(race.clone());
+
+    // Race languages land on the sheet (SRD race row; the sheet default
+    // already carries Common).
+    for l in &race_db.languages {
+        let lang = <crate::language::Language as std::str::FromStr>::from_str(&l.index)
+            .unwrap_or_else(|_| crate::language::Language::Other(l.name.clone()));
+        if !c.languages.languages.contains(&lang) {
+            c.languages.languages.push(lang);
+        }
+    }
 
     // Saving-throw proficiencies: the initial class's only. SRD
     // multiclassing grants NO saving throws when you take a new class
@@ -372,7 +387,7 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
 
 /// `draft.choices` is indexed equipment-options-first, then
 /// proficiency-choices — map each list's local index into that space.
-fn choice_index_for(
+pub(crate) fn choice_index_for(
     class_db: &crate::database::class::DatabaseClass,
     i: usize,
     prof: bool,

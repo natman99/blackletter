@@ -1,0 +1,771 @@
+//! BuildSpec execution (plan Task 5/6): resolve every name-keyed
+//! reference against the corpus, then drive the same engine chain the
+//! GUI uses — `build_character` for level 1, then
+//! `plan_level_up`/`apply_level_up`/`grant_subclass_features`/feat-tag
+//! per level, multiclass entries entered through the prereq gate and
+//! the reduced proficiency package.
+//!
+//! Error discipline (the whole point for build verification): anything
+//! unresolvable is a HARD error, and the message names the option set
+//! and its valid values. The CLI never silently succeeds past something
+//! blackletter cannot express.
+
+use anyhow::{anyhow, bail};
+use rand::{RngExt as _, SeedableRng as _, rngs::StdRng};
+
+use super::{BuildSpec, Draft, SpellPrompt, build_character};
+use crate::database::corpus::Corpus;
+use crate::feat::Feat;
+use crate::language::Language;
+use crate::sheet::class::Class;
+use crate::sheet::levelup::{meets_multiclass_prerequisites, plan_level_up};
+use crate::sheet::{Character, Score, spells::Spell};
+use std::str::FromStr;
+
+/// Resolve `want` (corpus index, or display name case-insensitively,
+/// or index with `-`→space) in a corpus table. On failure the error
+/// lists the table's names (or close candidates for big tables).
+fn find_row<'a, T>(
+    table: &'a [T],
+    what: &str,
+    want: &str,
+    index: impl Fn(&'a T) -> &'a str,
+    name: impl Fn(&'a T) -> &'a str,
+) -> anyhow::Result<&'a T> {
+    anyhow::ensure!(!want.trim().is_empty(), "empty {what} name in build spec");
+    let hit = table.iter()
+        .find(|r| index(r) == want)
+        .or_else(|| {
+            table.iter().find(|r| {
+                name(r).eq_ignore_ascii_case(want)
+                    || index(r).replace('-', " ").eq_ignore_ascii_case(want)
+            })
+        });
+    hit.ok_or_else(|| {
+        let mut names: Vec<String> = table.iter().map(|r| name(r).to_string()).collect();
+        if names.len() > 25 {
+            // Big tables (spells, equipment): suggest close matches only.
+            let key = want.to_lowercase();
+            names.retain(|n| n.to_lowercase().contains(&key));
+            if names.is_empty() {
+                let pref = &key[..key.len().min(4)];
+                names = table
+                    .iter()
+                    .filter(|r| r_name(name(r)).contains(pref))
+                    .map(|r| name(r).to_string())
+                    .collect();
+            }
+            names.sort();
+            return anyhow!(
+                "corpus has no {what} matching {want:?}; close candidates: {}",
+                names.join(", ")
+            );
+        }
+        names.sort();
+        anyhow!(
+            "corpus has no {what} matching {want:?}; known: {}",
+            names.join(", ")
+        )
+    })
+}
+
+fn r_name(n: &str) -> String {
+    n.to_lowercase()
+}
+
+/// Match one spec string against an option-set candidate.
+fn cand_match(cand: &crate::database::options::Candidate, want: &str) -> bool {
+    cand.index == want
+        || cand.index.replace("skill-", "") == want
+        || cand.name.eq_ignore_ascii_case(want)
+        || cand.index.replace('-', " ").eq_ignore_ascii_case(want)
+}
+
+/// Turn the name-keyed spec into the wizard-shaped `Draft` (candidate
+/// indexes into the class's option sets). `cantrips`/`known` are
+/// truncated to the level-1 prompt counts; the executor grants the
+/// rest as level-up gains after validating the totals.
+pub fn spec_to_draft(corpus: &Corpus, spec: &BuildSpec) -> anyhow::Result<Draft> {
+    let race = find_row(&corpus.races, "race", &spec.race, |r| &r.index, |r| &r.name)?;
+    let subrace = spec
+        .subrace
+        .as_deref()
+        .map(|s| find_row(&corpus.subraces, "subrace", s, |r| &r.index, |r| &r.name))
+        .transpose()?;
+    let class = find_row(
+        &corpus.classes,
+        "class",
+        &spec.classes[0].class,
+        |c| &c.index,
+        |c| &c.name,
+    )?;
+    let bg = find_row(
+        &corpus.backgrounds,
+        "background",
+        &spec.background,
+        |b| &b.index,
+        |b| &b.name,
+    )?;
+
+    let mut d = Draft {
+        name: spec.name.clone(),
+        race: Some(race.index.clone()),
+        subrace: subrace.map(|s| s.index.clone()),
+        class: Some(class.index.clone()),
+        background: Some(bg.index.clone()),
+        ..Default::default()
+    };
+    for (i, key) in Score::ALL_STR.iter().enumerate() {
+        d.scores[i] = spec.scores.get(*key).copied();
+    }
+
+    // Equipment prompts: assign each spec pick to the prompt whose
+    // candidate list contains it; every prompt must get exactly
+    // `choose`, and no pick may go unused.
+    let mut used = vec![false; spec.choices.equipment.len()];
+    for opt in &class.starting_equipment_options {
+        let cands = opt.candidates();
+        let mut chosen = Vec::new();
+        for (si, want) in spec.choices.equipment.iter().enumerate() {
+            if used[si] {
+                continue;
+            }
+            if let Some(ci) = cands.iter().position(|c| cand_match(c, want)) {
+                chosen.push(ci);
+                used[si] = true;
+            }
+        }
+        let need = usize::try_from(opt.choose).unwrap_or(0);
+        if chosen.len() != need {
+            bail!(
+                "equipment prompt {:?} (choose {need}) matched {} of the given picks \
+                 [{want_list}]; options: {opts}",
+                opt.desc,
+                chosen.len(),
+                want_list = spec.choices.equipment.join(", "),
+                opts = cands
+                    .iter()
+                    .map(|c| format!("{} ({})", c.name, c.index))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
+        d.choices.push(chosen);
+    }
+    if let Some(unused) = spec
+        .choices
+        .equipment
+        .iter()
+        .zip(&used)
+        .find(|(_, u)| !**u)
+        .map(|(w, _)| w)
+    {
+        bail!(
+            "equipment pick {unused:?} matches no {} starting-equipment option; options: {}",
+            class.name,
+            class
+                .starting_equipment_options
+                .iter()
+                .flat_map(|o| o.candidates())
+                .map(|c| format!("{} ({})", c.name, c.index))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+    }
+
+    // Skill prompts (candidates are `skill-*` references).
+    for opt in &class.proficiency_choices {
+        let cands = opt.candidates();
+        let mut chosen = Vec::new();
+        for want in &spec.choices.skills {
+            match cands.iter().position(|c| cand_match(c, want)) {
+                Some(ci) => chosen.push(ci),
+                None => bail!(
+                    "no match for {want:?} in {} skill options: {}",
+                    class.name,
+                    cands
+                        .iter()
+                        .map(|c| c.index.trim_start_matches("skill-").to_string())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ),
+            }
+        }
+        let need = usize::try_from(opt.choose).unwrap_or(0);
+        if chosen.len() != need {
+            bail!(
+                "{} skill prompt (choose {need}) got {} pick(s): {:?}",
+                class.name,
+                chosen.len(),
+                spec.choices.skills
+            );
+        }
+        d.choices.push(chosen);
+    }
+
+    // Spell picks: resolve to indexes; truncate to the level-1 prompt
+    // counts (the executor grants the remainder as level-up gains).
+    let prompts = super::spell_prompts(corpus, &class.index);
+    for (p, n) in prompts {
+        let all = match p {
+            SpellPrompt::Cantrips => &spec.spells.cantrips,
+            SpellPrompt::Known => &spec.spells.known,
+        };
+        if all.len() < n {
+            bail!(
+                "{} needs {n} {} pick(s) at level 1; spec gives {}: {:?}",
+                class.name,
+                p.label(),
+                all.len(),
+                all
+            );
+        }
+        let mut picked = Vec::new();
+        for want in all.iter().take(n) {
+            let sp = find_row(&corpus.spells, "spell", want, |s| &s.index, |s| &s.name)?;
+            picked.push(sp.index.clone());
+        }
+        match p {
+            SpellPrompt::Cantrips => d.cantrips = picked,
+            SpellPrompt::Known => d.known = picked,
+        }
+    }
+    Ok(d)
+}
+
+/// Validate the spec's total spell counts against the class stack's
+/// Levels-row progression, then grant the beyond-level-1 picks.
+fn grant_spell_gains(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> anyhow::Result<()> {
+    for (pos, entry) in spec.classes.iter().enumerate() {
+        let class = find_row(
+            &corpus.classes,
+            "class",
+            &entry.class,
+            |cl| &cl.index,
+            |cl| &cl.name,
+        )?;
+        // Full-list prepared casters get everything; picks are inert.
+        if matches!(class.index.as_str(), "cleric" | "druid") {
+            continue;
+        }
+        // Expected totals: the Levels rows carry CUMULATIVE columns
+        // (cantrips_known/spells_known at the class's final level). The
+        // wizard's spellbook gains are SRD PROSE ("add two spells",
+        // Wiki/02 classes.md), not a column, so wizard is special-cased
+        // like spell_prompts.
+        let prompts = super::spell_prompts(corpus, &class.index);
+        let p_cantrips = prompts
+            .iter()
+            .find(|(p, _)| *p == SpellPrompt::Cantrips)
+            .map(|(_, n)| *n)
+            .unwrap_or(0);
+        let p_known = prompts
+            .iter()
+            .find(|(p, _)| *p == SpellPrompt::Known)
+            .map(|(_, n)| *n)
+            .unwrap_or(0);
+        let is_wizard = class.index == "wizard";
+        let sc_last = corpus
+            .level_row(&class.index, entry.levels as i32)
+            .and_then(|r| r.spellcasting.as_ref())
+            .cloned()
+            .unwrap_or_default();
+        let expect_cantrips =
+            usize::try_from(sc_last.cantrips_known.unwrap_or(p_cantrips as i32)).unwrap_or(0);
+        let expect_known = match sc_last.spells_known {
+            Some(n) => usize::try_from(n).unwrap_or(0),
+            None if is_wizard => 6 + 2 * (entry.levels as usize - 1),
+            None => p_known,
+        };
+        if expect_cantrips == 0 && expect_known == 0 {
+            // Martial/adventurer class with no spellcasting progression:
+            // the spec's spell lists belong to another entry.
+            continue;
+        }
+        if spec.spells.cantrips.len() != expect_cantrips {
+            bail!(
+                "{} {} expects {expect_cantrips} cantrip(s) by level {}, spec gives {}: {:?}",
+                class.name,
+                entry.levels,
+                entry.levels,
+                spec.spells.cantrips.len(),
+                spec.spells.cantrips
+            );
+        }
+        if spec.spells.known.len() != expect_known {
+            bail!(
+                "{} {} expects {expect_known} spell(s) known by level {}, spec gives {}: {:?}",
+                class.name,
+                entry.levels,
+                entry.levels,
+                spec.spells.known.len(),
+                spec.spells.known
+            );
+        }
+        // Grant the beyond-level-1 picks. Level-1 picks are already on
+        // the sheet from build_character for the FIRST class; a later
+        // multiclass entry's level-1 picks land here too.
+        let prepared = !is_wizard;
+        let skip = if pos == 0 { p_known } else { 0 };
+        for want in spec.spells.known.iter().skip(skip) {
+            let db = find_row(&corpus.spells, "spell", want, |s| &s.index, |s| &s.name)?;
+            if !corpus
+                .class_spell_list(&class.index, db.level)
+                .iter()
+                .any(|s| s.index == db.index)
+            {
+                bail!(
+                    "spell {} (level {}) is not on the {} spell list",
+                    db.name,
+                    db.level,
+                    class.name
+                );
+            }
+            let mut sp = Spell::try_from_database(db.clone(), c)?;
+            sp.prepared = prepared;
+            c.spells.spells.insert(sp.name.clone(), sp);
+        }
+        // Cantrip gains beyond the level-1 prompt (always prepared).
+        let skip_c = if pos == 0 { p_cantrips } else { 0 };
+        for want in spec.spells.cantrips.iter().skip(skip_c) {
+            let db = find_row(&corpus.spells, "spell", want, |s| &s.index, |s| &s.name)?;
+            if db.level != 0 {
+                bail!("{} is level {}, but listed under cantrips", db.name, db.level);
+            }
+            let mut sp = Spell::try_from_database(db.clone(), c)?;
+            sp.prepared = true;
+            c.spells.spells.insert(sp.name.clone(), sp);
+        }
+    }
+    Ok(())
+}
+
+/// Race language options: the SRD encodes them free-form ("choose a
+/// language"), so a selection must name a known Language; the count is
+/// capped by the race's `choose`.
+fn apply_languages(
+    corpus: &Corpus,
+    c: &mut Character,
+    spec: &BuildSpec,
+) -> anyhow::Result<()> {
+    if spec.choices.languages.is_empty() {
+        return Ok(());
+    }
+    let race = find_row(&corpus.races, "race", &spec.race, |r| &r.index, |r| &r.name)?;
+    let Some(opts) = &race.language_options else {
+        bail!(
+            "race {} offers no language choices; its fixed languages are: {}",
+            race.name,
+            race.languages
+                .iter()
+                .map(|l| l.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    };
+    let choose = usize::try_from(opts.choose).unwrap_or(0);
+    if spec.choices.languages.len() > choose {
+        bail!(
+            "race {} offers {choose} extra language(s); spec gives {}",
+            race.name,
+            spec.choices.languages.len()
+        );
+    }
+    for want in &spec.choices.languages {
+        let lang = Language::from_str(want).unwrap_or(Language::Other(want.clone()));
+        if matches!(lang, Language::Other(_)) {
+            let known: Vec<String> = opts
+                .from
+                .options
+                .iter()
+                .map(|o| format!("{} ({})", o.item.name, o.item.index))
+                .collect();
+            bail!("no language match for {want:?}; race {} options: {}", race.name, known.join(", "));
+        }
+        if !c.languages.languages.contains(&lang) {
+            c.languages.languages.push(lang);
+        }
+    }
+    Ok(())
+}
+
+/// Run the whole build. `seed` makes `hp: "rolled"` reproducible.
+pub fn execute_build(
+    corpus: &Corpus,
+    spec: &BuildSpec,
+    seed: Option<u64>,
+) -> anyhow::Result<Character> {
+    let problems = spec.validate();
+    if !problems.is_empty() {
+        bail!(
+            "build spec invalid:\n  - {}",
+            problems.join("\n  - ")
+        );
+    }
+    let mut c = build_character(corpus, &spec_to_draft(corpus, spec)?)?;
+    let mut rng = seed.map(StdRng::seed_from_u64);
+
+    // Feats resolved up front so a bad feat name fails before mutation.
+    let mut feat_for_level = std::collections::BTreeMap::new();
+    for lc in &spec.progression.levels {
+        if let Some(f) = &lc.feat {
+            let row = find_row(&corpus.feats, "feat", f, |ft| &ft.index, |ft| &ft.name)?;
+            feat_for_level.insert(lc.level, row.clone());
+        }
+    }
+
+    let mut char_level: i64 = 1;
+    for (pos, entry) in spec.classes.iter().enumerate() {
+        let row = find_row(
+            &corpus.classes,
+            "class",
+            &entry.class,
+            |cl| &cl.index,
+            |cl| &cl.name,
+        )?;
+        let subclass = entry
+            .subclass
+            .as_deref()
+            .map(|s| find_row(&corpus.subclasses, "subclass", s, |sc| &sc.index, |sc| &sc.name))
+            .transpose()?;
+
+        if pos > 0 {
+            // Entering a new class (GUI `m` flow): prereq gate, reduced
+            // proficiency package, level-1 features — NO skills or
+            // equipment (PHB multiclass entry, Wiki/03:87).
+            if !meets_multiclass_prerequisites(
+                &c.ability_scores,
+                &row.index,
+                row.multi_classing.as_ref(),
+            ) {
+                let need: Vec<String> = row
+                    .multi_classing
+                    .iter()
+                    .flat_map(|mc| mc.prerequisites.iter())
+                    .map(|p| format!("{} {}", p.ability_score.index, p.minimum_score))
+                    .collect();
+                bail!(
+                    "{} multiclass prerequisites unmet (need {})",
+                    row.name,
+                    need.join(" or/and ")
+                );
+            }
+            let mut class = Class::try_from_database(row);
+            class.set_level(1);
+            c.classes.classes.push(class);
+            if let Some(mc) = &row.multi_classing {
+                c.gain_multiclass_proficiencies(mc);
+            }
+            for f in corpus.level_features(&row.index, 1) {
+                if !c.has_grant(&f.name) {
+                    c.add_feature(crate::feature::Feature {
+                        name: f.name.clone(),
+                        source: Some(crate::sheet::source::Source::Single("SRD (2014)".into())),
+                        effects: Vec::new(),
+                    });
+                }
+            }
+        }
+
+        while c.classes.classes[pos].get_level() < entry.levels {
+            let con_mod = c.ability_modifier_for(Score::Con);
+            // Mirror the GUI's plan_for: the sheet's current subclass
+            // (empty until the archetype level prompts) drives whether
+            // the plan offers subclass options.
+            let plan = plan_level_up(
+                corpus,
+                &c.classes.classes[pos].class,
+                c.classes.classes[pos].get_level(),
+                Some(c.classes.classes[pos].subclass.as_str()),
+                con_mod,
+            )
+            .ok_or_else(|| {
+                anyhow!(
+                    "no Levels row for {} level {}",
+                    row.index,
+                    c.classes.classes[pos].get_level() + 1
+                )
+            })?;
+            char_level += 1;
+
+            // Subclass: the plan prompts exactly at the class's
+            // archetype level.
+            let sub_pick = if plan.subclass_options.is_empty() {
+                None
+            } else {
+                match subclass {
+                    Some(s) => {
+                        if !plan.subclass_options.iter().any(|(i, _)| i == &s.index) {
+                            bail!(
+                                "{} is not a subclass option for {} at level {} (options: {})",
+                                s.name,
+                                row.name,
+                                plan.new_level,
+                                plan.subclass_options
+                                    .iter()
+                                    .map(|(_, n)| n.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            );
+                        }
+                        Some((s.index.as_str(), s.name.as_str()))
+                    }
+                    None => bail!(
+                        "level {} requires a subclass choice for {} (options: {})",
+                        plan.new_level,
+                        row.name,
+                        plan.subclass_options
+                            .iter()
+                            .map(|(_, n)| n.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                }
+            };
+
+            // ASI levels: the spec MUST state feat-or-asi (mirrors the
+            // GUI's chained level-up → feat picker gate).
+            let mut asi: Vec<(Score, i64)> = Vec::new();
+            let feat = feat_for_level.get(&char_level);
+            if plan.asi_points > 0 {
+                let Some(lc) = spec
+                    .progression
+                    .levels
+                    .iter()
+                    .find(|l| l.level == char_level)
+                else {
+                    bail!(
+                        "level {} grants an ASI — the spec must give feat or asi for it",
+                        char_level
+                    );
+                };
+                for (k, v) in &lc.asi {
+                    let score = Score::ALL_STR
+                        .iter()
+                        .position(|s| s == k)
+                        .map(|i| Score::ALL[i])
+                        .ok_or_else(|| anyhow!("asi key {k:?} is not str..cha"))?;
+                    asi.push((score, *v));
+                }
+            } else if spec.progression.levels.iter().any(|l| l.level == char_level) {
+                bail!(
+                    "spec gives a progression entry for level {} but {} level {} grants no ASI/feat",
+                    char_level,
+                    row.name,
+                    plan.new_level
+                );
+            }
+
+            let hp_gain = match spec.progression.hp {
+                super::HpMode::Fixed => plan.hp_fixed,
+                super::HpMode::Rolled => {
+                    let raw = match &mut rng {
+                        Some(r) => r.random_range(1..=plan.hit_die_max),
+                        None => rand::rng().random_range(1..=plan.hit_die_max),
+                    };
+                    (raw + (plan.hp_fixed - (plan.hit_die_max / 2 + 1))).max(1)
+                }
+            };
+
+            if !c.apply_level_up(pos, &plan, hp_gain, &asi, sub_pick) {
+                bail!("apply_level_up failed for {} at class slot {pos}", row.name);
+            }
+            if let Some((i, _)) = sub_pick {
+                c.grant_subclass_features(pos, corpus, &plan.class_index, i, plan.new_level);
+            }
+            if let Some(f) = feat {
+                if c.has_grant(&f.name) {
+                    bail!("feat {} already granted", f.name);
+                }
+                c.add_feat(Feat::try_from_database(f.clone()));
+                c.tag_level_feat(pos, plan.new_level, &f.name);
+            }
+        }
+    }
+
+    grant_spell_gains(corpus, &mut c, spec)?;
+    apply_languages(corpus, &mut c, spec)?;
+    c.sync_proficiency_bonus();
+    c.sync_spell_slots();
+    Ok(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn test_corpus() -> Arc<Corpus> {
+        use crate::database::reference::Edition;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en");
+        Arc::new(Corpus::load(&dir, Edition::Y2014).expect("vendored corpus loads"))
+    }
+
+    const EVOKER: &str = r#"{
+        "name": "Elaria",
+        "race": "elf",
+        "subrace": "high-elf",
+        "background": "acolyte",
+        "classes": [{"class": "wizard", "levels": 5, "subclass": "evocation"}],
+        "scores": {"str": 8, "dex": 14, "con": 12, "int": 16, "wis": 13, "cha": 10},
+        "choices": {
+            "skills": ["arcana", "history"],
+            "equipment": ["quarterstaff", "component-pouch", "scholars-pack"]
+        },
+        "spells": {
+            "cantrips": ["fire-bolt", "light", "mage-hand", "prestidigitation"],
+            "known": ["magic-missile", "shield", "detect-magic", "burning-hands",
+                      "charm-person", "feather-fall", "identify", "mirror-image",
+                      "misty-step", "ray-of-enfeeblement", "web", "fireball",
+                      "fly", "counterspell"]
+        },
+        "progression": {"hp": "fixed", "levels": [{"level": 4, "feat": "grappler"}]}
+    }"#;
+
+    fn spec(json: &str) -> BuildSpec {
+        serde_json::from_str(json).expect("spec parses")
+    }
+
+    #[test]
+    fn evoker_wizard_level_five_builds_end_to_end() {
+        let c = execute_build(&test_corpus(), &spec(EVOKER), None).expect("builds");
+        assert_eq!(c.name, "Elaria");
+        assert_eq!(c.classes.classes[0].get_level(), 5);
+        assert_eq!(c.classes.classes[0].subclass, "evocation");
+        // HP: 6+2 at L1, then fixed 3+1+2 per level.
+        assert_eq!(c.health.max, 27, "hp {}", c.health.max); // CON 12 => +1
+        assert_eq!(c.skills.proficiency_bonus, 3);
+        // Level-5 full-caster slots: 4/3/2, no 4th+.
+        assert!(c.meters.meters.contains_key("spell_slot_3"));
+        assert!(!c.meters.meters.contains_key("spell_slot_4"));
+        // Subclass features landed.
+        assert!(c.has_grant("Sculpt Spells"), "grants: {:?}", c.features.inner.iter().map(|f| &f.name).collect::<Vec<_>>());
+        // Feat at 4 (SRD feats table only carries Grappler — the one
+        // feat the 2014 SRD corpus actually has).
+        assert!(c.has_grant("Grappler"));
+        // Provenance: one ledger entry per level entered.
+        assert_eq!(c.level_grants.len(), 4);
+        assert!(c.level_grants.iter().any(|g| g.level == 4 && g.feat.as_deref() == Some("Grappler")));
+        // Spells: 4 cantrips + 14 known.
+        assert_eq!(c.spells.spells.len(), 18, "spells: {:?}", c.spells.spells.keys());
+        assert!(
+            !c.spells.spells["Fireball"].prepared,
+            "wizard spellbook entries stay unprepared"
+        );
+        // Race languages landed on the sheet.
+        assert!(c.languages.languages.contains(&Language::Elvish));
+    }
+
+    #[test]
+    fn missing_asi_choice_is_a_hard_error() {
+        let mut s = spec(EVOKER);
+        s.progression.levels.clear();
+        let e = execute_build(&test_corpus(), &s, None).unwrap_err().to_string();
+        assert!(e.contains("grants an ASI"), "{e}");
+    }
+
+    #[test]
+    fn unknown_feat_names_the_table() {
+        let mut s = spec(EVOKER);
+        s.progression.levels[0].feat = Some("skulker".into());
+        let e = execute_build(&test_corpus(), &s, None).unwrap_err().to_string();
+        assert!(e.contains("no feat matching"), "{e}");
+    }
+
+    #[test]
+    fn spell_counts_are_validated_against_the_levels_rows() {
+        let mut s = spec(EVOKER);
+        s.spells.known.pop();
+        let e = execute_build(&test_corpus(), &s, None).unwrap_err().to_string();
+        assert!(e.contains("expects 14"), "{e}");
+    }
+
+    #[test]
+    fn champion_fighter_with_feat_and_human_language_choice() {
+        let s = spec(r#"{
+            "name": "Borri",
+            "race": "human",
+            "background": "acolyte",
+            "classes": [{"class": "fighter", "levels": 4, "subclass": "champion"}],
+            "scores": {"str": 16, "dex": 14, "con": 14, "int": 10, "wis": 12, "cha": 10},
+            "choices": {
+                "skills": ["athletics", "intimidation"],
+                "languages": ["draconic"],
+                "equipment": ["chain-mail", "longsword", "handaxe", "explorers-pack"]
+            },
+            "progression": {"hp": "fixed", "levels": [{"level": 4, "feat": "grappler"}]}
+        }"#);
+        let c = execute_build(&test_corpus(), &s, None).expect("builds");
+        assert_eq!(c.health.max, 36, "hp {}", c.health.max); // 10+2 then 5+1+2 x3
+        assert_eq!(c.classes.classes[0].subclass, "champion");
+        assert!(c.has_grant("Action Surge (1 use)"));
+        assert!(
+            c.meters.meters.contains_key("Action Surge (1 use)"),
+            "charge meter attached: {:?}",
+            c.meters.meters.keys()
+        );
+        assert!(c.has_grant("Grappler"));
+        assert_eq!(c.level_grants.len(), 3);
+        assert!(c.languages.languages.contains(&Language::Draconic));
+        assert!(c.proficiencies.armor.bits() != 0, "fighter armor profs");
+    }
+
+    #[test]
+    fn multiclass_fighter_wizard_enters_with_reduced_package() {
+        let s = spec(r#"{
+            "name": "Warden",
+            "race": "human",
+            "background": "acolyte",
+            "classes": [
+                {"class": "fighter", "levels": 2},
+                {"class": "wizard", "levels": 2, "subclass": "evocation"}
+            ],
+            "scores": {"str": 14, "dex": 12, "con": 14, "int": 15, "wis": 12, "cha": 8},
+            "choices": {
+                "skills": ["athletics", "perception"],
+                "equipment": ["chain-mail", "longsword", "handaxe", "explorers-pack"]
+            },
+            "spells": {
+                "cantrips": ["fire-bolt", "light", "mage-hand"],
+                "known": ["magic-missile", "shield", "detect-magic", "burning-hands",
+                          "charm-person", "feather-fall", "identify", "mirror-image"]
+            },
+            "progression": {"hp": "fixed"}
+        }"#);
+        let c = execute_build(&test_corpus(), &s, None).expect("builds");
+        assert_eq!(c.classes.classes.len(), 2);
+        assert_eq!(c.classes.classes[1].get_level(), 2);
+        // Caster level 2 slots from the multiclass table.
+        assert!(c.meters.meters.contains_key("spell_slot_1"));
+        // Caster level 2 (wizard 2): still only 1st-level slots.
+        assert!(!c.meters.meters.contains_key("spell_slot_2"));
+        // All 8 wizard spells landed (the second class's level-1 picks
+        // are granted by the executor, not build_character).
+        assert_eq!(c.spells.spells.len(), 11, "spells: {:?}", c.spells.spells.keys());
+        assert_eq!(c.level_grants.len(), 2);
+    }
+
+    #[test]
+    fn multiclass_prerequisites_are_enforced() {
+        let s = spec(r#"{
+            "name": "Wisp",
+            "race": "elf",
+            "background": "acolyte",
+            "classes": [
+                {"class": "wizard", "levels": 1},
+                {"class": "barbarian", "levels": 2}
+            ],
+            "scores": {"str": 8, "dex": 12, "con": 14, "int": 15, "wis": 12, "cha": 8},
+            "choices": {
+                "skills": ["arcana", "history"],
+                "equipment": ["quarterstaff", "component-pouch", "scholars-pack"]
+            },
+            "spells": {"cantrips": ["fire-bolt", "light", "mage-hand"],
+                       "known": ["magic-missile", "shield", "detect-magic",
+                                 "burning-hands", "charm-person", "feather-fall"]},
+            "progression": {"hp": "fixed"}
+        }"#);
+        let e = execute_build(&test_corpus(), &s, None).unwrap_err().to_string();
+        assert!(e.contains("prerequisites unmet"), "{e}");
+    }
+}
