@@ -623,46 +623,47 @@ pub fn execute_build(
             // Level-1 subclass prompts (Warlock's Otherworldly Patron,
             // Cleric's Divine Domain): the while loop below plans from
             // level 2 up, so an L1 prompt must be resolved here or the
-            // subclass never lands. Runs for every class entry (the
-            // first class is built by build_character, not this loop).
-            if c.classes.classes[pos].subclass.is_empty() {
-                let l1_plan = plan_level_up(
-                    corpus,
-                    &c.classes.classes[pos].class,
-                    0,
-                    None,
-                    c.ability_modifier_for(Score::Con),
-                );
-                if let Some(p) = l1_plan
-                    && !p.subclass_options.is_empty()
-                {
-                    match subclass {
-                        Some(s) => {
-                            if !p.subclass_options.iter().any(|(i, _)| *i == s.index) {
-                                bail!(
-                                    "{} is not a subclass option for {} at level 1 (options: {})",
-                                    s.name,
-                                    row.name,
-                                    p.subclass_options
-                                        .iter()
-                                        .map(|(_, n)| n.as_str())
-                                        .collect::<Vec<_>>()
-                                        .join(", ")
-                                );
-                            }
-                            c.classes.classes[pos].subclass = s.index.clone();
-                            c.grant_subclass_features(pos, corpus, &row.index, &s.index, 1);
+            // subclass features never land. Idempotent: build_character
+            // may already have set the subclass for the first class, but
+            // it does not grant the subclass's L1 features.
+            let l1_plan = plan_level_up(
+                corpus,
+                &c.classes.classes[pos].class,
+                0,
+                None,
+                c.ability_modifier_for(Score::Con),
+            );
+            if let Some(p) = l1_plan
+                && !p.subclass_options.is_empty()
+            {
+                match subclass {
+                    Some(s) => {
+                        if !p.subclass_options.iter().any(|(i, _)| *i == s.index) {
+                            bail!(
+                                "{} is not a subclass option for {} at level 1 (options: {})",
+                                s.name,
+                                row.name,
+                                p.subclass_options
+                                    .iter()
+                                    .map(|(_, n)| n.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            );
                         }
-                        None => bail!(
-                            "level 1 requires a subclass choice for {} (options: {})",
-                            row.name,
-                            p.subclass_options
-                                .iter()
-                                .map(|(_, n)| n.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ),
+                        if c.classes.classes[pos].subclass.is_empty() {
+                            c.classes.classes[pos].subclass = s.index.clone();
+                        }
+                        c.grant_subclass_features(pos, corpus, &row.index, &s.index, 1);
                     }
+                    None => bail!(
+                        "level 1 requires a subclass choice for {} (options: {})",
+                        row.name,
+                        p.subclass_options
+                            .iter()
+                            .map(|(_, n)| n.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
                 }
             }
 

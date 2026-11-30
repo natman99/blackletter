@@ -65,7 +65,9 @@ impl Grant for Background {
 #[cfg(feature = "serde")]
 fn skill_from_index(index: &str) -> Option<Skill> {
     let name = index.strip_prefix("skill-")?;
-    Skill::from_str(name).ok()
+    // Multi-word SRD indexes hyphenate ("skill-animal-handling");
+    // Skill::from_str wants the squashed form ("animalhandling").
+    Skill::from_str(&name.replace(['-', '_'], "")).ok()
 }
 
 #[cfg(feature = "serde")]

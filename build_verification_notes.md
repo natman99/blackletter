@@ -66,6 +66,15 @@ Fixed = landed in the engine (see commits c7b3461..7365dd2); Open = still true.
     invisible** to the resolver — Path of the Zealot never appeared in the barbarian's
     subclass options. The corpus index keys on the bare class index (`"barbarian"`).
     Pack fix; worth a `check` sweep when authoring rows. (fixed, pack-side)
+16. **`skill_from_index` choked on multi-word SRD skill indexes.** The SRD's own
+    proficiency index for Animal Handling is `skill-animal-handling`, but
+    `Skill::from_str` wants the squashed form — any background carrying it
+    hard-errored `unknown skill proficiency`. Now hyphens/underscores are squashed. (fixed)
+17. **Level-1 subclass FEATURES were never granted for the first class.**
+    `build_character` sets the subclass (warlock patron, cleric domain) but not the
+    subclass's L1 Levels-row features — Dark One's Blessing and Warding Flare were
+    absent even after fix #11. The executor's L1 pass is now idempotent: it always
+    grants L1 subclass features when the class prompts at 1. (fixed)
 
 ## Quirks (engine conventions, not bugs)
 
@@ -95,6 +104,13 @@ Fixed = landed in the engine (see commits c7b3461..7365dd2); Open = still true.
 
 ## Pack-data pitfalls (runtime corpus, never committed)
 
+- **This 5e-database 2014 dump is not the full PHB**: no sailor background, no Light
+  Domain subclass, and several spells the articles assume are missing or class-listed
+  differently (ensnaring strike; faerie fire / counterspell / command / fly /
+  mirror-image / blade-ward absent from the bard lists; dominate beast and wall of
+  thorns not on the ranger list). Every one surfaced as a loud resolver error; Light
+  Domain was added as pack rows (subclass + Levels 1/2/6/8/17 + features).
+
 - Spell rows fail at LOAD (not write) if missing `subclasses: []`; race
   `ability_bonuses` entries need the `bonus` field.
 - Several vendored XGE/TCE pack spells shipped with `classes: []` → "not on the
@@ -107,6 +123,13 @@ Fixed = landed in the engine (see commits c7b3461..7365dd2); Open = still true.
 
 - **GUI level-up flow does not apply `HealthBonusPerLevel` feats** (Tough) to max HP;
   only the CLI executor does. The GUI got the subclass-grant fix, not the health sync.
+- **Background languages are not modeled.** Acolyte/Charlatan-style extra languages
+  (`language_options: null`, prose `language_desc`) can't be granted; spec `languages`
+  are validated against the RACE's extra-language count only. The TTB cleric/bard
+  builds silently lost one language each.
+- **AC is not computed from equipment.** The sheet's AC is `10 + DEX mod` regardless
+  of armor/shield picks (the paladin with chain mail prints AC 9). Armor-class wiring
+  from starting equipment / inventory is future work.
 - **No artificer in the SRD corpus** (12 classes only). The TTB artificer link needs a
   full class pack: class row, 20 Levels rows, subclass(es), features, and the
   artificer spell list.
@@ -116,7 +139,8 @@ Fixed = landed in the engine (see commits c7b3461..7365dd2); Open = still true.
 
 ## Verified builds (TTB basic-build series)
 
-fighter ✓ wizard ✓ warlock ✓ sorcerer ✓ rogue ✓ barbarian ✓ monk ✓ — all level-20,
-level-by-level grants checked against the articles. Remaining links: ranger, paladin,
-druid, cleric, bard (SRD-backed) and artificer (needs a class pack, see Open).
+fighter ✓ wizard ✓ warlock ✓ sorcerer ✓ rogue ✓ barbarian ✓ monk ✓ ranger ✓ paladin ✓
+druid ✓ cleric ✓ bard ✓ — all level-20, level-by-level grants checked against the
+articles (subclass features land at their own levels, ASI/feat cadence matches).
+Remaining link: artificer (needs a class pack, see Open).
 Warlock Pact Magic verified: 4 slots at 5th level by L20 via `pact_magic()`.
