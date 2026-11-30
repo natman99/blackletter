@@ -125,8 +125,9 @@ pub fn spec_to_draft(corpus: &Corpus, spec: &BuildSpec) -> anyhow::Result<Draft>
     for opt in &class.starting_equipment_options {
         let cands = opt.candidates();
         let mut chosen = Vec::new();
+        let need = usize::try_from(opt.choose).unwrap_or(0);
         for (si, want) in spec.choices.equipment.iter().enumerate() {
-            if used[si] {
+            if used[si] || chosen.len() == need {
                 continue;
             }
             if let Some(ci) = cands.iter().position(|c| cand_match(c, want)) {
@@ -134,7 +135,6 @@ pub fn spec_to_draft(corpus: &Corpus, spec: &BuildSpec) -> anyhow::Result<Draft>
                 used[si] = true;
             }
         }
-        let need = usize::try_from(opt.choose).unwrap_or(0);
         if chosen.len() != need {
             bail!(
                 "equipment prompt {:?} (choose {need}) matched {} of the given picks \
@@ -172,34 +172,53 @@ pub fn spec_to_draft(corpus: &Corpus, spec: &BuildSpec) -> anyhow::Result<Draft>
         );
     }
 
-    // Skill prompts (candidates are `skill-*` references).
+    // Proficiency prompts (skills AND class tool picks, e.g. the monk's
+    // artisan's-tools option): route each spec pick to the prompt whose
+    // candidates contain it. `choices.skills` feeds skill prompts,
+    // `choices.tools` feeds the rest; every prompt must get exactly
+    // `choose` picks and every pick must land somewhere.
+    let mut pool: Vec<(&String, bool)> = spec
+        .choices
+        .skills
+        .iter()
+        .chain(&spec.choices.tools)
+        .map(|w| (w, false))
+        .collect();
     for opt in &class.proficiency_choices {
         let cands = opt.candidates();
         let mut chosen = Vec::new();
-        for want in &spec.choices.skills {
-            match cands.iter().position(|c| cand_match(c, want)) {
-                Some(ci) => chosen.push(ci),
-                None => bail!(
-                    "no match for {want:?} in {} skill options: {}",
-                    class.name,
-                    cands
-                        .iter()
-                        .map(|c| c.index.trim_start_matches("skill-").to_string())
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                ),
+        for entry in &mut pool {
+            if entry.1 {
+                continue;
+            }
+            if let Some(ci) = cands.iter().position(|c| cand_match(c, entry.0)) {
+                entry.1 = true;
+                chosen.push(ci);
             }
         }
         let need = usize::try_from(opt.choose).unwrap_or(0);
         if chosen.len() != need {
             bail!(
-                "{} skill prompt (choose {need}) got {} pick(s): {:?}",
+                "{} proficiency prompt \"{}\" (choose {need}) got {} pick(s); skills: {:?}, tools: {:?}; options: {}",
                 class.name,
+                opt.desc,
                 chosen.len(),
-                spec.choices.skills
+                spec.choices.skills,
+                spec.choices.tools,
+                cands
+                    .iter()
+                    .map(|c| format!("{} ({})", c.name, c.index))
+                    .collect::<Vec<_>>()
+                    .join(", "),
             );
         }
         d.choices.push(chosen);
+    }
+    if let Some(unused) = pool.iter().find(|(_, used)| !*used).map(|(w, _)| *w) {
+        bail!(
+            "proficiency pick {unused:?} matches no {} proficiency option",
+            class.name
+        );
     }
 
     // Spell picks: resolve to indexes; truncate to the level-1 prompt
@@ -493,9 +512,9 @@ fn apply_starting_feats(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) ->
 fn apply_named_features(
     corpus: &Corpus,
     c: &mut Character,
-    spec: &BuildSpec,
+    names: &[String],
 ) -> anyhow::Result<()> {
-    for want in &spec.choices.features {
+    for want in names {
         let row = find_row(&corpus.features, "feature", want, |f| &f.index, |f| &f.name)?;
         if c.has_grant(&row.name) {
             continue;
@@ -529,7 +548,7 @@ pub fn execute_build(
     let mut rng = seed.map(StdRng::seed_from_u64);
     apply_race_skills(corpus, &mut c, spec)?;
     apply_starting_feats(corpus, &mut c, spec)?;
-    apply_named_features(corpus, &mut c, spec)?;
+    apply_named_features(corpus, &mut c, &spec.choices.features)?;
 
     // Feats resolved up front so a bad feat name fails before mutation.
     let mut feat_for_level = std::collections::BTreeMap::new();
@@ -600,6 +619,52 @@ pub fn execute_build(
                 }
             }
         }
+
+            // Level-1 subclass prompts (Warlock's Otherworldly Patron,
+            // Cleric's Divine Domain): the while loop below plans from
+            // level 2 up, so an L1 prompt must be resolved here or the
+            // subclass never lands. Runs for every class entry (the
+            // first class is built by build_character, not this loop).
+            if c.classes.classes[pos].subclass.is_empty() {
+                let l1_plan = plan_level_up(
+                    corpus,
+                    &c.classes.classes[pos].class,
+                    0,
+                    None,
+                    c.ability_modifier_for(Score::Con),
+                );
+                if let Some(p) = l1_plan
+                    && !p.subclass_options.is_empty()
+                {
+                    match subclass {
+                        Some(s) => {
+                            if !p.subclass_options.iter().any(|(i, _)| *i == s.index) {
+                                bail!(
+                                    "{} is not a subclass option for {} at level 1 (options: {})",
+                                    s.name,
+                                    row.name,
+                                    p.subclass_options
+                                        .iter()
+                                        .map(|(_, n)| n.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                );
+                            }
+                            c.classes.classes[pos].subclass = s.index.clone();
+                            c.grant_subclass_features(pos, corpus, &row.index, &s.index, 1);
+                        }
+                        None => bail!(
+                            "level 1 requires a subclass choice for {} (options: {})",
+                            row.name,
+                            p.subclass_options
+                                .iter()
+                                .map(|(_, n)| n.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    }
+                }
+            }
 
         while c.classes.classes[pos].get_level() < entry.levels {
             let con_mod = c.ability_modifier_for(Score::Con);
@@ -681,11 +746,17 @@ pub fn execute_build(
                         .ok_or_else(|| anyhow!("asi key {k:?} is not str..cha"))?;
                     asi.push((score, *v));
                 }
+                if asi.is_empty() && lc.feat.is_none() {
+                    bail!(
+                        "level {} grants an ASI but the spec allocates neither asi nor feat (features-only entries don't cover it)",
+                        char_level
+                    );
+                }
             } else if spec
                 .progression
                 .levels
                 .iter()
-                .any(|l| l.level == char_level)
+                .any(|l| l.level == char_level && l.features.is_empty())
             {
                 bail!(
                     "spec gives a progression entry for level {} but {} level {} grants no ASI/feat",
@@ -708,6 +779,14 @@ pub fn execute_build(
 
             if !c.apply_level_up(pos, &plan, hp_gain, &asi, sub_pick) {
                 bail!("apply_level_up failed for {} at class slot {pos}", row.name);
+            }
+            // Named feature picks at this level (invocations, pact boon,
+            // Metamagic): the class Levels row grants the generic parent;
+            // these name the specific options.
+            if let Some(lc) = spec.progression.levels.iter().find(|l| l.level == char_level)
+                && !lc.features.is_empty()
+            {
+                apply_named_features(corpus, &mut c, &lc.features)?;
             }
             // Subclass features land at EVERY level once chosen (the GUI
             // level-up flow calls grant_subclass_features after each

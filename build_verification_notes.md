@@ -1,0 +1,122 @@
+# Blackletter build-verification notes
+
+Findings from feeding online builds (tabletopbuilds.com basic-build series) through
+`blackletter_cli build`. Each entry was found by an actual build, not by reading code.
+Fixed = landed in the engine (see commits c7b3461..7365dd2); Open = still true.
+
+## Bugs found & fixed
+
+1. **Racial CON bonus double-counted in level-1 HP.** `build_character` computed the
+   inline CON mod as `modifier(base) + bonus` instead of `modifier(base + bonus)`.
+   Human/hill-dwarf L1 HP was +1 too high. (fixed)
+2. **Subclass features only granted at the archetype-pick level.** Subclass `Levels`
+   rows carry features at 7/10/15/18 etc.; `grant_subclass_features` was only called
+   when the pick happened. Battle Master maneuvers at 7/10/15 and champion's Improved
+   Critical at 15 never landed. Fixed in the CLI executor AND the GUI level-up flow
+   (`sheet_view/mod.rs`). Pinned by `subclass_features_land_at_their_own_levels`. (fixed)
+3. **`FULL_CASTER_TABLE` rows 18–20 were wrong** — 8th/9th-level slots dropped
+   (L18 `[..,1,1,1,0]`, L19/L20 missing both). A level-20 wizard had no 8th/9th slots.
+   Pinned by `full_caster_high_levels_phb`. (fixed)
+4. **Equipment prompts matched zero picks when an option was a `counted_reference`.**
+   `options.rs` `flatten()` skipped counted_reference items, so the fighter's
+   "(a) a light crossbow and 20 bolts or (b) two handaxes" prompt resolved to nothing. (fixed)
+5. **Background `TryFrom` hard-errored on non-skill proficiency refs.** SRD soldier's
+   bare `"tools"` ref and pack backgrounds' tool refs (custom sailor) made the whole
+   background fail to convert. Now skills are mechanical and the rest land via
+   `Proficiencies::add_index`. (fixed)
+6. **Feat effects were prose-only.** `DatabaseFeat` had no effects field, so Resilient's
+   +1, Alert's +5 initiative, Tough's HP, and Lucky's points did nothing mechanically.
+   Added the pack-only `DatabaseFeat.effects` seam (externally-tagged `Effect` JSON);
+   `Feat::try_from_database` wraps them in the sheet feature. (fixed)
+7. **`Effect::HealthBonusPerLevel` was inert everywhere** — Modifiers explicitly ignored
+   it and `HitPoints::fixed` only reads the class-row `health_bonus_per_level`. Tough
+   granted zero HP. Now summed in `Modifiers` and applied by the executor as
+   `sum × character level` (Tough is retroactive on acquisition). (fixed)
+8. **CLI print showed base scores next to effective modifiers** ("DEX 19 (+5)" looked
+   broken; racial +1s live in the grant layer). Now prints effective totals. (fixed)
+9. **Variant human couldn't pick its +1s.** Race rows only had fixed `ability_bonuses`.
+   Added `ability_bonus_options` (race row) + `choices.ability_bonuses` (spec); the
+   picks also feed the CON-mod HP math. (fixed)
+10. **Vendored SRD rogue Levels rows have a scrambled ASI column** (5e-database data
+    bug): cumulative `ability_score_bonuses` went 3→2 at L11, 4→3 at L13, 5→4 at L17,
+    6→5 at L20. `plan_level_up` derives the delta by subtracting the previous row, so
+    the rogue build panicked `unexpected ASI delta -1`. Fixed the 7 rows in `srd/`
+    against the PHB (ASI at 4/8/10/12/16/19); pinned by
+    `vendored_srd_class_levels_have_monotonic_asi_columns`. Rogue was the only
+    affected class. (fixed)
+11. **Level-1 subclass prompts were never offered.** Warlock's Otherworldly Patron
+    (and cleric's Domain) prompt at character level 1, but the executor's level loop
+    plans from level 2 — the warlock built to 20 with an empty subclass and zero fiend
+    features. Added an L1 plan pass per class entry; Fiend features now land at
+    6/10/14 (Dark One's Blessing at 1). (fixed)
+12. **Equipment prompts double-consumed picks.** Greedy matching assigned one pick to
+    every prompt whose candidates contained it — the warlock's `club` matched both
+    "(a) light crossbow… or (b) any simple weapon" and the later "any simple weapon"
+    prompt, overshooting `choose`. Per-prompt matching now caps at `choose`. (fixed)
+13. **Proficiency picks were fed into every prompt, including tools prompts.** The
+    monk's artisan's-tools/instrument prompt received `acrobatics` and errored.
+    Rewritten as one skills+tools pool routed by candidate membership; specs gained
+    `choices.tools` (e.g. `["alchemists-supplies"]`). (fixed)
+14. **`validate()` rejected feature-pick entries at non-ASI levels.** The warlock's
+    invocation picks at 2/5/7 and sorcerer's at 3/17 errored "needs feat or asi".
+    Entries carrying `features` are now legal anywhere; conversely an entry at an ASI
+    level that allocates neither `asi` nor `feat` is now a hard error instead of
+    silently wasting the ASI. (fixed)
+15. **Pack subclass/feature rows with `class.index: "classes/barbarian"` were
+    invisible** to the resolver — Path of the Zealot never appeared in the barbarian's
+    subclass options. The corpus index keys on the bare class index (`"barbarian"`).
+    Pack fix; worth a `check` sweep when authoring rows. (fixed, pack-side)
+
+## Quirks (engine conventions, not bugs)
+
+- **Levels rows carry CUMULATIVE `cantrips_known`/`spellcasting_known`**, not deltas;
+  wizard spellbook gains are special-cased (6 at L1 via the spellbook, then deltas).
+- **Wizard `known` is validated `>=` the table** (extra spells from scrolls/tome are
+  legal); every other class must match `==`.
+- **SRD grants a generic parent feature alongside the specific one** — "Martial
+  Archetype" + "Combat Superiority (4 uses)", "Arcane Tradition feature" + "Portentous".
+  Both appear in `level_grants`; that's the SRD row shape, not a double-grant bug.
+- **`level_grants[].deltas` serialize as tuples** `["dex", 2]`, not objects.
+- **Language parsing needs alias handling** — "elven/dwarvish/orc" map to Elvish/
+  Dwarvish/Orcish; unknown names silently become `Language::Other` (still loud at the
+  spec layer, which validates against the corpus language list).
+- **CON increases from feats apply from the NEXT level up** (plan re-reads
+  `ability_modifier_for(Con)` each level-up) — matches PHB sequencing: the L4 feat
+  choice doesn't retro-boost L4's own HP.
+- **Spec references are name-keyed** (index or display name, dashes≈spaces); errors
+  list close candidates. That's the coverage signal for "can blackletter express this?"
+- **The engine caught errors in the source articles**: TTB's warlock lists
+  *speak with dead* (it comes from the Whispers of the Grave invocation, not the
+  warlock list) and TTB's sorcerer lists *demiplane* (warlock/wizard only). The
+  "not on the X spell list" hard error is exactly this signal working.
+- **SRD 2014 spell names ≠ PHB names**: Melf's acid arrow is `acid-arrow` in this
+  corpus, and several names carry curly apostrophes ("Melf’s minute meteors").
+  Name-keyed matching surfaces close candidates rather than guessing.
+
+## Pack-data pitfalls (runtime corpus, never committed)
+
+- Spell rows fail at LOAD (not write) if missing `subclasses: []`; race
+  `ability_bonuses` entries need the `bonus` field.
+- Several vendored XGE/TCE pack spells shipped with `classes: []` → "not on the
+  Wizard spell list" (absorb-elements, synaptic-static, scatter found; ~90 more
+  classless rows still in the pack — audit when used).
+- Fighting styles are modeled as named feature rows in `choices.features`
+  ("Fighting Style: Archery"); the generic parent comes from class Levels rows.
+
+## Open / still true
+
+- **GUI level-up flow does not apply `HealthBonusPerLevel` feats** (Tough) to max HP;
+  only the CLI executor does. The GUI got the subclass-grant fix, not the health sync.
+- **No artificer in the SRD corpus** (12 classes only). The TTB artificer link needs a
+  full class pack: class row, 20 Levels rows, subclass(es), features, and the
+  artificer spell list.
+- `Effect::Custom` is display-only by design — feats like Sharpshooter/Crossbow
+  Expert/Great Weapon Master keep their options as prose; attack routines can't use
+  them mechanically.
+
+## Verified builds (TTB basic-build series)
+
+fighter ✓ wizard ✓ warlock ✓ sorcerer ✓ rogue ✓ barbarian ✓ monk ✓ — all level-20,
+level-by-level grants checked against the articles. Remaining links: ranger, paladin,
+druid, cleric, bard (SRD-backed) and artificer (needs a class pack, see Open).
+Warlock Pact Magic verified: 4 slots at 5th level by L20 via `pact_magic()`.

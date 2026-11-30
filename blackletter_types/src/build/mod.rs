@@ -543,6 +543,10 @@ pub struct Choices {
     /// ["dex", "int"]).
     #[serde(default)]
     pub ability_bonuses: Vec<String>,
+    /// Class proficiency picks that are not skills (monk's artisan's
+    /// tools/instrument option etc.).
+    #[serde(default)]
+    pub tools: Vec<String>,
 }
 
 /// Starting spells, name-keyed. `known` is the TOTAL known list
@@ -595,6 +599,11 @@ pub struct LevelChoice {
     /// Score bumps, keyed "str".."cha"; values 1..=2, sum == 2.
     #[serde(default)]
     pub asi: std::collections::BTreeMap<String, i64>,
+    /// Named feature rows to grant at this level (eldritch invocations,
+    /// pact boons, Metamagic options — corpus rows the class Levels row
+    /// only references generically).
+    #[serde(default)]
+    pub features: Vec<String>,
 }
 
 impl BuildSpec {
@@ -660,7 +669,7 @@ impl BuildSpec {
                         lc.level
                     ));
                 }
-                (None, false) => {
+                (None, false) if lc.features.is_empty() => {
                     bad.push(format!("progression level {}: needs feat or asi", lc.level));
                 }
                 _ => {}
@@ -892,11 +901,13 @@ mod tests {
                 level: 4,
                 feat: Some("war-caster".into()),
                 asi: [("int".into(), 1)].into_iter().collect(),
+                features: Default::default(),
             },
             LevelChoice {
                 level: 4,
                 feat: None,
                 asi: Default::default(),
+                features: Default::default(),
             },
         ];
         let bad = spec.validate();

@@ -64,6 +64,39 @@ fn vendored_srd_pack_is_clean() {
 }
 
 #[test]
+fn vendored_srd_class_levels_have_monotonic_asi_columns() {
+    // plan_level_up derives the per-level ASI delta by subtracting the
+    // previous row's CUMULATIVE ability_score_bonuses; the 5e-database
+    // rogue rows shipped scrambled values (L11: 2 after L10: 3) that
+    // panicked the level-up planner. PHB ASI levels per class must
+    // produce a non-decreasing column.
+    let srd = Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en");
+    let levels: Value =
+        serde_json::from_str(&std::fs::read_to_string(srd.join("5e-SRD-Levels.json")).unwrap())
+            .unwrap();
+    let mut by_class: std::collections::BTreeMap<String, Vec<(u64, i64)>> =
+        std::collections::BTreeMap::new();
+    for row in levels.as_array().unwrap() {
+        if row["subclass"].is_null() {
+            by_class
+                .entry(row["class"]["index"].as_str().unwrap().to_string())
+                .or_default()
+                .push((row["level"].as_u64().unwrap(), row["ability_score_bonuses"].as_i64().unwrap()));
+        }
+    }
+    for (class, mut rows) in by_class {
+        rows.sort();
+        for w in rows.windows(2) {
+            assert!(
+                w[1].1 >= w[0].1,
+                "{class}: ability_score_bonuses dropped from level {} ({}) to level {} ({})",
+                w[0].0, w[0].1, w[1].0, w[1].1
+            );
+        }
+    }
+}
+
+#[test]
 fn pack_with_dangling_trait_reference_is_flagged() {
     let srd = Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en");
     let races: Value =
