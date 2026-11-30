@@ -75,6 +75,25 @@ Fixed = landed in the engine (see commits c7b3461..7365dd2); Open = still true.
     subclass's L1 Levels-row features — Dark One's Blessing and Warding Flare were
     absent even after fix #11. The executor's L1 pass is now idempotent: it always
     grants L1 subclass features when the class prompts at 1. (fixed)
+18. **Hand-authored spell rows must match the typed schema exactly.** A fresh
+    thorn-whip cantrip (TCE; absent from this SRD dump) needed: `school` as a struct
+    ref (not a string), required `ritual`/`casting_time`/`subclasses`, `components`
+    as bare `["V","S","M"]` with the material text in a separate `material` field,
+    and NO `damage`/`dc` for attack-roll spells. The merge error names the field and
+    line, so iterating is fast. (pack-side)
+19. **The artificer article's skill list is wrong** — Perception is not an artificer
+    class-skill option (History/Investigation/Medicine/Persuasion/Religion/Sleight of
+    Hand only). The proficiency prompt caught it; spec swapped to Religion. (article)
+20. **Pack artillerist Levels rows sat at 9/15** for Explosive Cannon / Fortified
+    Position; TCE says 10/14. Fixed pack-side. (fixed, pack-side)
+
+### Deferred: Tasha's expanded spell lists
+
+Several "article spell-list errors" are actually the OPTIONAL Tasha's expanded-spell-
+list rule (e.g. speak with dead on the Great Old One warlock via invocation-adjacent
+expanded lists). Supporting that needs an engine change (subclass-granted spell lists
+on Levels/feature rows) plus more scraping. Deferred by decision — the engine's
+"not on the X spell list" hard error stays the verification signal meanwhile.
 
 ## Quirks (engine conventions, not bugs)
 
@@ -130,9 +149,10 @@ Fixed = landed in the engine (see commits c7b3461..7365dd2); Open = still true.
 - **AC is not computed from equipment.** The sheet's AC is `10 + DEX mod` regardless
   of armor/shield picks (the paladin with chain mail prints AC 9). Armor-class wiring
   from starting equipment / inventory is future work.
-- **No artificer in the SRD corpus** (12 classes only). The TTB artificer link needs a
-  full class pack: class row, 20 Levels rows, subclass(es), features, and the
-  artificer spell list.
+- **No artificer in the SRD corpus** (12 classes only). The TTB artificer link needed a
+  full class pack: class row, 20 Levels rows (half-caster slot table = ranger's; ASI at
+  4/8/12/16/19), 8 class features, subclass refs to the existing pack rows, and
+  artificer-shadowed cantrips. Built ✓.
 - `Effect::Custom` is display-only by design — feats like Sharpshooter/Crossbow
   Expert/Great Weapon Master keep their options as prose; attack routines can't use
   them mechanically.
@@ -140,7 +160,7 @@ Fixed = landed in the engine (see commits c7b3461..7365dd2); Open = still true.
 ## Verified builds (TTB basic-build series)
 
 fighter ✓ wizard ✓ warlock ✓ sorcerer ✓ rogue ✓ barbarian ✓ monk ✓ ranger ✓ paladin ✓
-druid ✓ cleric ✓ bard ✓ — all level-20, level-by-level grants checked against the
-articles (subclass features land at their own levels, ASI/feat cadence matches).
-Remaining link: artificer (needs a class pack, see Open).
+druid ✓ cleric ✓ bard ✓ artificer ✓ — all 13 links, level-20, level-by-level grants
+checked against the articles (subclass features land at their own levels, ASI/feat
+cadence matches). Artificer needed a full class pack (see below); HP 163, INT 20.
 Warlock Pact Magic verified: 4 slots at 5th level by L20 via `pact_magic()`.
