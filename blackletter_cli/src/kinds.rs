@@ -42,7 +42,7 @@ pub fn parse_json(kind: Kind, text: &str) -> anyhow::Result<serde_json::Value> {
         Kind::Trait => parse::<bt::traits::Trait>(text),
         Kind::Condition => parse::<bt::condition::Condition>(text),
         Kind::Character => parse::<bt::Character>(text),
-        Kind::Build => anyhow::bail!("build spec validation arrives with BuildSpec (plan Task 4)"),
+        Kind::Build => parse::<bt::build::BuildSpec>(text),
     }
 }
 
@@ -68,6 +68,7 @@ pub fn schema_json(kind: Kind) -> anyhow::Result<String> {
         Kind::Trait => schema_for!(bt::traits::Trait),
         Kind::Condition => schema_for!(bt::condition::Condition),
         Kind::Character => schema_for!(bt::Character),
+        Kind::Build => schema_for!(bt::build::BuildSpec),
         // Corpus-row kinds carry no JsonSchema derive (they mirror the
         // SRD JSON verbatim); `check --as subrace|subclass` still works.
         Kind::Subrace | Kind::Subclass => {
@@ -93,7 +94,7 @@ pub fn template_json(kind: Kind) -> anyhow::Result<String> {
         Kind::Trait => tpl_default::<bt::traits::Trait>(),
         Kind::Condition => tpl_empty::<bt::condition::Condition>(),
         Kind::Character => tpl_empty::<bt::Character>(),
-        Kind::Build => anyhow::bail!("build template arrives with BuildSpec (plan Task 4)"),
+        Kind::Build => tpl_default::<bt::build::BuildSpec>(),
     }
 }
 

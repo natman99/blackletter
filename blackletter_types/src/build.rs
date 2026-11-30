@@ -12,6 +12,7 @@ use crate::sheet::{
     AbilityScores, Character, HitPoints, Item, Score, ability_score::AbilityScore, class::Class,
     skills::Skill, source::Source, spells::Spell, traits::Trait,
 };
+use serde::{Deserialize, Serialize};
 
 /// Everything the wizard collects, as plain data (testable without gpui).
 #[derive(Clone, Debug, Default)]
@@ -394,6 +395,210 @@ impl<T> OptionCtx<T> for Option<T> {
     }
 }
 
+// ---- BuildSpec: declarative end-to-end builds (CLI `build`) ----
+
+/// A whole character, name-keyed and corpus-resolved: the CLI's input
+/// for end-to-end builds. Unlike the wizard's `Draft` (candidate
+/// indexes, a UI artifact), every reference here is a corpus index or
+/// display name, so a spec written from an online build guide stays
+/// readable and survives corpus row reordering. Anything the executor
+/// cannot resolve is a HARD error naming the option — that is the
+/// verification signal for "can blackletter express this build?".
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BuildSpec {
+    pub name: String,
+    /// Corpus index or display name ("elf" / "High Elf").
+    pub race: String,
+    #[serde(default)]
+    pub subrace: Option<String>,
+    /// Ordered multiclass stack; the first entry is the level-1 class.
+    pub classes: Vec<ClassEntry>,
+    pub background: String,
+    /// BASE scores (pre-racial), keyed "str".."cha"; all six required.
+    pub scores: std::collections::BTreeMap<String, i64>,
+    #[serde(default)]
+    pub choices: Choices,
+    #[serde(default)]
+    pub spells: SpellPicks,
+    #[serde(default)]
+    pub progression: Progression,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ClassEntry {
+    pub class: String,
+    /// Levels taken in THIS class (total across entries <= 20).
+    pub levels: i64,
+    /// Applied at the class's subclass level (plan_level_up options).
+    #[serde(default)]
+    pub subclass: Option<String>,
+}
+
+/// Name-keyed starting choices beyond spells. The resolver maps each
+/// value into the class/background option sets (index first, then
+/// case-insensitive display name); unresolvable values error with the
+/// set's valid options printed.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Choices {
+    /// Class skill-choice picks (e.g. "arcana"). Background/race gains
+    /// are automatic and must NOT be listed.
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default)]
+    pub languages: Vec<String>,
+    /// Chosen alternatives from the class equipment prompts
+    /// ("component-pouch"); the fixed package is automatic.
+    #[serde(default)]
+    pub equipment: Vec<String>,
+}
+
+/// Starting spells, name-keyed. `known` is the TOTAL known list
+/// (level-1 picks plus level-up gains), validated against the Levels
+/// rows' `spells_known`/`cantrips_known` deltas for the class stack.
+/// Cleric/druid ignore these (whole-list auto-prepare).
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SpellPicks {
+    #[serde(default)]
+    pub cantrips: Vec<String>,
+    #[serde(default)]
+    pub known: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum HpMode {
+    /// PHB fixed: half the die + 1 + CON (per level).
+    #[default]
+    Fixed,
+    /// Roll per level; `--seed` makes it reproducible.
+    Rolled,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Progression {
+    #[serde(default)]
+    pub hp: HpMode,
+    /// One entry per ASI level: exactly one of `feat` or `asi`.
+    /// Missing entries are errors — the spec must state every ASI.
+    #[serde(default)]
+    pub levels: Vec<LevelChoice>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LevelChoice {
+    /// Character level the choice lands at (>= 2).
+    pub level: i64,
+    /// Feat taken instead of the ASI (corpus index or name).
+    #[serde(default)]
+    pub feat: Option<String>,
+    /// Score bumps, keyed "str".."cha"; values 1..=2, sum == 2.
+    #[serde(default)]
+    pub asi: std::collections::BTreeMap<String, i64>,
+}
+
+impl BuildSpec {
+    /// Shape validation independent of the corpus: everything that can
+    /// be checked before any lookup happens. Returns ALL problems.
+    #[must_use]
+    pub fn validate(&self) -> Vec<String> {
+        let mut bad = Vec::new();
+        if self.name.trim().is_empty() {
+            bad.push("name must not be empty".into());
+        }
+        if self.race.trim().is_empty() {
+            bad.push("race must not be empty".into());
+        }
+        if self.background.trim().is_empty() {
+            bad.push("background must not be empty".into());
+        }
+        if self.classes.is_empty() {
+            bad.push("classes must contain at least one entry".into());
+        }
+        let mut total = 0i64;
+        for (i, c) in self.classes.iter().enumerate() {
+            if c.class.trim().is_empty() {
+                bad.push(format!("classes[{i}].class must not be empty"));
+            }
+            if c.levels < 1 {
+                bad.push(format!("classes[{i}].levels must be >= 1"));
+            }
+            total += c.levels.max(0);
+        }
+        if total > 20 {
+            bad.push(format!("total level {total} exceeds 20"));
+        }
+        let want: std::collections::BTreeSet<&str> =
+            Score::ALL_STR.iter().copied().collect();
+        let got: std::collections::BTreeSet<&str> =
+            self.scores.keys().map(String::as_str).collect();
+        if got != want {
+            let missing: Vec<&str> = want.difference(&got).copied().collect();
+            let extra: Vec<&str> = got.difference(&want).copied().collect();
+            bad.push(format!(
+                "scores must have exactly the six keys str..cha \
+                 (missing {missing:?}, unexpected {extra:?})"
+            ));
+        }
+        for (k, v) in &self.scores {
+            if !(1..=30).contains(v) {
+                bad.push(format!("scores.{k} = {v} is outside 1..=30"));
+            }
+        }
+        let mut seen_levels = std::collections::BTreeSet::new();
+        for lc in &self.progression.levels {
+            if lc.level < 2 {
+                bad.push(format!("progression level {} must be >= 2", lc.level));
+            }
+            if !seen_levels.insert(lc.level) {
+                bad.push(format!("progression level {} listed twice", lc.level));
+            }
+            let has_asi = !lc.asi.is_empty();
+            match (&lc.feat, has_asi) {
+                (Some(_), true) => {
+                    bad.push(format!("progression level {}: give either feat or asi", lc.level));
+                }
+                (None, false) => {
+                    bad.push(format!("progression level {}: needs feat or asi", lc.level));
+                }
+                _ => {}
+            }
+            if has_asi {
+                let mut sum = 0i64;
+                for (k, v) in &lc.asi {
+                    if !Score::ALL_STR.contains(&k.as_str()) {
+                        bad.push(format!("progression level {}: asi key {k:?} is not str..cha", lc.level));
+                    }
+                    if !(1..=2).contains(v) {
+                        bad.push(format!("progression level {}: asi[{k}] = {v}, must be 1 or 2", lc.level));
+                    }
+                    sum += *v.max(&0);
+                }
+                if sum != 2 {
+                    bad.push(format!(
+                        "progression level {}: asi points sum to {sum}, must be 2",
+                        lc.level
+                    ));
+                }
+            }
+        }
+        bad
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -553,5 +758,58 @@ mod tests {
         d.scores[3] = None;
         let e = build_character(&corpus, &d).unwrap_err().to_string();
         assert!(e.contains("six scores"), "{e}");
+    }
+
+    const WIZARD_SPEC: &str = r#"{
+        "name": "Elaria",
+        "race": "elf",
+        "subrace": "high-elf",
+        "background": "sage",
+        "classes": [{"class": "wizard", "levels": 5, "subclass": "school-of-evocation"}],
+        "scores": {"str": 8, "dex": 14, "con": 12, "int": 16, "wis": 13, "cha": 10},
+        "choices": {"skills": ["arcana", "history"]},
+        "spells": {"cantrips": ["fire-bolt"], "known": ["magic-missile"]},
+        "progression": {
+            "hp": "fixed",
+            "levels": [{"level": 4, "feat": "war-caster"}]
+        }
+    }"#;
+
+    #[test]
+    fn build_spec_round_trips_and_validates() {
+        let spec: BuildSpec = serde_json::from_str(WIZARD_SPEC).expect("parses");
+        assert_eq!(spec.validate(), Vec::<String>::new());
+        let back = serde_json::to_string(&spec).expect("serializes");
+        let spec2: BuildSpec = serde_json::from_str(&back).expect("re-parses");
+        assert_eq!(spec, spec2);
+    }
+
+    #[test]
+    fn build_spec_validation_names_every_problem() {
+        let bad = BuildSpec::default().validate();
+        assert!(bad.iter().any(|b| b.contains("name")), "{bad:?}");
+        assert!(bad.iter().any(|b| b.contains("classes")), "{bad:?}");
+        assert!(
+            bad.iter().any(|b| b.contains("six keys")),
+            "scores complaint names the missing keys: {bad:?}"
+        );
+
+        let mut spec: BuildSpec = serde_json::from_str(WIZARD_SPEC).unwrap();
+        spec.progression.levels = vec![
+            LevelChoice {
+                level: 4,
+                feat: Some("war-caster".into()),
+                asi: [("int".into(), 1)].into_iter().collect(),
+            },
+            LevelChoice {
+                level: 4,
+                feat: None,
+                asi: Default::default(),
+            },
+        ];
+        let bad = spec.validate();
+        assert!(bad.iter().any(|b| b.contains("either feat or asi")), "{bad:?}");
+        assert!(bad.iter().any(|b| b.contains("listed twice")), "{bad:?}");
+        assert!(bad.iter().any(|b| b.contains("sum to 1")), "{bad:?}");
     }
 }
