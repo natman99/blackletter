@@ -349,9 +349,24 @@ fn merge_by_index<T>(
 where
     T: serde::de::DeserializeOwned,
 {
-    let mut incoming: Vec<T> = Vec::new();
-    read(&dir.join(file), &mut incoming)?;
-    for row in incoming {
+    // Parse row-by-row so a bad row is named by its index instead of a
+    // bare line/column in a multi-thousand-line file.
+    let path = dir.join(file);
+    if !path.exists() {
+        return Ok(());
+    }
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| anyhow::anyhow!("reading {}: {e}", path.display()))?;
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&text)
+        .map_err(|e| anyhow::anyhow!("parsing {}: {e}", path.display()))?;
+    for raw in rows {
+        let id = raw
+            .get("index")
+            .and_then(|i| i.as_str())
+            .unwrap_or("<no index>")
+            .to_string();
+        let row: T = serde_json::from_value(raw)
+            .map_err(|e| anyhow::anyhow!("{}: row {id:?}: {e}", path.display()))?;
         match table.iter().position(|e| index_of(e) == index_of(&row)) {
             Some(i) => table[i] = row,
             None => table.push(row),

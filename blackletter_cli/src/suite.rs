@@ -1,0 +1,167 @@
+//! `build --suite` and `diff`: batch-build every spec in a directory
+//! (with sibling `<stem>-expect.json` expectations when present) and
+//! compare two sheets field-by-field. Together they make the corpus
+//! repo's specs an engine regression suite.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::Context as _;
+use blackletter_types::build::BuildSpec;
+use blackletter_types::build::execute::execute_build;
+use blackletter_types::database::corpus::Corpus;
+
+use crate::{ledger, print};
+
+pub fn load_corpus(packs: &[PathBuf]) -> anyhow::Result<Corpus> {
+    let mut corpus = Corpus::load_vendored()
+        .context("loading the vendored SRD (set BLACKLETTER_SRD_DIR to override)")?;
+    for p in packs {
+        corpus
+            .merge_dir(p)
+            .with_context(|| format!("merging corpus pack {p:?}"))?;
+    }
+    Ok(corpus)
+}
+
+pub fn parse_spec(path: &Path) -> anyhow::Result<BuildSpec> {
+    let text = fs::read_to_string(path).with_context(|| format!("reading {path:?}"))?;
+    let de = &mut serde_json::Deserializer::from_str(&text);
+    serde_path_to_error::deserialize(de)
+        .map_err(|e| anyhow::anyhow!("{}: {}", e.path(), e))
+        .with_context(|| format!("{path:?} is not a valid BuildSpec"))
+}
+
+pub fn run(dir: &Path, packs: &[PathBuf], seed: Option<u64>, verbose: bool) -> anyhow::Result<()> {
+    let mut specs: Vec<PathBuf> = fs::read_dir(dir)?
+        .filter_map(|e| {
+            let pb = e.ok()?.path();
+            (pb.extension() == Some(std::ffi::OsStr::new("json"))
+                && !pb.file_name()?.to_string_lossy().ends_with("-expect.json"))
+            .then_some(pb)
+        })
+        .collect();
+    anyhow::ensure!(!specs.is_empty(), "no *.json specs in {dir:?}");
+    specs.sort();
+    let corpus = load_corpus(packs)?;
+    let mut failures = 0;
+    for spec_path in &specs {
+        let stem = spec_path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| spec_path.display().to_string());
+        let expect_path = spec_path.with_file_name(format!("{stem}-expect.json"));
+        let outcome = (|| -> anyhow::Result<String> {
+            let spec = parse_spec(spec_path)?;
+            let sheet = execute_build(&corpus, &spec, seed)?;
+            if expect_path.is_file() {
+                let text = fs::read_to_string(&expect_path)?;
+                ledger::verify(&sheet, &ledger::parse_expect(&text)?)?;
+            }
+            if verbose {
+                print::dump(&sheet);
+            }
+            let sub = sheet
+                .classes
+                .classes
+                .first()
+                .map(|c| c.subclass.clone())
+                .unwrap_or_default();
+            Ok(format!(
+                "HP {:<4} {}",
+                sheet.health.max,
+                if sub.is_empty() { "-" } else { &sub }
+            ))
+        })();
+        match outcome {
+            Ok(info) => println!("OK   {stem:<28} {info}"),
+            Err(e) => {
+                failures += 1;
+                println!("FAIL {stem:<28} {}", format!("{e:#}").replace('\n', " | "));
+            }
+        }
+    }
+    println!("suite: {} specs, {} failed", specs.len(), failures);
+    if failures > 0 {
+        anyhow::bail!("suite: {failures} spec(s) failed");
+    }
+    Ok(())
+}
+
+/// Field-by-field sheet diff (both parsed as Character first, so absent
+/// optional fields normalize away). String arrays compare as multisets.
+pub fn diff(a: &Path, b: &Path) -> anyhow::Result<()> {
+    let va = read_sheet(a)?;
+    let vb = read_sheet(b)?;
+    let mut out = Vec::new();
+    walk("", &va, &vb, &mut out);
+    if out.is_empty() {
+        println!("sheets identical");
+        Ok(())
+    } else {
+        for d in &out {
+            println!("diff: {d}");
+        }
+        anyhow::bail!("{} differing fields", out.len());
+    }
+}
+
+fn read_sheet(p: &Path) -> anyhow::Result<serde_json::Value> {
+    let text = fs::read_to_string(p).with_context(|| format!("reading {p:?}"))?;
+    let de = &mut serde_json::Deserializer::from_str(&text);
+    let c: blackletter_types::Character = serde_path_to_error::deserialize(de)
+        .map_err(|e| anyhow::anyhow!("{}: {}", e.path(), e))
+        .with_context(|| format!("{p:?} is not a character sheet"))?;
+    Ok(serde_json::to_value(&c)?)
+}
+
+fn short(v: &serde_json::Value) -> String {
+    let s = v.to_string();
+    if s.len() > 60 {
+        format!("{}…", &s[..60])
+    } else {
+        s
+    }
+}
+
+fn all_strings(v: &serde_json::Value) -> bool {
+    v.as_array()
+        .is_some_and(|a| a.iter().all(|e| e.is_string()))
+}
+
+fn walk(path: &str, a: &serde_json::Value, b: &serde_json::Value, out: &mut Vec<String>) {
+    use serde_json::Value as V;
+    match (a, b) {
+        (V::Object(x), V::Object(y)) => {
+            for k in x
+                .keys()
+                .chain(y.keys())
+                .collect::<std::collections::BTreeSet<_>>()
+            {
+                let (l, r) = (x.get(k).unwrap_or(&V::Null), y.get(k).unwrap_or(&V::Null));
+                walk(&format!("{path}.{k}"), l, r, out);
+            }
+        }
+        (V::Array(x), V::Array(y)) if all_strings(a) && all_strings(b) => {
+            let (mut x, mut y) = (x.clone(), y.clone());
+            x.sort_by_key(ToString::to_string);
+            y.sort_by_key(ToString::to_string);
+            if x != y {
+                out.push(format!("{path}: {:?} vs {:?}", short(a), short(b)));
+            }
+        }
+        (V::Array(x), V::Array(y)) => {
+            if x.len() != y.len() {
+                out.push(format!("{path}: len {} vs {}", x.len(), y.len()));
+            }
+            for i in 0..x.len().min(y.len()) {
+                walk(&format!("{path}[{i}]"), &x[i], &y[i], out);
+            }
+        }
+        _ => {
+            if a != b {
+                out.push(format!("{path}: {} vs {}", short(a), short(b)));
+            }
+        }
+    }
+}

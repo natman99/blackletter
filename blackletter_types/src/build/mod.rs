@@ -15,6 +15,7 @@ use crate::sheet::{
 use serde::{Deserialize, Serialize};
 
 pub mod execute;
+pub mod validate;
 
 /// Everything the wizard collects, as plain data (testable without gpui).
 #[derive(Clone, Debug, Default)]
@@ -178,8 +179,14 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
                         .join(", ")
                 );
             };
-            let Some(pos) = Score::ALL_STR.iter().position(|s| *s == o.ability_score.index) else {
-                anyhow::bail!("ability bonus option {:?} is not str..cha", o.ability_score.index);
+            let Some(pos) = Score::ALL_STR
+                .iter()
+                .position(|s| *s == o.ability_score.index)
+            else {
+                anyhow::bail!(
+                    "ability bonus option {:?} is not str..cha",
+                    o.ability_score.index
+                );
             };
             picked.push(crate::feature::AbilityScoreBonus {
                 score: Score::ALL[pos],

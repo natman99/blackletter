@@ -6,7 +6,11 @@
 mod build_cmd;
 mod check;
 mod kinds;
+mod ledger;
+mod packtpl;
 mod print;
+mod query;
+mod suite;
 
 use anyhow::Context as _;
 use clap::Parser;
@@ -25,6 +29,9 @@ enum Command {
     Schema { kind: kinds::Kind },
     /// Print a starter JSON instance of a type.
     Template { kind: kinds::Kind },
+    /// Print a starter skeleton for a corpus PACK row (all required
+    /// fields pre-filled; these row types have no JSON Schema).
+    PackTemplate { kind: packtpl::PackRowKind },
     /// Validate JSON files (or a --pack corpus dir) against typed structs.
     Check {
         paths: Vec<PathBuf>,
@@ -48,6 +55,46 @@ enum Command {
         /// Seed for deterministic HP rolls.
         #[arg(long)]
         seed: Option<u64>,
+        /// Expectations JSON (hp_total / scores / subclass / per-level
+        /// grants); the build fails on any mismatch.
+        #[arg(long)]
+        expect: Option<PathBuf>,
+        /// Batch mode: SPEC is a directory; build every *.json in it,
+        /// verifying a sibling <stem>-expect.json when present.
+        #[arg(long, conflicts_with = "out")]
+        suite: bool,
+        /// With --suite: dump each built sheet.
+        #[arg(long)]
+        verbose: bool,
+    },
+    /// Print the level-by-level grant ledger of a character sheet.
+    Ledger {
+        sheet: PathBuf,
+        /// Expectations JSON to diff against; exits nonzero on mismatch.
+        #[arg(long)]
+        expect: Option<PathBuf>,
+    },
+    /// Compare two character sheets field-by-field.
+    Diff { a: PathBuf, b: PathBuf },
+    /// Search every corpus table by name/index substring.
+    Lookup {
+        term: String,
+        #[arg(long)]
+        pack: Vec<PathBuf>,
+    },
+    /// List a class's spell list (optionally up to --level).
+    Spells {
+        class: String,
+        #[arg(long)]
+        level: Option<i64>,
+        #[arg(long)]
+        pack: Vec<PathBuf>,
+    },
+    /// List a class's proficiency prompts and their candidates.
+    Skills {
+        class: String,
+        #[arg(long)]
+        pack: Vec<PathBuf>,
     },
     /// Print a human-readable dump of a character sheet JSON.
     Print {
@@ -69,23 +116,62 @@ fn main() -> anyhow::Result<()> {
             println!("{}", kinds::template_json(kind)?);
             Ok(())
         }
+        Command::PackTemplate { kind } => {
+            println!("{}", packtpl::template(kind));
+            Ok(())
+        }
         Command::Check { paths, kind, pack } => check::run(&paths, kind, pack),
         Command::Build {
             spec,
             out,
             pack,
             seed,
-        } => build_cmd::run(&spec, out.as_deref(), &pack, seed),
+            expect,
+            suite,
+            verbose,
+        } => {
+            if suite {
+                suite::run(&spec, &pack, seed, verbose)
+            } else {
+                build_cmd::run(&spec, out.as_deref(), &pack, seed, expect.as_deref())
+            }
+        }
+        Command::Ledger { sheet, expect } => {
+            let c = read_sheet(&sheet)?;
+            ledger::dump(&c);
+            if let Some(e) = expect {
+                let text = std::fs::read_to_string(&e).with_context(|| format!("reading {e:?}"))?;
+                ledger::verify(&c, &ledger::parse_expect(&text)?)?;
+            }
+            Ok(())
+        }
+        Command::Diff { a, b } => suite::diff(&a, &b),
+        Command::Lookup { term, pack } => {
+            let corpus = suite::load_corpus(&pack)?;
+            query::lookup(&corpus, &term);
+            Ok(())
+        }
+        Command::Spells { class, level, pack } => {
+            let corpus = suite::load_corpus(&pack)?;
+            query::spells(&corpus, &class, level)
+        }
+        Command::Skills { class, pack } => {
+            let corpus = suite::load_corpus(&pack)?;
+            query::skills(&corpus, &class)
+        }
         Command::Print { sheet, pack } => {
             let _pack = pack; // reserved: pack-aware names in a future dump refinement
-            let text =
-                std::fs::read_to_string(&sheet).with_context(|| format!("reading {sheet:?}"))?;
-            let de = &mut serde_json::Deserializer::from_str(&text);
-            let c: blackletter_types::Character = serde_path_to_error::deserialize(de)
-                .map_err(|e| anyhow::anyhow!("{}: {}", e.path(), e))
-                .with_context(|| format!("{sheet:?} is not a character sheet"))?;
+            let c = read_sheet(&sheet)?;
             print::dump(&c);
             Ok(())
         }
     }
+}
+
+fn read_sheet(sheet: &PathBuf) -> anyhow::Result<blackletter_types::Character> {
+    let text = std::fs::read_to_string(sheet).with_context(|| format!("reading {sheet:?}"))?;
+    let de = &mut serde_json::Deserializer::from_str(&text);
+    serde_path_to_error::deserialize(de)
+        .map_err(|e| anyhow::anyhow!("{}: {}", e.path(), e))
+        .with_context(|| format!("{sheet:?} is not a character sheet"))
 }

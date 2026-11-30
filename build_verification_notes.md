@@ -87,6 +87,25 @@ Fixed = landed in the engine (see commits c7b3461..7365dd2); Open = still true.
 20. **Pack artillerist Levels rows sat at 9/15** for Explosive Cannon / Fortified
     Position; TCE says 10/14. Fixed pack-side. (fixed, pack-side)
 
+### Found by the new `check --pack` lints (2026-11-30)
+
+- **18 TCE/XGE feature rows had `subclass.index: "subclasses/<name>"`** (shadow-magic,
+  phantom, path-of-the-zealot, way-of-mercy, college-of-eloquence, circle-of-the-
+  shepherd, battle-master, fiend…). The grant resolver keys on the BARE index, so
+  those subclass features were silently never granted — the XGE-subclass builds
+  "verified" on HP/scores were quietly missing their tradition features
+  (Physician's Touch, Hurl Through Hell, …). The new prefix lint surfaced all 18
+  in one `check --pack` run; fixed in the corpus repo. Re-verified: grants now land
+  (monk L6 Physician's Touch, L11 Flurry of Healing and Harm; warlock L6 Dark One's
+  Own Luck, L14 Hurl Through Hell).
+- **Suite specs swapped two article-error spells** so the regression suite builds:
+  sorcerer absorb-elements → magic-missile, warlock find-familiar → armor-of-agathys
+  (both are wizard-list spells the articles misattributed; see findings above).
+- **Regression suite is live**: `build specs/ --suite --pack corpus/ --seed 42`
+  builds all 13 TTB specs and diffs each against its `<stem>-expect.json`
+  (hp_total / effective scores / subclass). 13/13 green; HP matches the article
+  checks exactly (224/138/175/122/163/205/151/176/168/143/171/159/163).
+
 ### Deferred: Tasha's expanded spell lists
 
 Several "article spell-list errors" are actually the OPTIONAL Tasha's expanded-spell-

@@ -217,6 +217,60 @@ fn integrity_sweep(c: &Corpus) -> Vec<String> {
             }
         }
     }
+    // Prefix lint: the corpus index keys on BARE indexes, so a pack row
+    // with `classes/x` / `subclasses/x` is silently invisible to the
+    // resolver. Name it loudly instead.
+    let prefixed = |i: &str| i.contains('/');
+    for s in &c.subclasses {
+        if prefixed(&s.class.index) {
+            out.push(format!(
+                "subclass {}: class.index {:?} contains '/' — resolver keys on the \
+                 bare index, so this row is invisible; use {:?}",
+                s.index,
+                s.class.index,
+                s.class.index.rsplit('/').next().unwrap_or("")
+            ));
+        } else if !has_class(&s.class.index) {
+            out.push(format!(
+                "subclass {} references missing class: {} — it can never be offered",
+                s.index, s.class.index
+            ));
+        }
+    }
+    for f in &c.features {
+        if let Some(cl) = &f.class
+            && prefixed(&cl.index)
+        {
+            out.push(format!(
+                "feature {}: class.index {:?} contains '/' — invisible to the resolver",
+                f.index, cl.index
+            ));
+        }
+        if let Some(sc) = &f.subclass
+            && prefixed(&sc.index)
+        {
+            out.push(format!(
+                "feature {}: subclass.index {:?} contains '/' — invisible to the resolver",
+                f.index, sc.index
+            ));
+        }
+    }
+    for l in &c.levels {
+        if prefixed(&l.class.index) {
+            out.push(format!(
+                "level {}: class.index {:?} contains '/' — invisible to the resolver",
+                l.index, l.class.index
+            ));
+        }
+        if let Some(s) = &l.subclass
+            && prefixed(&s.index)
+        {
+            out.push(format!(
+                "level {}: subclass.index {:?} contains '/' — invisible to the resolver",
+                l.index, s.index
+            ));
+        }
+    }
     for s in &c.subraces {
         if !has_race(&s.race.index) {
             out.push(format!(

@@ -853,7 +853,13 @@ impl SheetView {
                     // Subclass features land at EVERY level once chosen
                     // (champion's Improved Critical at 15 lives on a
                     // subclass Levels row, not the pick level).
-                    c.grant_subclass_features(class_pos, &corpus, &plan.class_index, &sub_idx, plan.new_level);
+                    c.grant_subclass_features(
+                        class_pos,
+                        &corpus,
+                        &plan.class_index,
+                        &sub_idx,
+                        plan.new_level,
+                    );
                 }
             }
             if let Some(idx) = &feat_index {
@@ -3266,11 +3272,10 @@ impl SheetView {
         {
             // Prose (Custom) effects belong to the fold-out, not the row
             // header — the summary lists only mechanical effects.
-            let mech: Vec<_> = f
-                .1
-                .iter()
-                .filter(|e| !matches!(e, Effect::Custom(_)))
-                .collect();
+            let mech: Vec<_> =
+                f.1.iter()
+                    .filter(|e| !matches!(e, Effect::Custom(_)))
+                    .collect();
             let mut sum = String::new();
             for e in mech.iter().take(4) {
                 if !sum.is_empty() {

@@ -15,17 +15,17 @@
 
 use std::sync::Arc;
 
-use blackletter_types::{
-    Character, Score, database::corpus::Corpus, library::Library,
-};
+use blackletter_types::{Character, Score, database::corpus::Corpus, library::Library};
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyBinding, Render, ScrollHandle, SharedString,
     Window, actions, div, prelude::*,
 };
 
-use blackletter_types::build::{Draft, SpellPrompt, build_character, granted_indexes, spell_prompts};
 use crate::field::{Field, FieldCancel, FieldElement, FieldOwner, FieldSubmit};
 use crate::picker::{PickKind, Picker, PickerOutcome};
+use blackletter_types::build::{
+    Draft, SpellPrompt, build_character, granted_indexes, spell_prompts,
+};
 
 pub const WIZARD_CTX: &str = "Wizard";
 

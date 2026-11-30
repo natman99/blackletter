@@ -81,7 +81,10 @@ fn vendored_srd_class_levels_have_monotonic_asi_columns() {
             by_class
                 .entry(row["class"]["index"].as_str().unwrap().to_string())
                 .or_default()
-                .push((row["level"].as_u64().unwrap(), row["ability_score_bonuses"].as_i64().unwrap()));
+                .push((
+                    row["level"].as_u64().unwrap(),
+                    row["ability_score_bonuses"].as_i64().unwrap(),
+                ));
         }
     }
     for (class, mut rows) in by_class {
@@ -90,7 +93,10 @@ fn vendored_srd_class_levels_have_monotonic_asi_columns() {
             assert!(
                 w[1].1 >= w[0].1,
                 "{class}: ability_score_bonuses dropped from level {} ({}) to level {} ({})",
-                w[0].0, w[0].1, w[1].0, w[1].1
+                w[0].0,
+                w[0].1,
+                w[1].0,
+                w[1].1
             );
         }
     }

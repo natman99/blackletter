@@ -4,35 +4,23 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, anyhow};
-use blackletter_types::build::BuildSpec;
+use anyhow::Context as _;
 use blackletter_types::build::execute::execute_build;
-use blackletter_types::database::corpus::Corpus;
 
-use crate::print;
+use crate::{ledger, print, suite};
 
 pub fn run(
     spec_path: &Path,
     out: Option<&Path>,
     packs: &[PathBuf],
     seed: Option<u64>,
+    expect: Option<&Path>,
 ) -> anyhow::Result<()> {
-    let text = fs::read_to_string(spec_path).with_context(|| format!("reading {spec_path:?}"))?;
-    let de = &mut serde_json::Deserializer::from_str(&text);
-    let spec: BuildSpec = serde_path_to_error::deserialize(de)
-        .map_err(|e| anyhow!("{}: {}", e.path(), e))
-        .with_context(|| format!("{spec_path:?} is not a valid BuildSpec"))?;
-
-    let mut corpus = Corpus::load_vendored()
-        .context("loading the vendored SRD (set BLACKLETTER_SRD_DIR to override)")?;
-    for p in packs {
-        corpus
-            .merge_dir(p)
-            .with_context(|| format!("merging corpus pack {p:?}"))?;
-    }
+    let spec = suite::parse_spec(spec_path)?;
+    let corpus = suite::load_corpus(packs)?;
 
     let character =
-        execute_build(&corpus, &spec, seed).map_err(|e| anyhow!("build failed: {e:#}"))?;
+        execute_build(&corpus, &spec, seed).map_err(|e| anyhow::anyhow!("build failed: {e:#}"))?;
 
     let out_path = out
         .map(Path::to_path_buf)
@@ -41,6 +29,10 @@ pub fn run(
         .with_context(|| format!("writing {out_path:?}"))?;
     println!("wrote {out_path:?}\n");
     print::dump(&character);
+    if let Some(e) = expect {
+        let text = fs::read_to_string(e).with_context(|| format!("reading {e:?}"))?;
+        ledger::verify(&character, &ledger::parse_expect(&text)?)?;
+    }
     Ok(())
 }
 

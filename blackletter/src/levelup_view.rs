@@ -17,8 +17,8 @@ use gpui::{
 };
 
 use blackletter_types::database::corpus::Corpus;
-use blackletter_types::sheet::levelup::{LevelUpPlan, plan_level_up, roll_hp_gain};
 use blackletter_types::sheet::Character;
+use blackletter_types::sheet::levelup::{LevelUpPlan, plan_level_up, roll_hp_gain};
 
 pub const LEVELUP_CTX: &str = "LevelUp";
 

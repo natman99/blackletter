@@ -25,7 +25,7 @@ use std::str::FromStr;
 /// Resolve `want` (corpus index, or display name case-insensitively,
 /// or index with `-`→space) in a corpus table. On failure the error
 /// lists the table's names (or close candidates for big tables).
-fn find_row<'a, T>(
+pub(crate) fn find_row<'a, T>(
     table: &'a [T],
     what: &str,
     want: &str,
@@ -72,7 +72,7 @@ fn r_name(n: &str) -> String {
 }
 
 /// Match one spec string against an option-set candidate.
-fn cand_match(cand: &crate::database::options::Candidate, want: &str) -> bool {
+pub(crate) fn cand_match(cand: &crate::database::options::Candidate, want: &str) -> bool {
     cand.index == want
         || cand.index.replace("skill-", "") == want
         || cand.name.eq_ignore_ascii_case(want)
@@ -453,17 +453,17 @@ fn apply_languages(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> anyh
 /// Race skill choices (variant human): the race row's `skill_options`
 /// is a pack-only seam; SRD races have none, so any pick is a hard
 /// error naming the race.
-fn apply_race_skills(
-    corpus: &Corpus,
-    c: &mut Character,
-    spec: &BuildSpec,
-) -> anyhow::Result<()> {
+fn apply_race_skills(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> anyhow::Result<()> {
     if spec.choices.race_skills.is_empty() {
         return Ok(());
     }
     let race = find_row(&corpus.races, "race", &spec.race, |r| &r.index, |r| &r.name)?;
     let Some(opt) = &race.skill_options else {
-        bail!("race {} offers no skill choices; spec gives {:?}", race.name, spec.choices.race_skills);
+        bail!(
+            "race {} offers no skill choices; spec gives {:?}",
+            race.name,
+            spec.choices.race_skills
+        );
     };
     let cands = opt.candidates();
     let need = usize::try_from(opt.choose).unwrap_or(0);
@@ -486,17 +486,19 @@ fn apply_race_skills(
                     .join(", ")
             );
         };
-        let skill = crate::sheet::skills::Skill::from_str(
-            cand.index.trim_start_matches("skill-"),
-        )
-        .map_err(|_| anyhow!("candidate {want:?} is not a skill"))?;
+        let skill = crate::sheet::skills::Skill::from_str(cand.index.trim_start_matches("skill-"))
+            .map_err(|_| anyhow!("candidate {want:?} is not a skill"))?;
         c.skills.proficiencies.insert(skill);
     }
     Ok(())
 }
 
 /// Level-1 feats from non-level sources (variant human's bonus feat).
-fn apply_starting_feats(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> anyhow::Result<()> {
+fn apply_starting_feats(
+    corpus: &Corpus,
+    c: &mut Character,
+    spec: &BuildSpec,
+) -> anyhow::Result<()> {
     for want in &spec.feats {
         let row = find_row(&corpus.feats, "feat", want, |f| &f.index, |f| &f.name)?;
         if !c.feats.iter().any(|f| f.name == row.name) {
@@ -540,9 +542,13 @@ pub fn execute_build(
     spec: &BuildSpec,
     seed: Option<u64>,
 ) -> anyhow::Result<Character> {
-    let problems = spec.validate();
+    let problems = super::validate::validate_spec(corpus, spec);
     if !problems.is_empty() {
-        bail!("build spec invalid:\n  - {}", problems.join("\n  - "));
+        bail!(
+            "build spec invalid ({} problem(s)):\n  - {}",
+            problems.len(),
+            problems.join("\n  - ")
+        );
     }
     let mut c = build_character(corpus, &spec_to_draft(corpus, spec)?)?;
     let mut rng = seed.map(StdRng::seed_from_u64);
@@ -620,52 +626,52 @@ pub fn execute_build(
             }
         }
 
-            // Level-1 subclass prompts (Warlock's Otherworldly Patron,
-            // Cleric's Divine Domain): the while loop below plans from
-            // level 2 up, so an L1 prompt must be resolved here or the
-            // subclass features never land. Idempotent: build_character
-            // may already have set the subclass for the first class, but
-            // it does not grant the subclass's L1 features.
-            let l1_plan = plan_level_up(
-                corpus,
-                &c.classes.classes[pos].class,
-                0,
-                None,
-                c.ability_modifier_for(Score::Con),
-            );
-            if let Some(p) = l1_plan
-                && !p.subclass_options.is_empty()
-            {
-                match subclass {
-                    Some(s) => {
-                        if !p.subclass_options.iter().any(|(i, _)| *i == s.index) {
-                            bail!(
-                                "{} is not a subclass option for {} at level 1 (options: {})",
-                                s.name,
-                                row.name,
-                                p.subclass_options
-                                    .iter()
-                                    .map(|(_, n)| n.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            );
-                        }
-                        if c.classes.classes[pos].subclass.is_empty() {
-                            c.classes.classes[pos].subclass = s.index.clone();
-                        }
-                        c.grant_subclass_features(pos, corpus, &row.index, &s.index, 1);
+        // Level-1 subclass prompts (Warlock's Otherworldly Patron,
+        // Cleric's Divine Domain): the while loop below plans from
+        // level 2 up, so an L1 prompt must be resolved here or the
+        // subclass features never land. Idempotent: build_character
+        // may already have set the subclass for the first class, but
+        // it does not grant the subclass's L1 features.
+        let l1_plan = plan_level_up(
+            corpus,
+            &c.classes.classes[pos].class,
+            0,
+            None,
+            c.ability_modifier_for(Score::Con),
+        );
+        if let Some(p) = l1_plan
+            && !p.subclass_options.is_empty()
+        {
+            match subclass {
+                Some(s) => {
+                    if !p.subclass_options.iter().any(|(i, _)| *i == s.index) {
+                        bail!(
+                            "{} is not a subclass option for {} at level 1 (options: {})",
+                            s.name,
+                            row.name,
+                            p.subclass_options
+                                .iter()
+                                .map(|(_, n)| n.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        );
                     }
-                    None => bail!(
-                        "level 1 requires a subclass choice for {} (options: {})",
-                        row.name,
-                        p.subclass_options
-                            .iter()
-                            .map(|(_, n)| n.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
+                    if c.classes.classes[pos].subclass.is_empty() {
+                        c.classes.classes[pos].subclass = s.index.clone();
+                    }
+                    c.grant_subclass_features(pos, corpus, &row.index, &s.index, 1);
                 }
+                None => bail!(
+                    "level 1 requires a subclass choice for {} (options: {})",
+                    row.name,
+                    p.subclass_options
+                        .iter()
+                        .map(|(_, n)| n.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
             }
+        }
 
         while c.classes.classes[pos].get_level() < entry.levels {
             let con_mod = c.ability_modifier_for(Score::Con);
@@ -784,7 +790,11 @@ pub fn execute_build(
             // Named feature picks at this level (invocations, pact boon,
             // Metamagic): the class Levels row grants the generic parent;
             // these name the specific options.
-            if let Some(lc) = spec.progression.levels.iter().find(|l| l.level == char_level)
+            if let Some(lc) = spec
+                .progression
+                .levels
+                .iter()
+                .find(|l| l.level == char_level)
                 && !lc.features.is_empty()
             {
                 apply_named_features(corpus, &mut c, &lc.features)?;
@@ -860,7 +870,11 @@ mod tests {
             }"#,
         );
         let c = execute_build(&corpus, &spec, None).expect("champion 15 builds");
-        assert!(c.has_grant("Improved Critical"), "features: {:?}", c.features.inner.iter().map(|f| &f.name).collect::<Vec<_>>());
+        assert!(
+            c.has_grant("Improved Critical"),
+            "features: {:?}",
+            c.features.inner.iter().map(|f| &f.name).collect::<Vec<_>>()
+        );
     }
 
     fn test_corpus() -> Arc<Corpus> {
