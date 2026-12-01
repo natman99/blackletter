@@ -238,6 +238,7 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
             max: hp,
             level_bonus: 0,
             bonus: 0,
+            health_bonus_applied: 0,
         },
         class.class.clone(),
         scores,

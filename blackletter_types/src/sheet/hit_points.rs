@@ -25,6 +25,11 @@ pub struct HitPoints {
     pub level_bonus: i64,
     /// Temporary bonus health.
     pub bonus: i64,
+    /// Max-HP increase already applied from `HealthBonusPerLevel`
+    /// grants (Tough: +2/level). `Character::sync_health_bonuses`
+    /// reconciles `max` against the grants and records the applied
+    /// amount here, keeping the adjustment idempotent and reversible.
+    pub health_bonus_applied: i64,
 }
 
 impl Default for HitPoints {
@@ -34,6 +39,7 @@ impl Default for HitPoints {
             max: 12,
             level_bonus: Default::default(),
             bonus: Default::default(),
+            health_bonus_applied: 0,
         }
     }
 }
@@ -45,6 +51,7 @@ impl HitPoints {
             max: max as i64,
             level_bonus: 0,
             bonus: 0,
+            health_bonus_applied: 0,
         }
     }
     /// Calculate new max hp. Only modifies max hp.

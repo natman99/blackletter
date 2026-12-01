@@ -27,6 +27,7 @@ fn sheet(cls: ClassType, lvl: u8) -> Character {
             max: 20,
             level_bonus: 0,
             bonus: 0,
+            health_bonus_applied: 0,
         },
         cls,
         scores(),

@@ -159,8 +159,13 @@ on Levels/feature rows) plus more scraping. Deferred by decision — the engine'
 
 ## Open / still true
 
-- **GUI level-up flow does not apply `HealthBonusPerLevel` feats** (Tough) to max HP;
-  only the CLI executor does. The GUI got the subclass-grant fix, not the health sync.
+- ~~**GUI level-up flow does not apply `HealthBonusPerLevel` feats** (Tough) to max
+  HP.~~ **FIXED (engine):** `Character::sync_health_bonuses()` reconciles max HP
+  against the absorbed modifier sum (`hpl x total character level`), tracking the
+  applied amount in `HitPoints::health_bonus_applied` so it is idempotent and
+  reverses on revoke. Wired into `apply_level_up`, `revoke_level_grants`, the GUI
+  level-up/multiclass closures, manual feature adds, and the CLI executor (which
+  now shares the same sync instead of its own post-pass).
 - ~~**Background languages are not modeled.**~~ **FIXED (engine):** language
   resolution now collects SLOTS from race `language_options`, the subrace's
   extra-language trait, and background `language_options`; a non-empty spec

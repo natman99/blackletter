@@ -926,12 +926,7 @@ pub fn execute_build(
     // retroactive on acquisition). The class-row
     // `health_bonus_per_level` path only covers homebrew classes;
     // feat/trait effects land here.
-    let hpl = c.modifiers().health_bonus_per_level;
-    if hpl != 0 {
-        let total_level: i64 = c.classes.classes.iter().map(|cl| cl.get_level()).sum();
-        c.health.max += hpl * total_level;
-        c.health.current += hpl * total_level;
-    }
+    c.sync_health_bonuses();
     Ok(c)
 }
 

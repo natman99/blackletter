@@ -65,6 +65,7 @@ fn main() {
             max: 20,
             level_bonus: 0,
             bonus: 0,
+            health_bonus_applied: 0,
         },
         ClassType::Fighter,
         AbilityScores {

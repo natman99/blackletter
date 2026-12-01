@@ -525,6 +525,7 @@ impl Character {
             self.feats.retain(|f| &f.name != name);
         }
         self.prune_grant_meters();
+        self.sync_health_bonuses();
         Some(grant)
     }
     /// A class was removed from slot `removed_pos`: ledger entries for
@@ -1028,6 +1029,22 @@ impl Character {
         self.skills.proficiency_bonus = self.classes.proficiency_bonus();
         // PB-scaled grant meters ("uses = your proficiency bonus") follow.
         self.sync_grant_meters();
+    }
+
+    /// Reconcile max HP with absorbed `HealthBonusPerLevel` grants
+    /// (Tough: +2 per character level). Retroactive on acquisition and
+    /// reversed on revoke: the applied amount is tracked in
+    /// `health.health_bonus_applied`, so the sync is idempotent. Call
+    /// after any grant/revoke that can change the modifier sum, and
+    /// after level changes.
+    pub fn sync_health_bonuses(&mut self) {
+        let hpl = self.modifiers().health_bonus_per_level;
+        let total_level: i64 = self.classes.classes.iter().map(|cl| cl.get_level()).sum();
+        let want = hpl * total_level;
+        let delta = want - self.health.health_bonus_applied;
+        self.health.max = (self.health.max + delta).max(1);
+        self.health.current = (self.health.current + delta).max(0).min(self.health.max);
+        self.health.health_bonus_applied = want;
     }
 
     /// Materialize `Effect::Meter` grants (features/feats/traits/items) into
@@ -2194,6 +2211,7 @@ mod tests {
                 max: 34,
                 level_bonus: 0,
                 bonus: 0,
+                health_bonus_applied: 0,
             },
             ClassType::Sorcerer,
             AbilityScores::default(),

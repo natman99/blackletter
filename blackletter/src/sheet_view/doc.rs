@@ -42,6 +42,7 @@ impl SheetDoc {
                     max: 10,
                     level_bonus: 0,
                     bonus: 0,
+                    health_bonus_applied: 0,
                 },
                 blackletter_types::class::ClassType::Fighter,
                 blackletter_types::AbilityScores::default(),

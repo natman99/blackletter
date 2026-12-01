@@ -229,6 +229,7 @@ impl Character {
         // level, pact kept separate).
         self.sync_proficiency_bonus();
         self.sync_spell_slots();
+        self.sync_health_bonuses();
         true
     }
 
@@ -302,6 +303,7 @@ mod tests {
                 max: 10 + con_mod,
                 level_bonus: 0,
                 bonus: 0,
+                health_bonus_applied: 0,
             },
             ClassType::Fighter,
             AbilityScores::default(),
@@ -410,6 +412,39 @@ mod tests {
                 .any(|f| f.name.contains("Improved Critical")),
             "the subclass feature was revoked with its level"
         );
+    }
+
+    #[test]
+    fn tough_granted_on_levelup_raises_max_hp_retroactively() {
+        let corpus = corpus();
+        let mut c = fighter(0);
+        for _ in 1..4 {
+            let lvl = c.classes[0].get_level();
+            let plan = plan_level_up(&corpus, &ClassType::Fighter, lvl, Some(""), 0).unwrap();
+            assert!(c.apply_level_up(0, &plan, plan.hp_fixed, &[], None));
+        }
+        let hp_before = c.health.max;
+        let plan = plan_level_up(&corpus, &ClassType::Fighter, 4, Some(""), 0).unwrap();
+        assert!(c.apply_level_up(0, &plan, plan.hp_fixed, &[], None));
+        c.add_feat(crate::sheet::feat::Feat {
+            name: "Tough".into(),
+            feature: Some(crate::feature::Feature {
+                name: "Tough".into(),
+                effects: vec![crate::feature::Effect::HealthBonusPerLevel(2)],
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        c.tag_level_feat(0, 5, "Tough");
+        c.sync_health_bonuses();
+        // +2 per CHARACTER level (5 now), on top of the level's HP gain.
+        assert_eq!(c.health.max, hp_before + plan.hp_fixed + 2 * 5);
+        assert_eq!(c.health.health_bonus_applied, 10);
+        // Level-down revokes the feat AND the retroactive bonus.
+        let g = c.revoke_level_grants(0, 5).expect("ledger entry");
+        assert_eq!(g.feat.as_deref(), Some("Tough"));
+        assert_eq!(c.health.max, hp_before, "the Tough bonus reversed");
+        assert_eq!(c.health.health_bonus_applied, 0);
     }
 
     #[test]

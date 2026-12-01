@@ -63,6 +63,7 @@ fn main() {
             max: 34,
             level_bonus: 0,
             bonus: 0,
+            health_bonus_applied: 0,
         },
         ClassType::Sorcerer,
         scores,

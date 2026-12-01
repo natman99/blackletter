@@ -875,6 +875,7 @@ impl SheetView {
             }
             c.sync_proficiency_bonus();
             c.sync_spell_slots();
+            c.sync_health_bonuses();
             Ok(())
         });
         match &res {
@@ -1025,6 +1026,7 @@ impl SheetView {
             }
             c.sync_proficiency_bonus();
             c.sync_spell_slots();
+            c.sync_health_bonuses();
             Ok(())
         });
         match &res {
@@ -2088,7 +2090,10 @@ impl SheetView {
                     self.report(format!("{name} already granted"), cx);
                     return;
                 }
-                self.doc.edit(|c| c.add_feature(feat));
+                self.doc.edit(|c| {
+                    c.add_feature(feat);
+                    c.sync_health_bonuses();
+                });
                 self.report(format!("added feature {name}"), cx);
             }
         }
