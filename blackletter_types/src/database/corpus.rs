@@ -19,9 +19,9 @@ use super::{
     level::DatabaseLevel,
     magic_item::MagicItem,
     race::Race,
+    reference::{Edition, Reference},
     rule_section::RuleSection,
     skill::Skill,
-    reference::{Edition, Reference},
     spell::DatabaseSpell,
     subclass::DatabaseSubclass,
     traits::Trait as DatabaseTrait,
@@ -472,7 +472,10 @@ mod tests {
         let before = c.magic_items.len();
         c.merge_dir(&dir).expect("pack merges");
         assert_eq!(c.magic_items.len(), before, "upsert must not duplicate");
-        assert_eq!(c.magic_item("adamantine-armor").unwrap().name, "Campaign Adamantine");
+        assert_eq!(
+            c.magic_item("adamantine-armor").unwrap().name,
+            "Campaign Adamantine"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
