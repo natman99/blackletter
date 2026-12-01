@@ -8,6 +8,39 @@ fn contains(hay: &str, needle: &str) -> bool {
     hay.to_lowercase().contains(&needle.to_lowercase())
 }
 
+/// Wiki query: the GUI's DSL answered headlessly, over the SRD plus
+/// any packs. Text rows by default; `--json` for agents.
+pub fn wiki(c: &Corpus, text: &str, json: bool) -> anyhow::Result<()> {
+    use blackletter_types::library::Library;
+    use blackletter_types::wiki::{WikiIndex, apply, parse_dsl};
+    let lib = Library::default();
+    let index = WikiIndex::build(c, &lib);
+    let filter = parse_dsl(text).map_err(|e| anyhow::anyhow!("query: {}", e.message))?;
+    let hits = apply(&index, &filter);
+    if json {
+        let rows: Vec<_> = hits
+            .iter()
+            .map(|&i| {
+                let r = index.row(i);
+                serde_json::json!({
+                    "kind": r.id.kind.label(),
+                    "index": r.id.index,
+                    "name": r.entry.name(),
+                    "summary": r.entry.summary(),
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+    } else {
+        for &i in &hits {
+            let r = index.row(i);
+            println!("{:<10} {:<30} {}", r.id.kind.label(), r.id.index, r.entry.summary());
+        }
+        eprintln!("{} matches", hits.len());
+    }
+    Ok(())
+}
+
 pub fn lookup(c: &Corpus, term: &str) {
     let mut hits = 0;
     let mut note = |h: &str| {

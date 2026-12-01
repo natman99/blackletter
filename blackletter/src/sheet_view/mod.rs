@@ -19,8 +19,10 @@ use blackletter_types::{
     library::Library,
     roll::Advantage,
     sheet::feature::Effect,
+    sheet::grant::Modifiers,
     sheet::proficiencies::{ArmorProf, WeaponProf},
     skills::Skill,
+    wiki::WikiKind,
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement,
@@ -41,6 +43,7 @@ pub const SHEET_CTX: &str = "Sheet";
 actions!(
     sheet,
     [
+        WikiLookUp,
         Save,
         Undo,
         Redo,
@@ -120,6 +123,7 @@ pub fn keybindings() -> Vec<KeyBinding> {
         "x" => TrayDamage,
         "/" => OpenPicker,
         "n" => NewCustom,
+        "w" => WikiLookUp,
         "ctrl-z" => Undo,
         "ctrl-shift-z" => Redo,
         "ctrl-s" => Save,
@@ -367,6 +371,68 @@ impl SheetView {
     }
 
     // ---- mutations: snapshot -> mutate -> notify -> dirty (plan ruling) ----
+
+    /// The wiki entry (kind, name) the selected row refers to, if any.
+    /// Features rows carry no kind tag (feat/feature/trait share the list),
+    /// so they match by name across kinds.
+    fn wiki_row_name(&self) -> Option<(Option<WikiKind>, String)> {
+        match self.section {
+            Section::Spells => {
+                let slots = self.slot_rows().len();
+                if self.sel < slots {
+                    return None;
+                }
+                self.spell_rows()
+                    .get(self.sel - slots)
+                    .map(|(n, _)| (Some(WikiKind::Spell), n.clone()))
+            }
+            Section::Inventory => self
+                .doc
+                .character
+                .inventory
+                .0
+                .keys()
+                .nth(self.sel)
+                .map(|n| (Some(WikiKind::Item), n.clone())),
+            Section::Features => self
+                .grant_rows()
+                .get(self.sel)
+                .map(|(n, _)| (None, n.clone())),
+            Section::Conditions => {
+                let customs: Vec<String> = self
+                    .doc
+                    .character
+                    .conditions
+                    .conditions
+                    .iter()
+                    .filter(|c| matches!(c.kind, ConditionKind::Custom(_)))
+                    .map(|c| c.kind.to_string())
+                    .collect();
+                if self.sel < customs.len() {
+                    Some((Some(WikiKind::Condition), customs[self.sel].clone()))
+                } else {
+                    Self::KIND_ROWS
+                        .get(self.sel - customs.len())
+                        .map(|k| (Some(WikiKind::Condition), k.to_string()))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn on_wiki_lookup(&mut self, _: &WikiLookUp, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((kind, name)) = self.wiki_row_name() else {
+            self.report("nothing to look up on this row", cx);
+            return;
+        };
+        let root = self.root.clone();
+        let found = root
+            .update(cx, |root, cx| root.wiki_jump(kind, &name, window, cx))
+            .unwrap_or(false);
+        if !found {
+            self.report(format!("wiki has no entry matching {name}"), cx);
+        }
+    }
 
     fn on_next_section(&mut self, _: &NextSection, _: &mut Window, cx: &mut Context<Self>) {
         self.section = self.section.next();
@@ -1989,6 +2055,89 @@ impl SheetView {
             PickerOutcome::Cancelled => self.report("picker closed", cx),
         }
         cx.notify();
+    }
+
+    /// Wiki badge: is this entry already on the loaded character?
+    pub fn knows_entry(&self, kind: PickKind, name: &str) -> bool {
+        let c = &self.doc.character;
+        match kind {
+            PickKind::Spell => c.spells.spells.contains_key(name),
+            PickKind::Item => c.inventory.0.contains_key(name),
+            PickKind::Feat | PickKind::Feature | PickKind::Trait => c.has_grant(name),
+            _ => false,
+        }
+    }
+
+    /// Wiki effect preview: what adding this entry would change, computed
+    /// on a clone of the character — the live sheet is never touched.
+    /// Items are previewed equipped (that's where their numbers live).
+    pub fn preview_add(&self, kind: PickKind, index: &str) -> Vec<String> {
+        self.preview_add_opt(kind, index).unwrap_or_default()
+    }
+
+    fn preview_add_opt(&self, kind: PickKind, index: &str) -> Option<Vec<String>> {
+        if Library::is_custom(index) {
+            return None;
+        }
+        let corpus = self.corpus.as_ref()?;
+        let before = self.doc.character.modifiers();
+        let mut c = self.doc.character.clone();
+        match kind {
+            PickKind::Spell => {
+                let db = corpus.spell(index)?;
+                let Ok(sp) =
+                    blackletter_types::sheet::spells::Spell::try_from_database(db.clone(), &c)
+                else {
+                    return None;
+                };
+                c.spells.spells.insert(sp.name.clone(), sp);
+            }
+            PickKind::Item => {
+                let eq = corpus.item(index)?;
+                let Ok(mut item) = Item::try_from_database(eq.clone()) else {
+                    return None;
+                };
+                item.equipped = true;
+                c.inventory.0.insert(item.name.clone(), item);
+            }
+            PickKind::Feat => {
+                let db = corpus.feats.iter().find(|f| f.index == index)?.clone();
+                c.add_feat(blackletter_types::sheet::feat::Feat::try_from_database(db));
+            }
+            PickKind::Trait => {
+                let db = corpus.traits.iter().find(|t| t.index == index)?.clone();
+                c.add_trait(blackletter_types::sheet::traits::Trait {
+                    name: db.name.clone(),
+                    desc: db.desc.join("\n\n"),
+                    feature: None,
+                    source: None,
+                });
+            }
+            PickKind::Feature => {
+                let db = corpus.feature(index)?;
+                c.add_feature(blackletter_types::feature::Feature {
+                    name: db.name.clone(),
+                    source: None,
+                    effects: vec![],
+                });
+            }
+            _ => return None,
+        }
+        let mut out = diff_modifiers(&before, &c.modifiers());
+        if out.is_empty() {
+            out.push("no numeric change - the effect is in the text".to_string());
+        }
+        Some(out)
+    }
+
+    /// Wiki f2: import through the picker's engine path and hand back the
+    /// report line so the wiki can echo it on its own status.
+    pub fn add_from_wiki(&mut self, kind: PickKind, index: &str, cx: &mut Context<Self>) -> String {
+        self.apply_pick(kind, index, cx);
+        self.roll_log
+            .last()
+            .cloned()
+            .unwrap_or_else(|| "added".to_string())
     }
 
     /// Import the picked corpus entry into the sheet through the engine's
@@ -3817,18 +3966,18 @@ impl SheetView {
             }
             Section::Spells => {
                 "space slot/prepared  t cast  z restore slot  enter read  D remove spell (twice)\n\
-                 / add spell (SRD)  n custom spell"
+                 / add spell (SRD)  n custom spell  w look up in wiki"
             }
             Section::Inventory => {
                 "space equip/add  +/- quantity (to 0 removes)  enter read\n\
-                 / add item (SRD)  n custom item"
+                 / add item (SRD)  n custom item  w look up in wiki"
             }
             Section::Features => {
                 "space/u use charge  z restore charge  enter read  D delete (twice)\n\
-                 / add from SRD  n custom entry"
+                 / add from SRD  n custom entry  w look up in wiki"
             }
             Section::Conditions => {
-                "space add/remove  +/- duration  t tick durations  enter read description"
+                "space add/remove  +/- duration  t tick durations  enter read description  w look up in wiki"
             }
             Section::Notes => "lore is read-only here",
         };
@@ -4094,6 +4243,7 @@ impl Render for SheetView {
             .flex()
             .gap_2()
             .p_2()
+            .on_action(cx.listener(Self::on_wiki_lookup))
             .on_action(cx.listener(Self::on_next_section))
             .on_action(cx.listener(Self::on_prev_section))
             .on_action(cx.listener(Self::on_select_class_up))
@@ -4266,6 +4416,166 @@ impl Render for SheetView {
     }
 }
 
+/// Added/removed entries of one list field, debug-formatted.
+fn diff_list<T: PartialEq + std::fmt::Debug>(
+    out: &mut Vec<String>,
+    label: &str,
+    before: &[T],
+    after: &[T],
+) {
+    for x in after.iter().filter(|x| !before.contains(x)) {
+        out.push(format!("+{label} {x:?}"));
+    }
+    for x in before.iter().filter(|x| !after.contains(x)) {
+        out.push(format!("-{label} {x:?}"));
+    }
+}
+
+/// Human-readable diff of two modifier aggregates: only what changed.
+/// Text-first lines; `{:?}` on the list entries is deliberate (Score and
+/// Skill debug forms read fine).
+fn diff_modifiers(before: &Modifiers, after: &Modifiers) -> Vec<String> {
+    let mut out = Vec::new();
+    for (label, b, a) in [
+        ("AC", before.ac, after.ac),
+        ("initiative", before.initiative, after.initiative),
+        ("speed", before.speed, after.speed),
+        (
+            "HP per level",
+            before.health_bonus_per_level,
+            after.health_bonus_per_level,
+        ),
+        (
+            "exhaustion",
+            i64::from(before.exhaustion_level),
+            i64::from(after.exhaustion_level),
+        ),
+    ] {
+        if a != b {
+            out.push(format!("{label} {:+}", a - b));
+        }
+    }
+    diff_list(
+        &mut out,
+        "score bonus",
+        &before.score_bonuses,
+        &after.score_bonuses,
+    );
+    diff_list(
+        &mut out,
+        "skill bonus",
+        &before.skill_bonuses,
+        &after.skill_bonuses,
+    );
+    diff_list(
+        &mut out,
+        "save bonus",
+        &before.save_bonuses,
+        &after.save_bonuses,
+    );
+    diff_list(
+        &mut out,
+        "proficiency",
+        &before.proficiencies,
+        &after.proficiencies,
+    );
+    diff_list(&mut out, "expertise", &before.expertise, &after.expertise);
+    diff_list(&mut out, "sense", &before.senses, &after.senses);
+    diff_list(&mut out, "meter", &before.meters, &after.meters);
+    diff_list(&mut out, "granted spell", &before.spells, &after.spells);
+    diff_list(
+        &mut out,
+        "condition immunity",
+        &before.condition_immunities,
+        &after.condition_immunities,
+    );
+    diff_list(
+        &mut out,
+        "resistance",
+        &before.resistances,
+        &after.resistances,
+    );
+    diff_list(&mut out, "immunity", &before.immunities, &after.immunities);
+    diff_list(
+        &mut out,
+        "vulnerability",
+        &before.vulnerabilities,
+        &after.vulnerabilities,
+    );
+    diff_list(
+        &mut out,
+        "armor base",
+        &before.armor_bases,
+        &after.armor_bases,
+    );
+    diff_list(
+        &mut out,
+        "ability adds to AC",
+        &before.ability_ac_bonuses,
+        &after.ability_ac_bonuses,
+    );
+    for (label, b, a) in [
+        (
+            "check disadvantage",
+            before.check_disadvantage,
+            after.check_disadvantage,
+        ),
+        (
+            "attack disadvantage",
+            before.attack_disadvantage,
+            after.attack_disadvantage,
+        ),
+        (
+            "attacks against you: advantage",
+            before.attacks_against_advantage,
+            after.attacks_against_advantage,
+        ),
+        (
+            "attacks against you: disadvantage",
+            before.attacks_against_disadvantage,
+            after.attacks_against_disadvantage,
+        ),
+        (
+            "can't take actions",
+            before.cant_take_actions,
+            after.cant_take_actions,
+        ),
+        ("speed zero", before.speed_zero, after.speed_zero),
+        (
+            "melee auto-critical",
+            before.melee_auto_critical,
+            after.melee_auto_critical,
+        ),
+        (
+            "own attacks: advantage",
+            before.own_attack_advantage,
+            after.own_attack_advantage,
+        ),
+        ("speed halved", before.speed_halved, after.speed_halved),
+        (
+            "all saves disadvantaged",
+            before.all_saves_disadvantaged,
+            after.all_saves_disadvantaged,
+        ),
+        ("max HP halved", before.max_hp_halved, after.max_hp_halved),
+        (
+            "nonmagical weapon resistance",
+            before.nonmagical_weapon_resistance,
+            after.nonmagical_weapon_resistance,
+        ),
+        (
+            "all damage resistant",
+            before.all_damage_resistant,
+            after.all_damage_resistant,
+        ),
+    ] {
+        if a != b {
+            out.push(format!("{}{label}", if a { "+" } else { "-" }));
+        }
+    }
+    out
+}
+
 /// `$after` hook for `field_key_actions!`: cut/paste change the text, but
 /// sheet fields only commit on submit, so there is nothing to recompute.
 pub fn after_sheet_field_change(_v: &mut SheetView, _cx: &mut Context<SheetView>) {}
@@ -4315,6 +4625,7 @@ pub fn build(
 mod tests {
     use super::*;
     use crate::autosave::Autosave;
+    use crate::root::Mode;
     use crate::session::Session;
     use gpui::{Entity, TestAppContext, WindowHandle};
 
@@ -5139,6 +5450,75 @@ mod tests {
         cx.read(|cx| {
             assert_eq!(view.read(cx).doc().character.health.current, hp0 - 4 + 3);
         });
+    }
+
+    #[gpui::test]
+    fn wiki_preview_shows_the_item_delta_without_touching_the_sheet(cx: &mut TestAppContext) {
+        let (window, root) = open_sheet_with(cx, Some(test_corpus()));
+        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ] ] w");
+        cx.run_until_parked();
+        let wiki = cx
+            .read(|cx| root.read(cx).wiki().cloned())
+            .expect("wiki built");
+        let (delta, known) = wiki.update(cx, |v, cx| {
+            assert!(v.open_by_name(Some(WikiKind::Item), "breastplate", cx));
+            let d = v.selected_detail(cx).expect("detail");
+            (d.delta.clone(), d.on_sheet)
+        });
+        assert_eq!(known, Some(false));
+        assert!(
+            delta.iter().any(|l| l.contains("armor base")),
+            "expected an armor-base delta, got {delta:?}"
+        );
+        // The live sheet is untouched: preview never mutates.
+        let view = sheet(cx, &root);
+        cx.read(|cx| {
+            assert!(view.read(cx).doc().character.inventory.0.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn wiki_f2_adds_the_entry_to_the_sheet(cx: &mut TestAppContext) {
+        let (window, root) = open_sheet_with(cx, Some(test_corpus()));
+        // Reach the wiki through the sheet-side jump (Conditions row).
+        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ] ] w");
+        cx.run_until_parked();
+        let wiki = cx
+            .read(|cx| root.read(cx).wiki().cloned())
+            .expect("wiki built");
+        wiki.update(cx, |v, cx| {
+            assert!(v.open_by_name(Some(WikiKind::Spell), "fireball", cx));
+            v.add_selected(cx);
+        });
+        cx.run_until_parked();
+        let view = sheet(cx, &root);
+        cx.read(|cx| {
+            assert!(
+                view.read(cx)
+                    .doc()
+                    .character
+                    .spells
+                    .spells
+                    .iter()
+                    .any(|(_, s)| s.name == "Fireball"),
+                "fireball imported onto the character"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn w_jumps_the_wiki_to_the_row_entry(cx: &mut TestAppContext) {
+        let (window, root) = open_sheet_with(cx, Some(test_corpus()));
+        // Basic rows have no wiki entity: status says so, mode stays Sheet.
+        cx.simulate_keystrokes(window.into(), "w");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| root.read(cx).mode()), Mode::Sheet);
+        // Walk to Conditions; the first row is the SRD Blinded condition.
+        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ] ]");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "w");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| root.read(cx).mode()), Mode::Wiki);
     }
 
     #[gpui::test]

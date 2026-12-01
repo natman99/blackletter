@@ -78,6 +78,17 @@ enum Command {
     },
     /// Compare two character sheets field-by-field.
     Diff { a: PathBuf, b: PathBuf },
+    /// Query the wiki index with the GUI's filter grammar (the same DSL
+    /// the Wiki tab's bar speaks).
+    Wiki {
+        /// DSL text, e.g. 'kind:spell class:wizard level:<=3 conc:yes'.
+        query: String,
+        /// Emit JSON rows instead of a text table.
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        pack: Vec<PathBuf>,
+    },
     /// Search every corpus table by name/index substring.
     Lookup {
         term: String,
@@ -152,6 +163,10 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Diff { a, b } => suite::diff(&a, &b),
+        Command::Wiki { query, json, pack } => {
+            let corpus = suite::load_corpus(&pack)?;
+            query::wiki(&corpus, &query, json)
+        }
         Command::Lookup { term, pack } => {
             let corpus = suite::load_corpus(&pack)?;
             query::lookup(&corpus, &term);

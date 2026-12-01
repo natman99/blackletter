@@ -17,8 +17,11 @@ use super::{
     feature::DatabaseFeature,
     item::{Equipment, EquipmentCategory},
     level::DatabaseLevel,
+    magic_item::MagicItem,
     race::Race,
     reference::{Edition, Reference},
+    rule_section::RuleSection,
+    skill::Skill,
     spell::DatabaseSpell,
     subclass::DatabaseSubclass,
     traits::Trait as DatabaseTrait,
@@ -41,6 +44,11 @@ pub struct Corpus {
     pub backgrounds: Vec<Background>,
     pub traits: Vec<DatabaseTrait>,
     pub conditions: Vec<Condition>,
+    /// Wiki-only reference tables: never granted onto sheets,
+    /// browsed/searched by the wiki tab and CLI (plan wiki Phase A).
+    pub magic_items: Vec<MagicItem>,
+    pub skills: Vec<Skill>,
+    pub rule_sections: Vec<RuleSection>,
     indexes: CorpusIndexes,
 }
 
@@ -86,6 +94,9 @@ impl Corpus {
         read(&dir.join("5e-SRD-Backgrounds.json"), &mut c.backgrounds)?;
         read(&dir.join("5e-SRD-Traits.json"), &mut c.traits)?;
         read(&dir.join("5e-SRD-Conditions.json"), &mut c.conditions)?;
+        read(&dir.join("5e-SRD-Magic-Items.json"), &mut c.magic_items)?;
+        read(&dir.join("5e-SRD-Skills.json"), &mut c.skills)?;
+        read(&dir.join("5e-SRD-Rule-Sections.json"), &mut c.rule_sections)?;
         c.build_indexes();
         Ok(c)
     }
@@ -162,6 +173,16 @@ impl Corpus {
         merge_by_index(&mut self.conditions, dir, "5e-SRD-Conditions.json", |e| {
             &e.index
         })?;
+        merge_by_index(&mut self.magic_items, dir, "5e-SRD-Magic-Items.json", |e| {
+            &e.index
+        })?;
+        merge_by_index(&mut self.skills, dir, "5e-SRD-Skills.json", |e| &e.index)?;
+        merge_by_index(
+            &mut self.rule_sections,
+            dir,
+            "5e-SRD-Rule-Sections.json",
+            |e| &e.index,
+        )?;
         self.build_indexes();
         Ok(())
     }
@@ -186,6 +207,9 @@ impl Corpus {
         index!(backgrounds);
         index!(traits);
         index!(conditions);
+        index!(magic_items);
+        index!(skills);
+        index!(rule_sections);
         // Link every subclass into its class's subclass list (the
         // level-up picker reads the class row, not the subclass table):
         // user-pack subclasses would otherwise never be offered.
@@ -262,6 +286,18 @@ impl Corpus {
 
     pub fn background(&self, index: &str) -> Option<&Background> {
         self.backgrounds.iter().find(|b| b.index == index)
+    }
+
+    pub fn magic_item(&self, index: &str) -> Option<&MagicItem> {
+        self.magic_items.iter().find(|m| m.index == index)
+    }
+
+    pub fn skill(&self, index: &str) -> Option<&Skill> {
+        self.skills.iter().find(|s| s.index == index)
+    }
+
+    pub fn rule_section(&self, index: &str) -> Option<&RuleSection> {
+        self.rule_sections.iter().find(|r| r.index == index)
     }
 
     /// The features a class grants at a level (the class's own level row,
@@ -397,6 +433,50 @@ mod tests {
         assert!(c.classes.iter().any(|k| k.index == "sorcerer"));
         assert!(c.item("club").is_some());
         assert!(c.spell("fireball").is_some());
+    }
+
+    #[test]
+    fn wiki_reference_tables_load_and_resolve() {
+        // Wiki Phase A: the three vendored-but-previously-unparsed tables
+        // load, resolve by index, and participate in the global index map.
+        let c = corpus();
+        assert_eq!(c.magic_items.len(), 362, "magic items");
+        assert_eq!(c.skills.len(), 18, "skills");
+        assert_eq!(c.rule_sections.len(), 33, "rule sections");
+        let mi = c.magic_item("adamantine-armor").expect("adamantine armor");
+        assert_eq!(mi.rarity.name, "Uncommon");
+        assert_eq!(mi.equipment_category.index, "armor");
+        let sk = c.skill("acrobatics").expect("acrobatics skill");
+        assert_eq!(sk.ability_score.index, "dex");
+        let rs = c
+            .rule_section("the-order-of-combat")
+            .expect("order of combat section");
+        assert!(rs.desc.contains("Order of Combat"));
+        assert!(c.has_index("adamantine-armor"));
+        assert!(c.has_index("acrobatics"));
+        assert!(c.has_index("the-order-of-combat"));
+    }
+
+    #[test]
+    fn merge_dir_upserts_wiki_tables() {
+        // A pack row sharing a magic-item index replaces it in place
+        // (same UPSERT semantics as the sheet-facing tables).
+        let dir = std::env::temp_dir().join(format!("bl_wiki_pack_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("5e-SRD-Magic-Items.json"),
+            r#"[{"index":"adamantine-armor","name":"Campaign Adamantine","equipment_category":{"index":"armor","name":"Armor","url":""},"rarity":{"name":"Rare"},"variants":[],"variant":false,"desc":["probe"],"image":"","url":""}]"#,
+        )
+        .unwrap();
+        let mut c = corpus();
+        let before = c.magic_items.len();
+        c.merge_dir(&dir).expect("pack merges");
+        assert_eq!(c.magic_items.len(), before, "upsert must not duplicate");
+        assert_eq!(
+            c.magic_item("adamantine-armor").unwrap().name,
+            "Campaign Adamantine"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
