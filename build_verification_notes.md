@@ -386,3 +386,48 @@ trait rows.
 suite 29/29 seed 42; `blackletter_types` 161 tests green (2 new UD
 tests, 1 purchases test); workspace tests green; pack check: 0
 integrity findings.
+
+## Subclass-coverage arc (2026-12-01, suite 63/63)
+
+Wikidot class-page audit vs merged corpus found 35 missing published
+subclasses; UA excluded per policy (artificer Archivist exists on
+wikidot only as `-ua`, so artificer was already complete) → 34 added,
+all from wikidot subclass pages (PHB/SCAG/DMG/VRGR/EGW/Bigby; blanket
+approval covered VRGR + Bigby). Corpus commits e5b6e7d + witch-bolt
+follow-up: 34 subclass rows, 191 feature rows, 141 level rows, 10
+spell rows (9 expanded-list spells + `witch-bolt`, an SRD staple the
+vendored dump omitted).
+
+### Engine facts learned (no engine changes this arc)
+- **New subclasses need Levels rows.** The subclass option gate is
+  `levelup.rs` `levels_for(class, subclass).first() == level` — a
+  subclass with no Levels.json rows is never offered, even though
+  `corpus.rs` auto-links it into the class row. One row per
+  grant-level, features array = that level's feature refs.
+- **Expanded-spell convention** (mirrors twilight-domain): a label
+  feature row (`<sub>-domain-spells` / `-oath-spells` /
+  `-expanded-spell-list`) + an `Add Spells` row at the first subclass
+  level; the actual grants come from the structured `spells[]` on the
+  subclass row, prerequisite-keyed by `<class>-<level>`.
+- Feature index collisions with SRD (`extra-attack`,
+  `bonus-proficiency`, …) are resolved by suffixing the subclass
+  index; the pack check sweep catches misses.
+
+### Data-source caveats (recorded in tools/add_missing_subclasses.py)
+- wikidot's banneret page omits Bonus Proficiencies + Mount; the
+  four-elements page omits Elemental Discipline (11) + Empty Body
+  (17) and keeps Elemental Attunement on the disciplines subpage.
+  Those rows were written from PHB/SCAG text by hand.
+- wikidot's PHB/EGW wizard-school pages carry **no expanded spell
+  list tables** — school lists stay unmodeled. The engine doesn't
+  need them (wizard spellbook picks are independent), so this is a
+  known cosmetic gap, not a build blocker.
+
+### Coverage probes
+34 `sub_*_spec.json` level-3 one-level-per-subclass builds + expect
+pins (hp_total, subclass, scores, languages) now live in the corpus
+specs/ — suite grew 29 → 63 and every published non-UA subclass is
+build-verified. Expect `scores` pins must include the spec's
+`ability_bonuses` (ledger verify adds `mods.score_bonus` on top of
+the sheet's base+bonus).
+
