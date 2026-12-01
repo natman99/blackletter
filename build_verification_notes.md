@@ -197,7 +197,15 @@ on Levels/feature rows) plus more scraping. Deferred by decision — the engine'
   full class pack: class row, 20 Levels rows (half-caster slot table = ranger's; ASI at
   4/8/12/16/19), 8 class features, subclass refs to the existing pack rows, and
   artificer-shadowed cantrips. Built ✓.
-- `Effect::Custom` is display-only by design — feats like Sharpshooter/Crossbow
+- **GUI wizard has no language slots (finding 21).** The wizard grants only the
+  race row's fixed `languages`; race `language_options` (variant human),
+  background `language_options` (acolyte's 2), and the half-elf extra-language
+  trait are never prompted there — the CLI executor covers them, the GUI draft
+  path doesn't. Needs a language picker wired to `language_slots()`; deferred.
+- **Suite expectations now pin `ac_total` + `languages`** (subset check) alongside
+  hp/scores/subclass — locks the equipment-AC and language-slot engine work
+  against regression. Bite-tested: corrupting the paladin's pins fails the suite.
+- - `Effect::Custom` is display-only by design — feats like Sharpshooter/Crossbow
   Expert/Great Weapon Master keep their options as prose; attack routines can't use
   them mechanically.
 

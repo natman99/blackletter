@@ -86,6 +86,12 @@ pub struct Expect {
     /// Subclass index or name expected on the first class entry.
     #[serde(default)]
     pub subclass: Option<String>,
+    /// Total AC (armor + shield + modifiers) the finished sheet must have.
+    #[serde(default)]
+    pub ac_total: Option<i64>,
+    /// Languages that MUST all appear on the sheet (subset check).
+    #[serde(default)]
+    pub languages: Vec<String>,
     /// Per-level expectations, keyed by class level.
     #[serde(default)]
     pub levels: BTreeMap<i64, LevelExpect>,
@@ -146,6 +152,25 @@ pub fn diff(c: &Character, e: &Expect) -> Vec<String> {
             .unwrap_or_default();
         if !got.eq_ignore_ascii_case(sub) {
             bad.push(format!("subclass: sheet {got:?}, expect {sub:?}"));
+        }
+    }
+    if let Some(ac) = e.ac_total {
+        let got = c.armor_class_total();
+        if got != ac {
+            bad.push(format!("ac_total: sheet {got}, expect {ac}"));
+        }
+    }
+    for want in &e.languages {
+        if !c
+            .languages
+            .languages
+            .iter()
+            .any(|l| l.to_string().eq_ignore_ascii_case(want))
+        {
+            bad.push(format!(
+                "languages: {want:?} missing (sheet: {:?})",
+                c.languages.languages
+            ));
         }
     }
     for (level, le) in &e.levels {

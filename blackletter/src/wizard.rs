@@ -544,7 +544,13 @@ impl WizardView {
                 sel.remove(p);
             }
             None => {
-                if (opt.counted_selections(sel) as i64) < opt.choose {
+                // A `multiple` bundle ("a martial weapon AND a shield") counts
+                // as ONE selection, so its members stay addable once the
+                // bundle is already open.
+                let bundle_open = opt.candidates()[idx]
+                    .bundle
+                    .is_some_and(|b| sel.iter().any(|&i| opt.candidates()[i].bundle == Some(b)));
+                if bundle_open || (opt.counted_selections(sel) as i64) < opt.choose {
                     sel.push(idx);
                 } else {
                     self.say(
