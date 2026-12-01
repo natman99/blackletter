@@ -92,6 +92,10 @@ pub struct Expect {
     /// Languages that MUST all appear on the sheet (subset check).
     #[serde(default)]
     pub languages: Vec<String>,
+    /// Spell names that MUST all appear on the sheet (subset check) —
+    /// pins expanded/subclass spell grants against regression.
+    #[serde(default)]
+    pub spells: Vec<String>,
     /// Per-level expectations, keyed by class level.
     #[serde(default)]
     pub levels: BTreeMap<i64, LevelExpect>,
@@ -170,6 +174,14 @@ pub fn diff(c: &Character, e: &Expect) -> Vec<String> {
             bad.push(format!(
                 "languages: {want:?} missing (sheet: {:?})",
                 c.languages.languages
+            ));
+        }
+    }
+    for want in &e.spells {
+        if !c.spells.spells.keys().any(|s| s.eq_ignore_ascii_case(want)) {
+            bad.push(format!(
+                "spells: {want:?} missing (sheet has {} spells)",
+                c.spells.spells.len()
             ));
         }
     }

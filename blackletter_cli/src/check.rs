@@ -236,6 +236,31 @@ fn integrity_sweep(c: &Corpus) -> Vec<String> {
                 s.index, s.class.index
             ));
         }
+        // Expanded-spell lint: every spell on a subclass's expanded list
+        // must resolve by index, or the grant hard-errors at build time.
+        for e in &s.spells {
+            if !c.spells.iter().any(|sp| sp.index == e.spell.index) {
+                let by_name = c
+                    .spells
+                    .iter()
+                    .find(|sp| {
+                        sp.name.eq_ignore_ascii_case(&e.spell.name)
+                            || (!e.spell.name.is_empty()
+                                && !sp.name.is_empty()
+                                && sp
+                                    .index
+                                    .replace('-', " ")
+                                    .eq_ignore_ascii_case(&e.spell.name))
+                    })
+                    .map(|sp| format!(" (closest: {})", sp.index));
+                out.push(format!(
+                    "subclass {} expanded spell {:?} does not resolve in the corpus{}",
+                    s.index,
+                    e.spell.index,
+                    by_name.unwrap_or_default()
+                ));
+            }
+        }
     }
     for f in &c.features {
         if let Some(cl) = &f.class

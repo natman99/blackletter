@@ -756,6 +756,14 @@ pub fn execute_build(
                         c.classes.classes[pos].subclass = s.index.clone();
                     }
                     c.grant_subclass_features(pos, corpus, &row.index, &s.index, 1);
+                    if let Err(missing) = c.grant_subclass_spells(corpus, &s.index, 1) {
+                        bail!(
+                            "{} {} expanded spell(s) missing from the corpus: {}",
+                            row.name,
+                            s.name,
+                            missing.join(", ")
+                        );
+                    }
                 }
                 None => bail!(
                     "level 1 requires a subclass choice for {} (options: {})",
@@ -907,6 +915,13 @@ pub fn execute_build(
             };
             if let Some(i) = sub_now.as_deref() {
                 c.grant_subclass_features(pos, corpus, &plan.class_index, i, plan.new_level);
+                if let Err(missing) = c.grant_subclass_spells(corpus, i, plan.new_level) {
+                    bail!(
+                        "{} expanded spell(s) missing from the corpus: {}",
+                        i,
+                        missing.join(", ")
+                    );
+                }
             }
             if let Some(f) = feat {
                 if c.has_grant(&f.name) {

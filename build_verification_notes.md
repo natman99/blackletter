@@ -205,6 +205,20 @@ on Levels/feature rows) plus more scraping. Deferred by decision — the engine'
 - **Suite expectations now pin `ac_total` + `languages`** (subset check) alongside
   hp/scores/subclass — locks the equipment-AC and language-slot engine work
   against regression. Bite-tested: corrupting the paladin's pins fails the suite.
+- **Expanded spell lists are engine data now (finding 22, fixed).** Subclass rows
+  carry a structured `spells` field (5e-database shape: prereq class-level +
+  spell reference); `Character::grant_subclass_spells` grants them retroactively
+  at subclass pick and every level-up, prepared for Prepared casters, in-book for
+  spellbook/known casters. An expanded spell that doesn't resolve in the corpus is
+  a HARD error everywhere (executor bail, batch validator, `check --pack` lint,
+  GUI level-up report) — never a silent skip. The pack's 26 `*-add-spells` prose
+  tables were parsed into structured lists (tools/structure_expanded_spells.py);
+  14 missing PHB/XGE spells (smites, auras, Hadar, …) added as pack spell rows
+  (tools/add_expanded_list_spells.py); Light Domain list transcribed and
+  cross-checked. Shadow Magic and Circle of the Shepherd have NO expanded list
+  (XGE subclasses grant spells via features) — earlier "missing list" worries
+  were unfounded. Suite now pins the devotion/fiend/light expanded lists via
+  `spells` subset expectations; bite-tested.
 - - `Effect::Custom` is display-only by design — feats like Sharpshooter/Crossbow
   Expert/Great Weapon Master keep their options as prose; attack routines can't use
   them mechanically.

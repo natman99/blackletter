@@ -72,6 +72,22 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
             })
         })
         .collect();
+    // ---- subclass expanded spells: every entry must resolve ----
+    for sc in subclasses.iter().flatten().flatten() {
+        for e in &sc.spells {
+            if !corpus.spells.iter().any(|sp| sp.index == e.spell.index) {
+                errs.push(format!(
+                    "subclass {} expanded spell {} ({}) is not in the corpus",
+                    sc.index,
+                    e.spell.index,
+                    e.prerequisites
+                        .first()
+                        .map(|p| p.index.clone())
+                        .unwrap_or_else(|| "no level".into())
+                ));
+            }
+        }
+    }
 
     // ---- race-driven choices ----
     if let Some(race) = race {

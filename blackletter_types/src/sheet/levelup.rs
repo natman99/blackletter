@@ -278,6 +278,79 @@ impl Character {
             g.subclass_feature_names.extend(at_this_level);
         }
     }
+
+    /// Add the subclass's expanded spell list (`DatabaseSubclass::spells`:
+    /// SRD domain/patron spells, Tasha's optional expanded lists) up to
+    /// `level`. Retroactive: calling at any level grants every entry whose
+    /// prerequisite level has been reached. Prepared casters always have
+    /// them prepared; spellbook/known casters get them in the book/known
+    /// list. Returns Err listing spell names missing from the corpus —
+    /// that is the pack-coverage signal, never a silent skip.
+    pub fn grant_subclass_spells(
+        &mut self,
+        corpus: &Corpus,
+        subclass_index: &str,
+        level: i64,
+    ) -> Result<Vec<String>, Vec<String>> {
+        let Some(sub) = corpus.subclasses.iter().find(|s| s.index == subclass_index) else {
+            return Ok(Vec::new());
+        };
+        let prepared = matches!(
+            self.casting_mechanic(),
+            Some(crate::sheet::class::CastingMechanic::Prepared)
+        );
+        let mut granted = Vec::new();
+        let mut unresolved = Vec::new();
+        for entry in &sub.spells {
+            let at = entry
+                .prerequisites
+                .iter()
+                .map(|p| p.level())
+                .min()
+                .unwrap_or(1);
+            if at > level {
+                continue;
+            }
+            let want = &entry.spell;
+            let Some(db) = corpus.spells.iter().find(|s| s.index == want.index) else {
+                let name = if want.name.is_empty() {
+                    want.index.clone()
+                } else {
+                    want.name.clone()
+                };
+                let norm = |s: &str| -> String {
+                    s.chars()
+                        .filter(|c| !c.is_whitespace())
+                        .flat_map(char::to_lowercase)
+                        .collect::<String>()
+                };
+                if !self
+                    .spells
+                    .spells
+                    .values()
+                    .any(|s| norm(&s.name) == norm(&name))
+                {
+                    unresolved.push(name);
+                }
+                continue;
+            };
+            match crate::sheet::spells::Spell::try_from_database(db.clone(), self) {
+                Ok(mut sp) => {
+                    sp.prepared = prepared || db.level == 0;
+                    granted.push(sp.name.clone());
+                    self.spells.spells.insert(sp.name.clone(), sp);
+                }
+                Err(e) => unresolved.push(format!("{}: {e}", want.index)),
+            }
+        }
+        if unresolved.is_empty() {
+            Ok(granted)
+        } else {
+            unresolved.sort();
+            unresolved.dedup();
+            Err(unresolved)
+        }
+    }
 }
 
 #[cfg(all(test, feature = "serde"))]
@@ -373,6 +446,91 @@ mod tests {
         assert!(c.revoke_level_grants(0, 2).is_none());
         assert!(c.revoke_level_grants(1, 2).is_none(), "class_pos is keyed");
         assert!(c.health.max > hp0, "L3's HP is still in");
+    }
+
+    #[test]
+    fn devotion_expanded_spells_land_retroactively() {
+        let corpus = corpus();
+        let mut scores = AbilityScores::default();
+        scores.cha.base = 16;
+        let mut c = Character::new(
+            "Serah".into(),
+            13,
+            crate::sheet::hit_points::HitPoints::new(100),
+            ClassType::Paladin,
+            scores,
+        );
+        c.classes.classes[0].subclass = "devotion".into();
+        let granted = c
+            .grant_subclass_spells(&corpus, "devotion", 13)
+            .expect("SRD devotion spells all resolve");
+        assert!(!granted.is_empty());
+        for name in [
+            "Sanctuary",
+            "Zone of Truth",
+            "Beacon of Hope",
+            "Dispel Magic",
+            "Freedom of Movement",
+            "Guardian of Faith",
+        ] {
+            assert!(
+                c.spells.spells.contains_key(name),
+                "missing {name}: {:?}",
+                c.spells.spells.keys().collect::<Vec<_>>()
+            );
+            // Paladin is a prepared caster: expanded spells are always prepared.
+            assert!(c.spells.spells[name].prepared, "{name} prepared");
+        }
+        // Paladin-17 entries (commune, flame strike) are NOT in yet at 13.
+        assert!(!c.spells.spells.contains_key("Flame Strike"));
+        // Idempotent: re-running at the same level changes nothing.
+        let n = c.spells.spells.len();
+        c.grant_subclass_spells(&corpus, "devotion", 13).unwrap();
+        assert_eq!(c.spells.spells.len(), n);
+        // Level 17 reaches the next tier.
+        c.grant_subclass_spells(&corpus, "devotion", 17).unwrap();
+        assert!(c.spells.spells.contains_key("Flame Strike"));
+    }
+
+    #[test]
+    fn expanded_spells_missing_from_the_corpus_hard_error() {
+        let mut corpus = Corpus::default();
+        corpus
+            .subclasses
+            .push(crate::database::subclass::DatabaseSubclass {
+                index: "test-order".into(),
+                name: "Test Order".into(),
+                spells: vec![crate::database::subclass::DatabaseSubclassSpell {
+                    prerequisites: vec![
+                        crate::database::subclass::DatabaseSubclassSpellPrerequisite {
+                            index: "paladin-3".into(),
+                            prereq_type: "level".into(),
+                            name: "Paladin 3".into(),
+                            url: String::new(),
+                        },
+                    ],
+                    spell: crate::database::reference::Reference {
+                        index: "mystery-spell".into(),
+                        name: "Mystery Spell".into(),
+                        ..Default::default()
+                    },
+                }],
+                ..Default::default()
+            });
+        let mut c = Character::new(
+            "Testy".into(),
+            5,
+            crate::sheet::hit_points::HitPoints::new(50),
+            ClassType::Paladin,
+            AbilityScores::default(),
+        );
+        let err = c
+            .grant_subclass_spells(&corpus, "test-order", 5)
+            .expect_err("missing expanded spell is loud");
+        assert!(
+            err.iter().any(|m| m.contains("Mystery Spell")),
+            "error names the option: {err:?}"
+        );
     }
 
     #[test]

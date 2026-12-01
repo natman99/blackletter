@@ -15,4 +15,49 @@ pub struct DatabaseSubclass {
     pub desc: Vec<String>,
     #[serde(default)]
     pub url: String,
+    /// Expanded spell list (domain spells, patron spells, Tasha's
+    /// optional expanded lists). Each entry names the class level that
+    /// grants it; the executor adds them to the sheet automatically
+    /// once the subclass is chosen.
+    #[serde(default)]
+    pub spells: Vec<DatabaseSubclassSpell>,
+}
+
+/// One expanded-list spell plus its granting level, as shaped by the
+/// 5e-database dump: `{"prerequisites":[{"index":"cleric-3",...}],
+/// "spell":{"index":"spiritual-weapon",...}}`.
+#[cfg(feature = "serde")]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DatabaseSubclassSpell {
+    pub prerequisites: Vec<DatabaseSubclassSpellPrerequisite>,
+    pub spell: Reference,
+}
+
+#[cfg(feature = "serde")]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DatabaseSubclassSpellPrerequisite {
+    pub index: String,
+    #[serde(rename = "type")]
+    pub prereq_type: String,
+    pub name: String,
+    #[serde(default)]
+    pub url: String,
+}
+
+impl DatabaseSubclassSpellPrerequisite {
+    /// The class level encoded in a `"<class>-<n>"` level prerequisite
+    /// (`"paladin-3"` -> 3). Non-level or unparseable prereqs grant at
+    /// level 1.
+    pub fn level(&self) -> i64 {
+        if self.prereq_type == "level" {
+            if let Some((_, n)) = self.index.rsplit_once('-') {
+                if let Ok(n) = n.parse() {
+                    return n;
+                }
+            }
+        }
+        1
+    }
 }

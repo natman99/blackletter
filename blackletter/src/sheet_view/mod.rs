@@ -827,6 +827,7 @@ impl SheetView {
         let sub = pending.subclass.clone();
         let feat_index = feat_index.map(ToString::to_string);
         let asi = asi.to_vec();
+        let mut missing_spells: Vec<String> = Vec::new();
         let res = self.doc.try_edit(|c| {
             let plan = crate::levelup_view::LevelUpView::plan_for(&corpus, c, class_pos)
                 .ok_or(())?
@@ -842,6 +843,9 @@ impl SheetView {
             }
             if let Some((i, _)) = &sub {
                 c.grant_subclass_features(class_pos, &corpus, &plan.class_index, i, plan.new_level);
+                if let Err(m) = c.grant_subclass_spells(&corpus, i, plan.new_level) {
+                    missing_spells = m;
+                }
             } else {
                 let sub_idx = c
                     .classes
@@ -860,6 +864,9 @@ impl SheetView {
                         &sub_idx,
                         plan.new_level,
                     );
+                    if let Err(m) = c.grant_subclass_spells(&corpus, &sub_idx, plan.new_level) {
+                        missing_spells = m;
+                    }
                 }
             }
             if let Some(idx) = &feat_index {
@@ -897,6 +904,15 @@ impl SheetView {
                 "level-up not applied (feat already granted or plan failed)",
                 cx,
             ),
+        }
+        if !missing_spells.is_empty() {
+            self.report(
+                format!(
+                    "expanded spells missing from the corpus: {}",
+                    missing_spells.join(", ")
+                ),
+                cx,
+            );
         }
         cx.notify();
     }
