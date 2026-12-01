@@ -1,30 +1,99 @@
 Blackletter
 ===
 
-Blackletter is an implementation of Dungeons and Dragons 5e mechanics in Rust :rocket:. 
+Blackletter is an implementation of Dungeons and Dragons 5e mechanics in Rust 🚀.
+
+Everything is typed end-to-end: the same `blackletter_types` structs back the
+GUI, the CLI, the wiki index, and the scripting layer. The 2014 SRD is vendored
+in-repo under `srd/`; campaign content rides in as corpus *packs* (5e-bits
+shaped JSON dirs) merged over the SRD, and homebrew lives in a per-campaign
+library file.
 
 ## Project Layout
 
 ### Blackletter Types
-The home of the core logic.
-Should be usable for single classed builds.
+The home of the core logic — a headless rules engine, no UI anywhere in it.
 
-Statically typed using Rust's type system. Nearly all mechanics covered and customizable.
-
-- Types implement serde, JsonSchema, and Rhai bindings under the respective `serde`, `schema` and `rhai` features.
+- Statically typed using Rust's type system. Nearly all mechanics covered and customizable.
+- Character sheets: classes (incl. multiclass entry gates), subclasses, races/subraces,
+  backgrounds, feats, features/traits, spells and spellbooks, inventory (plain + magic
+  items), conditions, meters/slots, ability scores, proficiencies, XP.
+- `Character::modifiers()` resolves the whole grant graph; builds are reproducible
+  and diffable.
+- `wiki` module: a headless search index over every reference entry (spells, feats,
+  features, items, magic items, races, subraces, classes, subclasses, backgrounds,
+  traits, conditions, skills, rule sections) with a faceted filter AST and a small
+  query DSL. The GUI Wiki tab, the CLI `wiki` command, and agents all speak the
+  same grammar against the same index.
+- Types implement serde, JsonSchema, and Rhai bindings under the respective
+  `serde`, `schema` and `rhai` features.
 
 ### Blackletter Cli
 Headless CLI — the harness for humans and AI agents writing Blackletter types and builds.
-- `schema <kind>` / `template <kind>` — JSON Schema and starter JSON for every type (spell, item, race, class, character, build, ...).
-- `check [--as <kind>] [--pack <dir>] <file>...` — validate JSON against the typed structs, with field paths; `--pack` validates a whole corpus pack and sweeps reference integrity.
-- `build <spec.json> [--out sheet.json] [--seed N]` — end-to-end character from a declarative BuildSpec (race/subrace, class stack with multiclass entry gates, subclass, background, scores, skill/language/equipment picks, spells, ASI/feat per level); every unresolvable choice is a hard error naming the valid options.
+
+- `schema <kind>` / `template <kind>` — JSON Schema and starter JSON for every type
+  (spell, item, race, class, character, build, ...).
+- `pack-template <row-kind>` — starter skeleton for a corpus PACK row (pre-filled
+  required fields; pack row types have no JSON Schema).
+- `check [--as <kind>] [--pack <dir>] <file>...` — validate JSON against the typed
+  structs, with field paths; `--pack` validates a whole corpus pack and sweeps
+  reference integrity. With no paths it checks the system corpus
+  (`~/.config/blackletter/corpus`).
+- `build <spec.json> [--out sheet.json] [--seed N] [--pack <dir>]... [--expect <json>] [--suite]`
+  — end-to-end character from a declarative BuildSpec (race/subrace, class stack with
+  multiclass entry gates, subclass, background, scores, skill/language/equipment
+  picks, spells, ASI/feat per level); every unresolvable choice is a hard error
+  naming the valid options. `--expect` verifies a build against assertions
+  (hp/scores/per-level grants); `--suite` builds a whole directory.
+- `ledger <sheet.json> [--expect <json>]` — the level-by-level grant ledger of a
+  saved sheet, diffable against expectations.
+- `diff <a.json> <b.json>` — field-by-field sheet comparison.
 - `print <sheet.json>` — human-readable dump of a saved sheet.
+- `wiki '<dsl>' [--json] [--pack <dir>]` — query the wiki index headlessly; the
+  exact DSL the GUI's Wiki bar speaks
+  (e.g. `kind:spell class:wizard level:<=3 school:evocation conc:yes`). Text rows
+  for humans, `--json` for agents, parse errors exit nonzero.
+
+### Blackletter
+The GUI culmination of all the projects (GPUI). Three tabs: **ctrl-1** Sheet,
+**ctrl-2** Dungeon, **ctrl-3** Wiki. Sessions (mode, campaign, character) restore
+on launch; the status bar is the app's only feedback channel, and every tab's
+bottom tray lists only the hotkeys that work on screen.
+
+**Sheet** — the character sheet, keyboard-first:
+- Hot reloading of the campaign/library files; consumables and HP survive reloads.
+- Full character: scores, saves/skills, features, spellbook with slot meters and
+  casting, inventory with equip/attune, conditions, XP and proficiency.
+- Guided pickers for class/race/level-up choices; every row is reachable by key.
+- Rhai scripting against the live sheet (see below).
+- `w` on a spell/item/feature/condition row jumps the Wiki tab to that entry.
+
+**Wiki** — browse and filter every reference entry in the loaded corpus + library:
+- Facet chips are the primary filter surface (school, level, class, casting time,
+  concentration/ritual, attunement, rarity, range, and more — all clickable).
+- A DSL bar mirrors the chips: whatever the chips set, the bar prints; parse
+  errors never clobber a good filter.
+- Vim-ish modes: normal mode by default (`j`/`k` scroll, `i` focuses the last-used
+  text bar, `tab` toggles search ↔ DSL, `p` pins, `f2` adds the entry to the
+  sheet, `[`/`]` cycle the kind rail); `esc` returns to normal mode.
+- Cross-links and backlinks between entries; pinned entries live as jump chips
+  with their x inside the bubble.
+- Sheet-aware: entries show an "on this character" badge, and adding is previewed
+  as a modifier delta before anything touches the sheet.
+- Class/subclass entries render the full 1–20 progression matrix.
+
+**Dungeon** — headless dungeon model (`blackletter_dungeon`) with a GUI: rooms,
+doors, floors, vertical links, enemy/loot/trap states, pathfinding, saves.
+
+### Blackletter Dungeon
+Headless dungeon-map model: rooms, doors, floors, pathfinding, saves. Ported
+from the standalone `dungeon-tracker` app (the old GUI was left behind).
 
 ### Blackletter Scripting
-Integration with (rhai)[https://rhai.rs/] for building characters in a scripting language.
+Integration with [rhai](https://rhai.rs/) for building characters in a scripting language.
 
 - Create a character from rhai script
-- Script against a sheet in real time to calculate feature interactions and rolls.
+- Script against a sheet in real time to calculate feature interactions and rolls
 
 - [ ] Add rhai docs
   - For now, examples can be found in src/tests.rs
@@ -48,36 +117,21 @@ i.damage("2d4", "fire");
 spells.add(i);
 ```
 
-### Blackletter
-The GUI culmination of all the projects.
-
-- [ x ] Hot reloading
-  - Hot reloading preserves consumable resources and health across changes.
-- [ x ] Basic character information 
-- [ ] Inventory (partial)
-- [ ] Spells + Meters
-- [ x ] Integration with [blackletter_scripting](#blackletter-scripting)
-
 ## Platform support
 - Should work on most Linux distributions
   - Install rust toolchain
   - Follow errors for missing system packages
-- Windows 
+- Windows
   - Install rust toolchain
 - Mac Os
   - Probably works, but untested
 
 ## Building
-1. Clone this repo.
-2. This.
-This project uses info from the D&D Srd. Clone it before building.
+1. Clone this repo. The SRD is vendored under `srd/` — no external data clone needed.
 ```bash
-git clone https://github.com/5e-bits/5e-database
 cargo build
 ```
-Or this.
-To install Blackletter ui to path (what you probably want)
+To install the Blackletter ui to path (what you probably want)
 ```bash
-git clone https://github.com/5e-bits/5e-database
 cargo install --path blackletter --locked
 ```
