@@ -120,22 +120,40 @@ pub fn spec_to_draft(corpus: &Corpus, spec: &BuildSpec) -> anyhow::Result<Draft>
 
     // Equipment prompts: assign each spec pick to the prompt whose
     // candidate list contains it; every prompt must get exactly
-    // `choose`, and no pick may go unused.
+    // `choose` selections (members of one `multiple` bundle collapse
+    // to one), and no pick may go unused.
     let mut used = vec![false; spec.choices.equipment.len()];
     for opt in &class.starting_equipment_options {
         let cands = opt.candidates();
-        let mut chosen = Vec::new();
+        let mut chosen: Vec<usize> = Vec::new();
         let need = usize::try_from(opt.choose).unwrap_or(0);
         for (si, want) in spec.choices.equipment.iter().enumerate() {
-            if used[si] || chosen.len() == need {
+            if used[si] || opt.counted_selections(&chosen) == need {
                 continue;
             }
             if let Some(ci) = cands.iter().position(|c| cand_match(c, want)) {
                 chosen.push(ci);
                 used[si] = true;
+                // A `multiple` bundle ("a martial weapon AND a shield"):
+                // pull sibling picks into the same selection so every
+                // part of the bundle the spec names gets granted.
+                if let Some(b) = cands[ci].bundle {
+                    for (sj, sibling) in spec.choices.equipment.iter().enumerate() {
+                        if used[sj] {
+                            continue;
+                        }
+                        if let Some(cj) = cands
+                            .iter()
+                            .position(|c| c.bundle == Some(b) && cand_match(c, sibling))
+                        {
+                            chosen.push(cj);
+                            used[sj] = true;
+                        }
+                    }
+                }
             }
         }
-        if chosen.len() != need {
+        if opt.counted_selections(&chosen) != need {
             bail!(
                 "equipment prompt {:?} (choose {need}) matched {} of the given picks \
                  [{want_list}]; options: {opts}",
@@ -842,6 +860,8 @@ pub fn execute_build(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Item;
+    use crate::feature::{Effect, Feature};
     use std::sync::Arc;
 
     #[test]
@@ -949,6 +969,56 @@ mod tests {
         );
         // Race languages landed on the sheet.
         assert!(c.languages.languages.contains(&Language::Elvish));
+    }
+
+    #[test]
+    fn armor_and_shield_from_starting_equipment_drive_ac() {
+        let paladin = spec(
+            r#"{
+                "name": "Sir Dexless",
+                "race": "human",
+                "background": "acolyte",
+                "classes": [{"class": "paladin", "levels": 1}],
+                "scores": {"str": 16, "dex": 8, "con": 14, "int": 8, "wis": 10, "cha": 16},
+                "choices": {
+                    "skills": ["athletics", "persuasion"],
+                    "equipment": ["longsword", "shield", "javelin", "explorers-pack", "emblem"]
+                },
+                "progression": {"hp": "fixed"}
+            }"#,
+        );
+        let mut c = execute_build(&test_corpus(), &paladin, None).expect("builds");
+        // Chain mail (fixed package) + shield arrive WORN: 16 + 2, and
+        // heavy armor ignores the Dex 8 (-1) modifier entirely.
+        assert_eq!(c.armor_class_total(), 18, "ac {}", c.armor_class_total());
+        // Unequipping the shield revokes its flat +2.
+        c.unequip("Shield");
+        assert_eq!(c.armor_class_total(), 16);
+    }
+
+    #[test]
+    fn medium_armor_negative_dex_still_applies() {
+        // The cap-0 heavy rule must NOT leak into medium armor: hide
+        // (12, cap 2) with Dex 8 is 11, not 12.
+        let mut c = Character::default();
+        c.ability_scores.get_mut(&Score::Dex).base = 8;
+        c.inventory.0.insert(
+            "Hide Armor".to_string(),
+            Item {
+                name: "Hide Armor".to_string(),
+                equipped: true,
+                feature: Some(Feature {
+                    name: "Armor Class: Hide Armor".to_string(),
+                    effects: vec![Effect::ArmorClassBase {
+                        base: 12,
+                        dex_cap: Some(2),
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        assert_eq!(c.armor_class_total(), 11, "ac {}", c.armor_class_total());
     }
 
     #[test]

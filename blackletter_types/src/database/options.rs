@@ -74,18 +74,48 @@ pub struct Candidate {
     pub index: String,
     pub name: String,
     pub quantity: i64,
+    /// Set when the candidate comes from a `multiple` bundle — "(a) a
+    /// martial weapon AND a shield". All members of one bundle share the
+    /// group ordinal; the bundle counts as ONE selection against the
+    /// prompt's `choose`, and picking any member satisfies the bundle.
+    pub bundle: Option<usize>,
 }
 
 #[cfg(feature = "serde")]
 impl ChoiceOption {
+    /// How many selections the given candidate indexes represent:
+    /// members of one `multiple` bundle collapse to a single selection.
+    #[must_use]
+    pub fn counted_selections(&self, selected: &[usize]) -> usize {
+        let cands = self.candidates();
+        let mut bundles: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+        let mut plain = 0usize;
+        for ci in selected {
+            match cands.get(*ci).and_then(|c| c.bundle) {
+                Some(b) => {
+                    bundles.insert(b);
+                }
+                None => plain += 1,
+            }
+        }
+        plain + bundles.len()
+    }
+
     /// Flatten the reference-bearing members into concrete candidates,
     /// recursing through `multiple` groups. Empty for free-form options.
     #[must_use]
     pub fn candidates(&self) -> Vec<Candidate> {
         let mut out = Vec::new();
         if let Some(set) = &self.from {
-            for item in &set.options {
-                item.flatten(&mut out);
+            for (gi, item) in set.options.iter().enumerate() {
+                let mut sub = Vec::new();
+                item.flatten(&mut sub);
+                if item.item_type == "multiple" {
+                    for c in &mut sub {
+                        c.bundle = Some(gi);
+                    }
+                }
+                out.extend(sub);
             }
         }
         out
@@ -102,6 +132,7 @@ impl OptionItem {
                         index: r.index.clone(),
                         name: r.name.clone(),
                         quantity: 1,
+                        bundle: None,
                     });
                 }
             }
@@ -111,6 +142,7 @@ impl OptionItem {
                         index: r.index.clone(),
                         name: r.name.clone(),
                         quantity: self.count.unwrap_or(1).max(1),
+                        bundle: None,
                     });
                 }
             }
@@ -166,6 +198,14 @@ fn expand_set(set: &mut OptionSet, categories: &[EquipmentCategory]) {
         set.set_type = "options_array".into();
     }
     for item in &mut set.options {
+        // `multiple` groups nest members directly in `options`.
+        for inner_item in &mut item.options {
+            if let Some(c) = &mut inner_item.choice
+                && let Some(inner) = &mut c.from
+            {
+                expand_set(inner, categories);
+            }
+        }
         if let Some(c) = &mut item.choice
             && let Some(inner) = &mut c.from
         {

@@ -154,19 +154,32 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
         for opt in &class.starting_equipment_options {
             let cands = opt.candidates();
             let need = usize::try_from(opt.choose).unwrap_or(0);
-            let mut chosen = 0;
+            let mut chosen: Vec<usize> = Vec::new();
             for (si, want) in spec.choices.equipment.iter().enumerate() {
-                if used[si] || chosen == need {
+                if used[si] || opt.counted_selections(&chosen) == need {
                     continue;
                 }
-                if cands.iter().any(|c| cand_match(c, want)) {
-                    chosen += 1;
+                if let Some(ci) = cands.iter().position(|c| cand_match(c, want)) {
+                    chosen.push(ci);
                     used[si] = true;
+                    if let Some(b) = cands[ci].bundle {
+                        for (sj, sibling) in spec.choices.equipment.iter().enumerate() {
+                            if !used[sj]
+                                && let Some(cj) = cands
+                                    .iter()
+                                    .position(|c| c.bundle == Some(b) && cand_match(c, sibling))
+                            {
+                                chosen.push(cj);
+                                used[sj] = true;
+                            }
+                        }
+                    }
                 }
             }
-            if chosen != need {
+            let got = opt.counted_selections(&chosen);
+            if got != need {
                 errs.push(format!(
-                    "equipment prompt {:?} (choose {need}) matched {chosen} of the given picks \
+                    "equipment prompt {:?} (choose {need}) matched {got} of the given picks \
                      [{}]; options: {}",
                     opt.desc,
                     spec.choices.equipment.join(", "),

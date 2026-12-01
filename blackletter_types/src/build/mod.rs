@@ -358,10 +358,13 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
     }
 
     // Starting equipment: the fixed package, then the chosen alternatives.
+    // Armor and shields arrive WORN — a created character is assumed to
+    // wear what it picked (equip/unequip remains live on the sheet).
     for entry in &class_db.starting_equipment {
         if let Some(eq) = corpus.item(&entry.equipment.index)
-            && let Ok(item) = Item::try_from_database(eq.clone())
+            && let Ok(mut item) = Item::try_from_database(eq.clone())
         {
+            item.equipped = eq.armor_class.is_some();
             c.inventory.0.insert(item.name.clone(), item);
         }
     }
@@ -378,6 +381,7 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
                 && let Ok(mut item) = Item::try_from_database(eq.clone())
             {
                 item.quantity = cand.quantity.max(1) as i32;
+                item.equipped = eq.armor_class.is_some();
                 c.inventory.0.insert(item.name.clone(), item);
             }
         }
@@ -387,7 +391,11 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
     // step gates on the same check; belt and braces for direct callers.
     for (i, opt) in class_db.starting_equipment_options.iter().enumerate() {
         let idx = choice_index_for(class_db, i, false);
-        let have = draft.choices.get(idx).map(Vec::len).unwrap_or(0);
+        let have = draft
+            .choices
+            .get(idx)
+            .map(|s| opt.counted_selections(s))
+            .unwrap_or(0);
         let need = usize::try_from(opt.choose).unwrap_or(0);
         anyhow::ensure!(
             have == need,
@@ -397,7 +405,11 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
     }
     for (i, opt) in class_db.proficiency_choices.iter().enumerate() {
         let idx = choice_index_for(class_db, i, true);
-        let have = draft.choices.get(idx).map(Vec::len).unwrap_or(0);
+        let have = draft
+            .choices
+            .get(idx)
+            .map(|s| opt.counted_selections(s))
+            .unwrap_or(0);
         let need = usize::try_from(opt.choose).unwrap_or(0);
         anyhow::ensure!(
             have == need,

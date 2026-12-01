@@ -442,7 +442,15 @@ impl Character {
             None => {
                 let (base, cap) = m.best_armor();
                 let dex = self.effective_modifier(Score::Dex, &m);
-                base + dex.min(cap.unwrap_or(i64::MAX))
+                // Heavy armor (cap Some(0)) ignores the Dex modifier
+                // ENTIRELY — a negative Dex does not lower AC (PHB:
+                // "you take no bonus"; the modifier simply doesn't apply).
+                let dex = match cap {
+                    Some(0) => 0,
+                    Some(c) => dex.min(c),
+                    None => dex,
+                };
+                base + dex
             }
         };
         base + m.ac + ability_ac

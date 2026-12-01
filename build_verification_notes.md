@@ -165,9 +165,20 @@ on Levels/feature rows) plus more scraping. Deferred by decision — the engine'
   (`language_options: null`, prose `language_desc`) can't be granted; spec `languages`
   are validated against the RACE's extra-language count only. The TTB cleric/bard
   builds silently lost one language each.
-- **AC is not computed from equipment.** The sheet's AC is `10 + DEX mod` regardless
-  of armor/shield picks (the paladin with chain mail prints AC 9). Armor-class wiring
-  from starting equipment / inventory is future work.
+- ~~**AC is not computed from equipment.**~~ **FIXED (engine):** armor rows now
+  synthesize an `Effect::ArmorClassBase{base, dex_cap}` Feature on the `Item`
+  (shield → `Effect::AcBonus(2)`), starting-equipment armor/shields arrive equipped,
+  and `armor_class_total` treats `dex_cap Some(0)` as "Dex modifier does not apply
+  at all" (negative Dex no longer lowers heavy-armor AC). Paladin chain mail +
+  shield prints AC 18; unequipping the shield drops it to 16 (unit-tested).
+- **`multiple` option bundles were silently broken.** `expand_categories` never
+  recursed into a `multiple` group's children, so the paladin's "(a) martial weapon
+  AND a shield" bundle offered no weapon candidates — the TTB paladin spec's
+  longsword was unmatched and the build silently took the *other* alternative.
+  Fixed: recursion + `Candidate.bundle` group tags; a bundle counts as ONE
+  selection against `choose` (executor, validator, build gate, and GUI wizard all
+  use `ChoiceOption::counted_selections`), and sibling picks in the same bundle
+  are pulled into the grant. TTB paladin spec now names `longsword` explicitly.
 - **No artificer in the SRD corpus** (12 classes only). The TTB artificer link needed a
   full class pack: class row, 20 Levels rows (half-caster slot table = ranger's; ASI at
   4/8/12/16/19), 8 class features, subclass refs to the existing pack rows, and

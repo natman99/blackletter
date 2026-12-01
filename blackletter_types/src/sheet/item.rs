@@ -74,6 +74,29 @@ impl Item {
             }
             description.push_str(&value.special.join("\n"));
         }
+        // Armor and shields carry their AC formula on the row; model it as
+        // an effect so an EQUIPPED item feeds `armor_class_total()`:
+        // armor sets a base with a Dex cap (heavy armor: cap 0), a shield
+        // is a flat bonus stacked on top.
+        let feature = value.armor_class.as_ref().map(|ac| {
+            let effect = if value.index == "shield" {
+                Effect::AcBonus(i64::from(ac.base))
+            } else {
+                Effect::ArmorClassBase {
+                    base: i64::from(ac.base),
+                    dex_cap: if ac.dex_bonus {
+                        ac.max_bonus.map(i64::from)
+                    } else {
+                        Some(0)
+                    },
+                }
+            };
+            Feature {
+                name: format!("Armor Class: {}", value.name),
+                effects: vec![effect],
+                ..Default::default()
+            }
+        });
         Ok(Self {
             name: value.name,
             description,
@@ -81,7 +104,7 @@ impl Item {
             roll,
             to_hit: None,
             source: None,
-            feature: None,
+            feature,
             equipped: false,
         })
     }

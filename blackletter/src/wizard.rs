@@ -544,7 +544,7 @@ impl WizardView {
                 sel.remove(p);
             }
             None => {
-                if (sel.len() as i64) < opt.choose {
+                if (opt.counted_selections(sel) as i64) < opt.choose {
                     sel.push(idx);
                 } else {
                     self.say(
@@ -556,7 +556,11 @@ impl WizardView {
             }
         }
         self.say(
-            format!("{} selected of {}", self.draft.choices[i].len(), opt.choose),
+            format!(
+                "{} selected of {}",
+                opt.counted_selections(&self.draft.choices[i]),
+                opt.choose
+            ),
             cx,
         );
     }
@@ -586,7 +590,12 @@ impl WizardView {
             m.push("all six ability scores".into());
         }
         for (i, opt) in self.pending_options().iter().enumerate() {
-            let have = self.draft.choices.get(i).map(Vec::len).unwrap_or(0);
+            let have = self
+                .draft
+                .choices
+                .get(i)
+                .map(|s| opt.counted_selections(s))
+                .unwrap_or(0);
             let need = usize::try_from(opt.choose).unwrap_or(0);
             if have != need {
                 m.push(format!("{} ({have}/{need})", opt.desc));
