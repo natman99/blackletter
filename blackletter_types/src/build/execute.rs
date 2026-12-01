@@ -852,21 +852,16 @@ pub fn execute_build(
                 );
             }
             let mut class = Class::try_from_database(row);
-            class.set_level(1);
+            // Park at class level 0: the level-up below plans class
+            // level 1, so the entry level grants its HP, level-1
+            // features, and the subclass prompt through the normal
+            // path (the PHB multiclass entry still consumes a
+            // character level).
+            class.set_level(0);
             c.classes.classes.push(class);
             if let Some(mc) = &row.multi_classing {
                 c.gain_multiclass_proficiencies(mc);
             }
-            for f in corpus.level_features(&row.index, 1) {
-                if !c.has_grant(&f.name) {
-                    c.add_feature(crate::feature::Feature {
-                        name: f.name.clone(),
-                        source: Some(crate::sheet::source::Source::Single("SRD (2014)".into())),
-                        effects: Vec::new(),
-                    });
-                }
-            }
-            resolve_l1_subclass(corpus, &mut c, pos, row, subclass)?;
             // The entry itself consumes a character level (class level
             // 1 grants no ASI/feat — a spec entry here is a mistake).
             if let Some(lc) = spec
@@ -883,8 +878,6 @@ pub fn execute_build(
                     row.name
                 );
             }
-            char_level += 1;
-            continue;
         }
         if c.classes.classes[pos].get_level() >= spec.classes[pos].levels {
             bail!(
