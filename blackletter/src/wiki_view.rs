@@ -25,10 +25,22 @@ use crate::field::{Field, FieldElement, FieldOwner, field_keys};
 use crate::root::RootView;
 
 pub const WIKI_CTX: &str = "Wiki";
+/// Applied only while a field has focus: printable keys (j/k included)
+/// reach the field, and the normal-mode chords (i, j/k, brackets) do not.
+const WIKI_INSERT_CTX: &str = "WikiInsert";
 
 actions!(
     wiki_view,
-    [WikiUp, WikiDown, WikiAdd, WikiPrevKind, WikiNextKind]
+    [
+        WikiUp,
+        WikiDown,
+        WikiAdd,
+        WikiPrevKind,
+        WikiNextKind,
+        WikiInsert,
+        WikiFieldNext,
+        WikiFieldPrev
+    ]
 );
 
 /// Keys the wiki answers: the shared field table plus list navigation.
@@ -36,14 +48,23 @@ actions!(
 /// `j`/`k` stay typeable in the search box.
 #[must_use]
 pub fn wiki_keys() -> Vec<KeyBinding> {
-    let mut kb = field_keys(WIKI_CTX);
+    // Normal mode (WIKI_CTX): chords. Insert mode (WIKI_INSERT_CTX):
+    // the shared field table. Which one is live follows focus in render.
+    let mut kb = field_keys(WIKI_INSERT_CTX);
+    let ins = Some(WIKI_INSERT_CTX);
     let ctx = Some(WIKI_CTX);
     kb.push(KeyBinding::new("up", WikiUp, ctx));
     kb.push(KeyBinding::new("down", WikiDown, ctx));
-    // NB: not `a` — printable keys must reach the always-live search field.
+    kb.push(KeyBinding::new("j", WikiDown, ctx));
+    kb.push(KeyBinding::new("k", WikiUp, ctx));
+    kb.push(KeyBinding::new("i", WikiInsert, ctx));
     kb.push(KeyBinding::new("f2", WikiAdd, ctx));
     kb.push(KeyBinding::new("[", WikiPrevKind, ctx));
     kb.push(KeyBinding::new("]", WikiNextKind, ctx));
+    kb.push(KeyBinding::new("tab", WikiFieldNext, ctx));
+    kb.push(KeyBinding::new("shift-tab", WikiFieldPrev, ctx));
+    kb.push(KeyBinding::new("tab", WikiFieldNext, ins));
+    kb.push(KeyBinding::new("shift-tab", WikiFieldPrev, ins));
     kb
 }
 
@@ -186,6 +207,8 @@ impl Group {
 
 pub struct WikiView {
     focus_handle: FocusHandle,
+    /// Vim-ish: true = a field takes printable keys; false = chords only.
+    insert: bool,
     corpus: Arc<Corpus>,
     library: Entity<Library>,
     index: OwnedIndex,
@@ -270,6 +293,7 @@ impl WikiView {
         }
         let mut me = Self {
             focus_handle: cx.focus_handle(),
+            insert: false,
             corpus,
             library,
             index,
@@ -321,6 +345,37 @@ impl WikiView {
     fn refilter(&mut self) {
         self.hits = apply_owned(&self.index, &self.filter);
         self.sel = self.sel.min(self.hits.len().saturating_sub(1));
+    }
+
+    /// `i`: focus the search field (insert mode).
+    fn on_wiki_insert(&mut self, _: &WikiInsert, window: &mut Window, cx: &mut Context<Self>) {
+        self.insert = true;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// `tab`/`shift-tab`: hop between the search and DSL fields.
+    fn on_field_next(&mut self, _: &WikiFieldNext, window: &mut Window, cx: &mut Context<Self>) {
+        self.insert = true;
+        if let Some(dsl) = self.dsl.clone() {
+            let fh = dsl.read(cx).focus_handle.clone();
+            window.focus(&fh, cx);
+        }
+        cx.notify();
+    }
+
+    fn on_field_prev(&mut self, _: &WikiFieldPrev, window: &mut Window, cx: &mut Context<Self>) {
+        self.insert = true;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// esc from either field: back to normal mode (text preserved).
+    fn leave_insert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.insert = false;
+        let fh = self.focus_handle.clone();
+        window.focus(&fh, cx);
+        cx.notify();
     }
 
     /// `[`/`]`: cycle the kind gate along the rail. An open gate closes
@@ -1008,6 +1063,10 @@ impl gpui::EntityInputHandler for WikiView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.insert {
+            // Normal mode: printable keys are swallowed; `i` opens up.
+            return;
+        }
         self.field.replace_utf16(range_utf16, new_text);
         after_wiki_change(self, cx);
         cx.notify();
@@ -1165,8 +1224,12 @@ impl Render for WikiView {
         let back_n = detail.as_ref().is_some_and(|d| !d.back.is_empty());
 
         let base = div()
-            .key_context(WIKI_CTX)
             .track_focus(&self.focus_handle)
+            .key_context(if self.insert {
+                WIKI_INSERT_CTX
+            } else {
+                WIKI_CTX
+            })
             .size_full()
             .flex()
             .flex_col()
@@ -1187,6 +1250,9 @@ impl Render for WikiView {
             .on_action(cx.listener(|this, _: &WikiNextKind, _window, cx| {
                 this.cycle_kind(1, cx);
             }))
+            .on_action(cx.listener(Self::on_wiki_insert))
+            .on_action(cx.listener(Self::on_field_next))
+            .on_action(cx.listener(Self::on_field_prev))
             // The field_key_actions! macro deliberately omits the
             // destructive/caret keys (the sheet needs custom backspace);
             // the wiki and DSL bar register them like the picker does.
@@ -1227,11 +1293,9 @@ impl Render for WikiView {
                 }),
             )
             .on_action(
-                cx.listener(|this, _: &crate::field::FieldCancel, _window, cx| {
-                    // esc clears the search text (chips and DSL stay put).
-                    this.field_mut().select_all();
-                    this.field_mut().delete_selection();
-                    after_wiki_change(this, cx);
+                cx.listener(|this, _: &crate::field::FieldCancel, window, cx| {
+                    // esc leaves insert mode; the text (and chips/DSL) stay.
+                    this.leave_insert(window, cx);
                 }),
             )
             // Top: search field + match count.
@@ -1240,10 +1304,24 @@ impl Render for WikiView {
                     .flex()
                     .gap_2()
                     .items_center()
-                    .child(div().w(px(360.)).child(FieldElement::new(cx.entity())))
+                    .child(
+                        div()
+                            .id("wiki-search-box")
+                            .w(px(360.))
+                            .on_click(cx.listener(|this, _, window, _cx| {
+                                this.insert = true;
+                                let fh = this.focus_handle.clone();
+                                window.focus(&fh, _cx);
+                            }))
+                            .child(FieldElement::new(cx.entity())),
+                    )
                     .child(div().text_sm().text_color(rgb(0x8a_90_b0)).child(
                         self.status.clone().unwrap_or_else(|| {
-                            format!("{total} matches · type to filter · ↑/↓ move · f2 add").into()
+                            if self.insert {
+                                "esc done · tab switches bars".into()
+                            } else {
+                                format!("{total} matches · i search · j/k move · f2 add").into()
+                            }
                         }),
                     )),
             )
@@ -1623,6 +1701,12 @@ impl Render for DslField {
             .on_click(cx.listener(|this, _, window, cx| {
                 let fh = this.focus_handle.clone();
                 window.focus(&fh, cx);
+                if let Some(wiki) = this.wiki.upgrade() {
+                    wiki.update(cx, |v, cx| {
+                        v.insert = true;
+                        cx.notify();
+                    });
+                }
             }))
             .child(FieldElement::new(cx.entity()))
             .on_action(
@@ -1656,11 +1740,16 @@ impl Render for DslField {
                 }),
             )
             .on_action(
-                cx.listener(|this, _: &crate::field::FieldCancel, _window, cx| {
-                    // esc clears the bar; the empty parse opens the gate.
-                    this.field_mut().select_all();
-                    this.field_mut().delete_selection();
-                    after_dsl_change(this, cx);
+                cx.listener(|this, _: &crate::field::FieldCancel, window, cx| {
+                    // esc leaves insert mode; the bar keeps its text.
+                    if let Some(wiki) = this.wiki.upgrade() {
+                        let fh = wiki.update(cx, |v, _cx| {
+                            v.insert = false;
+                            v.focus_handle.clone()
+                        });
+                        window.focus(&fh, cx);
+                    }
+                    cx.notify();
                 }),
             );
         crate::field_key_actions!(base, cx, after_dsl_change)
@@ -1718,8 +1807,11 @@ mod tests {
             let library = cx.new(|_| Library::default());
             WikiView::new(corpus(), library, None, cx)
         });
-        view.update(cx, |v, window, cx| window.focus(&v.focus_handle, cx))
-            .unwrap();
+        view.update(cx, |v, window, cx| {
+            v.insert = true;
+            window.focus(&v.focus_handle, cx);
+        })
+        .unwrap();
         view.update(cx, |v, _window, cx| {
             v.field.insert("fire ball");
             after_wiki_change(v, cx);
@@ -1733,7 +1825,59 @@ mod tests {
         view.update(cx, |v, _window, _cx| assert_eq!(v.field.text(), "fire"));
         cx.simulate_keystrokes(view.into(), "escape");
         cx.run_until_parked();
-        view.update(cx, |v, _window, _cx| assert_eq!(v.field.text(), ""));
+        view.update(cx, |v, _window, _cx| {
+            assert_eq!(v.field.text(), "fire", "esc leaves insert, keeps text");
+            assert!(!v.insert, "esc drops to normal");
+        });
+    }
+
+    #[gpui::test]
+    fn vim_mode_j_k_scroll_and_tab_hops_bars(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.bind_keys(wiki_keys()));
+        let view = cx.add_window(|_window, cx| {
+            let library = cx.new(|_| Library::default());
+            WikiView::new(corpus(), library, None, cx)
+        });
+        // Normal mode: j/k scroll the list.
+        view.update(cx, |v, window, cx| window.focus(&v.focus_handle, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes(view.into(), "j j");
+        cx.run_until_parked();
+        view.update(cx, |v, _window, _cx| assert_eq!(v.sel, 2));
+        // i: insert mode — j becomes a letter again.
+        cx.simulate_keystrokes(view.into(), "i");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(view.into(), "f i r e");
+        cx.run_until_parked();
+        view.update(cx, |v, window, _cx| {
+            assert_eq!(v.field.text(), "fire");
+            assert!(v.focus_handle.is_focused(window));
+            // Typing refilters (sel resets to 0); a typed `i` must not
+            // have fired the normal-mode chord.
+            assert_eq!(v.sel, 0, "typing refilters, it does not chord");
+        });
+        // tab hops to the DSL bar; shift-tab back.
+        cx.simulate_keystrokes(view.into(), "tab");
+        cx.run_until_parked();
+        view.update(cx, |v, window, cx| {
+            let dsl = v.dsl.clone().expect("dsl built by first render");
+            assert!(dsl.read(cx).focus_handle.is_focused(window));
+        });
+        cx.simulate_keystrokes(view.into(), "shift-tab");
+        cx.run_until_parked();
+        view.update(cx, |v, window, _cx| {
+            assert!(v.focus_handle.is_focused(window))
+        });
+        // esc: back to normal — j scrolls again, text survives.
+        cx.simulate_keystrokes(view.into(), "escape");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(view.into(), "j");
+        cx.run_until_parked();
+        view.update(cx, |v, _window, _cx| {
+            assert_eq!(v.field.text(), "fire", "esc preserves the text");
+            assert!(!v.insert);
+            assert_eq!(v.sel, 1, "j scrolls the fire-hits");
+        });
     }
 
     #[gpui::test]
