@@ -230,3 +230,77 @@ druid ✓ cleric ✓ bard ✓ artificer ✓ — all 13 links, level-20, level-by
 checked against the articles (subclass features land at their own levels, ASI/feat
 cadence matches). Artificer needed a full class pack (see below); HP 163, INT 20.
 Warlock Pact Magic verified: 4 slots at 5th level by L20 via `pact_magic()`.
+
+## Advanced flagship + RPGBOT favorites arc (2026-12-01, suite 29/29)
+
+Six TTB flagships (clockwork sorc, twilight cleric, eloquence bard, shepherd druid,
+watchers paladin, gloomstalker ranger) + all ten RPGBOT favorite builds verified
+end-to-end, including the 6-class gloomstalker stack and 3-class dips interleaved
+mid-build via `progression.level_order`.
+
+### Engine bugs found + fixed (blackletter ee94db4, 521749c)
+- **Multiclass entry dropped HP/L1 features**: a non-first class entry used to
+  hand-grant L1 features and skip `apply_level_up`, silently losing the entry's
+  HP and its `level_grants` row. Entries now park at level 0 and walk the normal
+  level-up path (521749c).
+- **CON-raising starting feats didn't feed L1 HP**: `build_character` computes L1
+  HP before feats land; `apply_starting_feats` now adjusts health by the CON-mod
+  delta (Custom Lineage + Resilient (Con) builds were 1 HP/level light).
+- **Racial ability-bonus CHOICES replaced fixed bonuses**: `build_character` did
+  `race.ability_bonuses = picked` when the race row had `ability_bonus_options`,
+  so half-elf lost its fixed +2 Cha (variant human hid it — empty fixed list).
+  Now `extend` (ee94db4).
+
+### Modeling gaps (open; each is a HARD error or silent prose, never a fake success)
+- **Magical Secrets** (eloquence bard) inexpressible: wall-of-force-class picks
+  substituted with same-level bard-list spells; suite pins the substitutions.
+- **Mystic Arcanum** (warlock 6th-9th spells) not sheet spells; **Pact Boon**,
+  **Spell Mastery/Signature Spells**, invocation **retraining** are prose —
+  specs grant final-state invocation picks instead of retrain chains.
+- **Racial cantrips/traits** (high-elf Sword Burst, satyr Faerie Fire/Magic
+  Resistance, warforged Integrated Protection) are prose; they never consume
+  class cantrip slots but also never do anything mechanically.
+- **Shopping is not modeled**: several articles "take the money, buy scale mail".
+  AC pins reflect the engine's starting package, not the article's purchase.
+- **Armor-proficiency feats don't affect AC** (Moderately Armored): AC derives
+  from equipment items only. **Unarmored Defense** (monk/barbarian) likewise
+  unmodeled — pins are 10+Dex (Launch Pad AC 15).
+- **Variable-ASI feats proliferate as variant rows** (crusher-str, telekinetic-int,
+  skill-expert-str, resilient-*, fey-touched-*): works, but an engine-side
+  "choose one score +1" effect parameter would collapse ~8 rows into 4.
+- **Bonus-skill routing collides**: variant human's bonus skill and the class
+  skill prompt share candidates; giving 3 skill picks to a warlock spec errors
+  "choose 2 got 3" because the human pick routes into the class prompt. Specs
+  must keep race-bonus skills disjoint from class-skill options.
+
+### Article errors (engine truth wins; specs corrected, articles not)
+- Elven Accuracy and Moderately Armored "+1s" are the 2024 versions; 2014 grants
+  no ASI (hexblade Cha caps at 19, fathomless Con chain shifts).
+- Wrathful Leaps' ability table says "+2 Str" from Satyr; MMoT Satyr is +2 Dex.
+- Hexblade article lists 8 invocation pickups at W20; the class table has 7
+  (Witch Sight at 18 has no slot).
+- 5e-database data bugs hit again: warlock list missing shadow-of-moil /
+  synaptic-static / black-tentacles (shadowed with +warlock rows); barbarian
+  starting equipment has NO pack option (handaxes-or-simple-weapon); warlock
+  row carries TWO simple-weapon prompts (needs two weapon picks); SRD
+  black-tentacles wizard-only.
+
+### CLI improvement ideas (not yet built)
+- `check --pack` should default to the system corpus dir; pointing it at the
+  repo root errors "no 5e-SRD-*.json files found" (must use
+  `~/.config/blackletter/corpus`).
+- Spell-pick list errors ("X is not on the Y spell list") could suggest legal
+  same-level Y-list spells as close candidates — filling "Any" slots currently
+  needs `spells <class> --level N` lookups by hand; an `--exclude` flag there
+  would help dedupe against already-picked spells.
+- On `--expect` mismatch, auto-print the `level_grants` ledger diff (currently
+  a separate `ledger` run per debugging step).
+- Corpus row `custom-cloistered-scholar` has wrong proficiencies (stealth/
+  acrobatics/thieves'-tools instead of History + knowledge skill) — predates
+  this arc, referenced by ttb_wizard; needs a shadow fix.
+
+### Verified (this arc)
+clockwork ✓ twilight ✓ eloquence ✓ shepherd ✓ watchers ✓ gloomstalker ✓ |
+bardadin ✓ i-got-a-rock ✓ tam-bush ✓ launch-pad ✓ totembreaker ✓ dioscuri ✓
+hexblade ✓ wrathful-leaps ✓ fathomless ✓ self-insert(scribes) ✓
+— 29 specs, 0 failed, seed 42, `blackletter_types` 90 tests green.
