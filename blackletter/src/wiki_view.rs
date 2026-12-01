@@ -6,8 +6,8 @@
 //! `find_entry` when a row is selected.
 
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, Focusable, KeyBinding, Render, SharedString, Stateful,
-    WeakEntity, Window, actions, div, prelude::*, px, rgb,
+    App, Context, Div, Entity, FocusHandle, Focusable, KeyBinding, Render, ScrollHandle,
+    SharedString, Stateful, WeakEntity, Window, actions, div, prelude::*, px, rgb,
 };
 use std::sync::Arc;
 
@@ -35,11 +35,11 @@ actions!(
         WikiUp,
         WikiDown,
         WikiAdd,
+        WikiPin,
         WikiPrevKind,
         WikiNextKind,
         WikiInsert,
-        WikiFieldNext,
-        WikiFieldPrev
+        WikiFieldNext
     ]
 );
 
@@ -58,13 +58,12 @@ pub fn wiki_keys() -> Vec<KeyBinding> {
     kb.push(KeyBinding::new("j", WikiDown, ctx));
     kb.push(KeyBinding::new("k", WikiUp, ctx));
     kb.push(KeyBinding::new("i", WikiInsert, ctx));
+    kb.push(KeyBinding::new("p", WikiPin, ctx));
     kb.push(KeyBinding::new("f2", WikiAdd, ctx));
     kb.push(KeyBinding::new("[", WikiPrevKind, ctx));
     kb.push(KeyBinding::new("]", WikiNextKind, ctx));
     kb.push(KeyBinding::new("tab", WikiFieldNext, ctx));
-    kb.push(KeyBinding::new("shift-tab", WikiFieldPrev, ctx));
     kb.push(KeyBinding::new("tab", WikiFieldNext, ins));
-    kb.push(KeyBinding::new("shift-tab", WikiFieldPrev, ins));
     kb
 }
 
@@ -209,6 +208,10 @@ pub struct WikiView {
     focus_handle: FocusHandle,
     /// Vim-ish: true = a field takes printable keys; false = chords only.
     insert: bool,
+    /// Which bar `i` returns to: true when the DSL bar was used last.
+    dsl_last: bool,
+    /// Scrolls the hit list to follow the cursor (j/k, jumps).
+    list_scroll: ScrollHandle,
     corpus: Arc<Corpus>,
     library: Entity<Library>,
     index: OwnedIndex,
@@ -294,6 +297,8 @@ impl WikiView {
         let mut me = Self {
             focus_handle: cx.focus_handle(),
             insert: false,
+            dsl_last: false,
+            list_scroll: ScrollHandle::new(),
             corpus,
             library,
             index,
@@ -347,27 +352,46 @@ impl WikiView {
         self.sel = self.sel.min(self.hits.len().saturating_sub(1));
     }
 
-    /// `i`: focus the search field (insert mode).
+    /// `i`: focus the bar used last (the search bar to start).
     fn on_wiki_insert(&mut self, _: &WikiInsert, window: &mut Window, cx: &mut Context<Self>) {
         self.insert = true;
-        window.focus(&self.focus_handle, cx);
+        if self.dsl_last {
+            if let Some(dsl) = self.dsl.clone() {
+                let fh = dsl.read(cx).focus_handle.clone();
+                window.focus(&fh, cx);
+            }
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
         cx.notify();
     }
 
-    /// `tab`/`shift-tab`: hop between the search and DSL fields.
+    /// `tab`: hop between the search and DSL bars, either way.
     fn on_field_next(&mut self, _: &WikiFieldNext, window: &mut Window, cx: &mut Context<Self>) {
         self.insert = true;
-        if let Some(dsl) = self.dsl.clone() {
+        let dsl_at_focus = self
+            .dsl
+            .as_ref()
+            .is_some_and(|d| d.read(cx).focus_handle.is_focused(window));
+        self.dsl_last = !dsl_at_focus;
+        if dsl_at_focus {
+            let fh = self.focus_handle.clone();
+            window.focus(&fh, cx);
+        } else if let Some(dsl) = self.dsl.clone() {
             let fh = dsl.read(cx).focus_handle.clone();
             window.focus(&fh, cx);
         }
         cx.notify();
     }
 
-    fn on_field_prev(&mut self, _: &WikiFieldPrev, window: &mut Window, cx: &mut Context<Self>) {
-        self.insert = true;
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
+    /// `p`: toggle a pin on the selected entry.
+    fn on_wiki_pin(&mut self, _: &WikiPin, _window: &mut Window, cx: &mut Context<Self>) {
+        self.pin_selected(cx);
+    }
+
+    /// Bring the cursor's row into view after it moves.
+    fn reveal(&self) {
+        self.list_scroll.scroll_to_item(self.sel);
     }
 
     /// esc from either field: back to normal mode (text preserved).
@@ -403,6 +427,7 @@ impl WikiView {
         }
         self.sel = 0;
         self.refilter();
+        self.sync_bar(cx);
         cx.notify();
     }
 
@@ -604,6 +629,7 @@ impl WikiView {
         let len = self.hits.len() as isize;
         let cur = self.sel as isize;
         self.sel = (cur + delta).rem_euclid(len) as usize;
+        self.reveal();
         cx.notify();
     }
 
@@ -640,6 +666,7 @@ impl WikiView {
         self.refilter();
         if let Some(p) = self.hits.iter().position(|&h| self.index.row(h).id == id) {
             self.sel = p;
+            self.reveal();
         }
         self.sync_bar(cx);
         cx.notify();
@@ -659,6 +686,7 @@ impl WikiView {
         }
         if let Some(pos) = self.hits.iter().position(|&i| i == row) {
             self.sel = pos;
+            self.reveal();
         }
         self.sync_bar(cx);
         cx.notify();
@@ -998,6 +1026,10 @@ impl FieldOwner for WikiView {
         &self.field
     }
 
+    fn field_active(&self, _cx: &App) -> bool {
+        self.insert
+    }
+
     fn field_mut(&mut self) -> &mut Field {
         &mut self.field
     }
@@ -1252,7 +1284,7 @@ impl Render for WikiView {
             }))
             .on_action(cx.listener(Self::on_wiki_insert))
             .on_action(cx.listener(Self::on_field_next))
-            .on_action(cx.listener(Self::on_field_prev))
+            .on_action(cx.listener(Self::on_wiki_pin))
             // The field_key_actions! macro deliberately omits the
             // destructive/caret keys (the sheet needs custom backspace);
             // the wiki and DSL bar register them like the picker does.
@@ -1310,6 +1342,7 @@ impl Render for WikiView {
                             .w(px(360.))
                             .on_click(cx.listener(|this, _, window, _cx| {
                                 this.insert = true;
+                                this.dsl_last = false;
                                 let fh = this.focus_handle.clone();
                                 window.focus(&fh, _cx);
                             }))
@@ -1320,7 +1353,8 @@ impl Render for WikiView {
                             if self.insert {
                                 "esc done · tab switches bars".into()
                             } else {
-                                format!("{total} matches · i search · j/k move · f2 add").into()
+                                format!("{total} matches · i search · j/k move · p pin · f2 add")
+                                    .into()
                             }
                         }),
                     )),
@@ -1380,6 +1414,7 @@ impl Render for WikiView {
                             .min_h_0()
                             .id("wiki-list")
                             .overflow_y_scroll()
+                            .track_scroll(&self.list_scroll)
                             .children(rows)
                             .when(total > shown, |d| {
                                 d.child(
@@ -1595,6 +1630,10 @@ impl FieldOwner for DslField {
         &self.field
     }
 
+    fn field_active(&self, cx: &App) -> bool {
+        self.wiki.upgrade().is_some_and(|w| w.read(cx).insert)
+    }
+
     fn field_mut(&mut self) -> &mut Field {
         &mut self.field
     }
@@ -1704,6 +1743,7 @@ impl Render for DslField {
                 if let Some(wiki) = this.wiki.upgrade() {
                     wiki.update(cx, |v, cx| {
                         v.insert = true;
+                        v.dsl_last = true;
                         cx.notify();
                     });
                 }
@@ -1832,6 +1872,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn pin_jump_leaves_the_rail_working(cx: &mut TestAppContext) {
+        let view = cx.add_window(|_window, cx| {
+            let library = cx.new(|_| Library::default());
+            WikiView::new(corpus(), library, None, cx)
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, _window, cx| {
+            // Pin the selected spell, then jump via the pin chip's path.
+            let target = {
+                let row = v.index.row(v.hits[v.sel]);
+                (row.id.kind, row.id.index.clone())
+            };
+            v.pin_selected(cx);
+            v.jump(&target, cx);
+            assert!(v.pinned.contains(&target));
+            // The rail must still work: gate to Class, then back off.
+            v.select_kind(WikiKind::Class, cx);
+            assert!(
+                v.hits
+                    .iter()
+                    .all(|&h| v.index.row(h).id.kind == WikiKind::Class)
+            );
+            assert!(!v.hits.is_empty());
+            // The DSL bar must re-print too: a jump synced it once, and a
+            // stale bar would silently clobber the filter on next edit.
+            let dsl = v.dsl.clone().expect("dsl built by first render");
+            let bar = dsl.read(cx).field.text().to_string();
+            assert!(bar.contains("class"), "rail click re-prints the bar: {bar}");
+            v.select_kind(WikiKind::Class, cx);
+            assert!(v.hits.len() > 300, "gate cleared back to all spells");
+        });
+    }
+
+    #[gpui::test]
     fn vim_mode_j_k_scroll_and_tab_hops_bars(cx: &mut TestAppContext) {
         cx.update(|cx| cx.bind_keys(wiki_keys()));
         let view = cx.add_window(|_window, cx| {
@@ -1856,14 +1930,14 @@ mod tests {
             // have fired the normal-mode chord.
             assert_eq!(v.sel, 0, "typing refilters, it does not chord");
         });
-        // tab hops to the DSL bar; shift-tab back.
+        // tab toggles both ways: to the DSL bar, then back.
         cx.simulate_keystrokes(view.into(), "tab");
         cx.run_until_parked();
         view.update(cx, |v, window, cx| {
             let dsl = v.dsl.clone().expect("dsl built by first render");
             assert!(dsl.read(cx).focus_handle.is_focused(window));
         });
-        cx.simulate_keystrokes(view.into(), "shift-tab");
+        cx.simulate_keystrokes(view.into(), "tab");
         cx.run_until_parked();
         view.update(cx, |v, window, _cx| {
             assert!(v.focus_handle.is_focused(window))
@@ -1877,6 +1951,22 @@ mod tests {
             assert_eq!(v.field.text(), "fire", "esc preserves the text");
             assert!(!v.insert);
             assert_eq!(v.sel, 1, "j scrolls the fire-hits");
+        });
+        // i returns to the bar used last: tab to DSL, esc, i -> DSL again.
+        cx.simulate_keystrokes(view.into(), "tab escape i");
+        cx.run_until_parked();
+        view.update(cx, |v, window, cx| {
+            let dsl = v.dsl.clone().expect("dsl built by first render");
+            assert!(
+                dsl.read(cx).focus_handle.is_focused(window),
+                "i finds last bar"
+            );
+        });
+        // esc out, p pins the selected entry.
+        cx.simulate_keystrokes(view.into(), "escape p");
+        cx.run_until_parked();
+        view.update(cx, |v, _window, _cx| {
+            assert!(!v.pinned.is_empty(), "p pins the selection");
         });
     }
 

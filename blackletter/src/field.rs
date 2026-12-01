@@ -549,6 +549,12 @@ pub trait FieldOwner {
     fn size(&self) -> f32;
     /// The focus the input handler is registered for.
     fn focus(&self) -> FocusHandle;
+    /// Whether the field is being edited right now. A view can hold a
+    /// field's focus handle for its own key routing while the field is
+    /// quiescent; then the underline stays muted and no caret is drawn.
+    fn field_active(&self, _cx: &App) -> bool {
+        true
+    }
 }
 
 // ----- the clipboard, shared by every field -----
@@ -677,7 +683,8 @@ impl<E: FieldOwner + EntityInputHandler + 'static> Element for FieldElement<E> {
         // A shaded box with an underline as its edge: accent while it holds the
         // keyboard, muted otherwise.
         window.paint_quad(fill(bounds, Palette::room_fill()));
-        let focused = self.owner.read(cx).focus().is_focused(window);
+        let focused =
+            self.owner.read(cx).focus().is_focused(window) && self.owner.read(cx).field_active(cx);
         window.paint_quad(fill(
             Bounds::from_corners(
                 point(bounds.left(), bounds.bottom() - px(1.)),
@@ -717,15 +724,19 @@ impl<E: FieldOwner + EntityInputHandler + 'static> Element for FieldElement<E> {
             cx,
         );
 
-        let caret = self.owner.read(cx).field().caret_char_index();
-        let x = origin.x + prepaint.x_for_index(caret);
-        window.paint_quad(fill(
-            Bounds::from_corners(
-                point(x, bounds.top() + px(PAD)),
-                point(x + px(1.5), bounds.bottom() - px(PAD)),
-            ),
-            Palette::text(),
-        ));
+        // The caret only belongs to a live field: no phantom bar in a
+        // quiescent one.
+        if focused {
+            let caret = self.owner.read(cx).field().caret_char_index();
+            let x = origin.x + prepaint.x_for_index(caret);
+            window.paint_quad(fill(
+                Bounds::from_corners(
+                    point(x, bounds.top() + px(PAD)),
+                    point(x + px(1.5), bounds.bottom() - px(PAD)),
+                ),
+                Palette::text(),
+            ));
+        }
 
         // Typed characters only reach a handler registered during this frame's
         // paint, with this frame's bounds.
