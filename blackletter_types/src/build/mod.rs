@@ -149,8 +149,8 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
     let race_db = corpus.race(ri).ctx_missing("race", ri)?;
     let mut race = crate::sheet::race::Race::try_from_database(race_db.clone());
     // A race whose row grants bonuses as a CHOICE (variant human pack
-    // row: +1 to two different scores): the draft's picks replace the
-    // empty fixed list.
+    // row: +1 to two different scores): the draft's picks ADD to the
+    // row's fixed bonuses (half-elf: fixed +2 Cha plus two chosen +1s).
     if let Some(opts) = &race_db.ability_bonus_options {
         let need = usize::try_from(opts.choose).unwrap_or(0);
         if draft.ability_bonuses.len() != need {
@@ -193,7 +193,7 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
                 bonus: o.bonus as i32,
             });
         }
-        race.ability_bonuses = picked;
+        race.ability_bonuses.extend(picked);
     }
     if let Some(si) = &draft.subrace {
         let sub = corpus.subrace(si).ctx_missing("subrace", si)?;
