@@ -218,6 +218,8 @@ pub(crate) struct Detail {
     pub(crate) on_sheet: Option<bool>,
     /// Non-mutating effect preview lines ("if added: ...").
     pub(crate) delta: Vec<String>,
+    /// Is the selected entry pinned? (drives the pin button's label)
+    pinned: bool,
     kind_label: &'static str,
     layer: &'static str,
     name: String,
@@ -607,16 +609,20 @@ impl WikiView {
         cx.notify();
     }
 
+    /// Pin button: toggles the selected entry's pin.
     fn pin_selected(&mut self, cx: &mut Context<Self>) {
         let Some(&i) = self.hits.get(self.sel) else {
             return;
         };
         let row = self.index.row(i);
         let id = (row.id.kind, row.id.index.clone());
-        if !self.pinned.contains(&id) {
-            self.pinned.push(id);
-            cx.notify();
+        match self.pinned.iter().position(|p| *p == id) {
+            Some(p) => {
+                self.pinned.remove(p);
+            }
+            None => self.pinned.push(id),
         }
+        cx.notify();
     }
 
     fn unpin(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -762,6 +768,7 @@ impl WikiView {
                         })
                 });
         Some(Detail {
+            pinned: self.pinned.contains(&(row.id.kind, row.id.index.clone())),
             on_sheet,
             delta,
             addable: map_pick_kind(row.id.kind).is_some(),
@@ -1048,7 +1055,7 @@ impl Render for WikiView {
                 .index
                 .find(k, &idx)
                 .map_or_else(|| idx.clone(), |j| self.index.row(j).name.clone());
-            let jump = div()
+            let bubble = div()
                 .id(("wiki-pin", i))
                 .cursor_pointer()
                 .px_2()
@@ -1057,22 +1064,26 @@ impl Render for WikiView {
                 .bg(rgb(0x2a_2b_3a))
                 .text_xs()
                 .text_color(rgb(0xcd_d6_f4))
+                .flex()
+                .items_center()
+                .gap_1()
                 .child(name)
+                .child(
+                    div()
+                        .id(("wiki-pin-x", i))
+                        .cursor_pointer()
+                        .text_color(rgb(0x8a_90_b0))
+                        .child("x")
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            this.unpin(i, cx);
+                            // The bubble's own click would also jump.
+                            cx.stop_propagation();
+                        })),
+                )
                 .on_click(cx.listener(move |this, _, _window, cx| {
                     this.jump(&(k, idx.clone()), cx);
                 }));
-            let x = div()
-                .id(("wiki-pin-x", i))
-                .cursor_pointer()
-                .px_1()
-                .text_xs()
-                .text_color(rgb(0x6c_70_86))
-                .child("x")
-                .on_click(cx.listener(move |this, _, _window, cx| {
-                    this.unpin(i, cx);
-                }));
-            pin_chips.push(jump.into_any_element());
-            pin_chips.push(x.into_any_element());
+            pin_chips.push(bubble.into_any_element());
         }
 
         let mut rail: Vec<_> = Vec::new();
@@ -1358,7 +1369,7 @@ impl Render for WikiView {
                                             .bg(rgb(0x31_32_44))
                                             .text_xs()
                                             .text_color(rgb(0x9c_af_c9))
-                                            .child("pin")
+                                            .child(if d2.pinned { "unpin" } else { "pin" })
                                             .on_click(cx.listener(|this, _, _window, cx| {
                                                 this.pin_selected(cx);
                                             })),
@@ -1763,17 +1774,18 @@ mod tests {
             let d = v.selected_detail(cx).unwrap();
             assert!(d.progression[1].slots.is_empty());
             assert!(d.progression[1].features.contains("Action Surge"));
-            // Pinning: dedup, order, unpin.
+            // Pinning: the button toggles; order and unpin hold.
             v.pin_selected(cx);
             v.open_by_name(Some(WikiKind::Spell), "fireball", cx);
-            v.pin_selected(cx);
             v.pin_selected(cx);
             assert_eq!(v.pinned.len(), 2);
             assert_eq!(v.pinned[0].0, WikiKind::Class);
             assert_eq!(v.pinned[1].1, "fireball");
-            v.unpin(0, cx);
+            v.pin_selected(cx); // already pinned -> unpin
             assert_eq!(v.pinned.len(), 1);
-            assert_eq!(v.pinned[0].1, "fireball");
+            assert_eq!(v.pinned[0].1, "fighter");
+            v.unpin(0, cx);
+            assert!(v.pinned.is_empty());
         });
     }
 
