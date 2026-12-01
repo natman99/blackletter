@@ -246,10 +246,10 @@ impl WikiView {
                 schools.push(sp.school.clone());
                 classes.extend(sp.classes.iter().cloned());
             }
-            if let Some(ft) = &r.facets.feature {
-                if let Some(c) = &ft.class {
-                    classes.push(c.clone());
-                }
+            if let Some(ft) = &r.facets.feature
+                && let Some(c) = &ft.class
+            {
+                classes.push(c.clone());
             }
             if let Some(it) = &r.facets.item {
                 properties.extend(it.properties.iter().cloned());
