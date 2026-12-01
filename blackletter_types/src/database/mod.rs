@@ -12,6 +12,8 @@ pub mod feature;
 pub mod item;
 #[cfg(feature = "serde")]
 pub mod level;
+#[cfg(feature = "serde")]
+pub mod magic_item;
 pub mod options;
 pub mod reference;
 #[cfg(feature = "serde")]
@@ -23,6 +25,10 @@ pub mod generic;
 #[cfg(feature = "serde")]
 pub mod race;
 
+#[cfg(feature = "serde")]
+pub mod rule_section;
+#[cfg(feature = "serde")]
+pub mod skill;
 #[cfg(feature = "serde")]
 pub mod spell;
 #[cfg(feature = "serde")]
