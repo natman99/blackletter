@@ -21,6 +21,7 @@ use blackletter_types::{
     sheet::feature::Effect,
     sheet::proficiencies::{ArmorProf, WeaponProf},
     skills::Skill,
+    wiki::WikiKind,
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement,
@@ -41,6 +42,7 @@ pub const SHEET_CTX: &str = "Sheet";
 actions!(
     sheet,
     [
+        WikiLookUp,
         Save,
         Undo,
         Redo,
@@ -120,6 +122,7 @@ pub fn keybindings() -> Vec<KeyBinding> {
         "x" => TrayDamage,
         "/" => OpenPicker,
         "n" => NewCustom,
+        "w" => WikiLookUp,
         "ctrl-z" => Undo,
         "ctrl-shift-z" => Redo,
         "ctrl-s" => Save,
@@ -367,6 +370,68 @@ impl SheetView {
     }
 
     // ---- mutations: snapshot -> mutate -> notify -> dirty (plan ruling) ----
+
+    /// The wiki entry (kind, name) the selected row refers to, if any.
+    /// Features rows carry no kind tag (feat/feature/trait share the list),
+    /// so they match by name across kinds.
+    fn wiki_row_name(&self) -> Option<(Option<WikiKind>, String)> {
+        match self.section {
+            Section::Spells => {
+                let slots = self.slot_rows().len();
+                if self.sel < slots {
+                    return None;
+                }
+                self.spell_rows()
+                    .get(self.sel - slots)
+                    .map(|(n, _)| (Some(WikiKind::Spell), n.clone()))
+            }
+            Section::Inventory => self
+                .doc
+                .character
+                .inventory
+                .0
+                .keys()
+                .nth(self.sel)
+                .map(|n| (Some(WikiKind::Item), n.clone())),
+            Section::Features => self
+                .grant_rows()
+                .get(self.sel)
+                .map(|(n, _)| (None, n.clone())),
+            Section::Conditions => {
+                let customs: Vec<String> = self
+                    .doc
+                    .character
+                    .conditions
+                    .conditions
+                    .iter()
+                    .filter(|c| matches!(c.kind, ConditionKind::Custom(_)))
+                    .map(|c| c.kind.to_string())
+                    .collect();
+                if self.sel < customs.len() {
+                    Some((Some(WikiKind::Condition), customs[self.sel].clone()))
+                } else {
+                    Self::KIND_ROWS
+                        .get(self.sel - customs.len())
+                        .map(|k| (Some(WikiKind::Condition), k.to_string()))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn on_wiki_lookup(&mut self, _: &WikiLookUp, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((kind, name)) = self.wiki_row_name() else {
+            self.report("nothing to look up on this row", cx);
+            return;
+        };
+        let root = self.root.clone();
+        let found = root
+            .update(cx, |root, cx| root.wiki_jump(kind, &name, window, cx))
+            .unwrap_or(false);
+        if !found {
+            self.report(format!("wiki has no entry matching {name}"), cx);
+        }
+    }
 
     fn on_next_section(&mut self, _: &NextSection, _: &mut Window, cx: &mut Context<Self>) {
         self.section = self.section.next();
@@ -3817,18 +3882,18 @@ impl SheetView {
             }
             Section::Spells => {
                 "space slot/prepared  t cast  z restore slot  enter read  D remove spell (twice)\n\
-                 / add spell (SRD)  n custom spell"
+                 / add spell (SRD)  n custom spell  w look up in wiki"
             }
             Section::Inventory => {
                 "space equip/add  +/- quantity (to 0 removes)  enter read\n\
-                 / add item (SRD)  n custom item"
+                 / add item (SRD)  n custom item  w look up in wiki"
             }
             Section::Features => {
                 "space/u use charge  z restore charge  enter read  D delete (twice)\n\
-                 / add from SRD  n custom entry"
+                 / add from SRD  n custom entry  w look up in wiki"
             }
             Section::Conditions => {
-                "space add/remove  +/- duration  t tick durations  enter read description"
+                "space add/remove  +/- duration  t tick durations  enter read description  w look up in wiki"
             }
             Section::Notes => "lore is read-only here",
         };
@@ -4094,6 +4159,7 @@ impl Render for SheetView {
             .flex()
             .gap_2()
             .p_2()
+            .on_action(cx.listener(Self::on_wiki_lookup))
             .on_action(cx.listener(Self::on_next_section))
             .on_action(cx.listener(Self::on_prev_section))
             .on_action(cx.listener(Self::on_select_class_up))
@@ -4315,6 +4381,7 @@ pub fn build(
 mod tests {
     use super::*;
     use crate::autosave::Autosave;
+    use crate::root::Mode;
     use crate::session::Session;
     use gpui::{Entity, TestAppContext, WindowHandle};
 
@@ -5139,6 +5206,21 @@ mod tests {
         cx.read(|cx| {
             assert_eq!(view.read(cx).doc().character.health.current, hp0 - 4 + 3);
         });
+    }
+
+    #[gpui::test]
+    fn w_jumps_the_wiki_to_the_row_entry(cx: &mut TestAppContext) {
+        let (window, root) = open_sheet_with(cx, Some(test_corpus()));
+        // Basic rows have no wiki entity: status says so, mode stays Sheet.
+        cx.simulate_keystrokes(window.into(), "w");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| root.read(cx).mode()), Mode::Sheet);
+        // Walk to Conditions; the first row is the SRD Blinded condition.
+        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ] ]");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "w");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| root.read(cx).mode()), Mode::Wiki);
     }
 
     #[gpui::test]

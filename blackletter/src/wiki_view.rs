@@ -486,6 +486,43 @@ impl WikiView {
 
     /// Jump to a linked/backlinked entry: relax filters until the target
     /// is in the hit list, then park the cursor on it.
+    /// Sheet -> wiki: find the row for `name` (optionally kind-gated), select
+    /// it, and make the list show it. Name matching folds case and
+    /// hyphens/underscores; exact name beats exact index beats substring.
+    pub fn open_by_name(
+        &mut self,
+        kind: Option<WikiKind>,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let fold = |s: &str| s.to_lowercase().replace(['-', '_'], " ");
+        let needle = fold(name.trim());
+        if needle.is_empty() {
+            return false;
+        }
+        let hit = (0..3).find_map(|pass| {
+            self.index.rows().iter().position(|r| {
+                kind.is_none_or(|k| r.id.kind == k)
+                    && match pass {
+                        0 => fold(&r.name) == needle,
+                        1 => fold(&r.id.index) == needle,
+                        _ => fold(&r.name).contains(&needle),
+                    }
+            })
+        });
+        let Some(ri) = hit else { return false };
+        let id = self.index.row(ri).id.clone();
+        self.filter.text.clear();
+        self.filter.kinds = vec![id.kind];
+        self.refilter();
+        if let Some(p) = self.hits.iter().position(|&h| self.index.row(h).id == id) {
+            self.sel = p;
+        }
+        self.sync_bar(cx);
+        cx.notify();
+        true
+    }
+
     fn jump(&mut self, target: &WikiRef, cx: &mut Context<Self>) {
         let Some(row) = self.index.find(target.0, &target.1) else {
             return;
@@ -1244,6 +1281,28 @@ mod tests {
                 .expect("fireball links to wizard");
             v.jump(&(wiz.0, wiz.1.clone()), cx);
             assert_eq!(v.index.row(v.hits[v.sel]).id.kind, WikiKind::Class);
+        });
+    }
+
+    #[gpui::test]
+    fn open_by_name_selects_the_entry(cx: &mut TestAppContext) {
+        let view = cx.add_window(|_window, cx| {
+            let library = cx.new(|_| Library::default());
+            WikiView::new(corpus(), library, cx)
+        });
+        view.update(cx, |v, _window, cx| {
+            // Kind-gated: a spell name finds the spell row.
+            assert!(v.open_by_name(Some(WikiKind::Spell), "Acid Arrow", cx));
+            let row = v.index.row(v.hits[v.sel]);
+            assert_eq!(
+                (row.id.kind, row.id.index.as_str()),
+                (WikiKind::Spell, "acid-arrow")
+            );
+            // No kind: feature names resolve across kinds (hyphens fold).
+            assert!(v.open_by_name(None, "action surge", cx));
+            assert_eq!(v.index.row(v.hits[v.sel]).id.kind, WikiKind::Feature);
+            // Unknown names report failure and leave the view alone.
+            assert!(!v.open_by_name(None, "xyzzy", cx));
         });
     }
 

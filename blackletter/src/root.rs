@@ -241,6 +241,23 @@ impl RootView {
         }
     }
 
+    /// Jump the Wiki tab to the entry matching `name` (sheet `w` lookup).
+    pub fn wiki_jump(
+        &mut self,
+        kind: Option<blackletter_types::wiki::WikiKind>,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.set_mode(Mode::Wiki, window, cx);
+        self.ensure_wiki(window, cx);
+        let Some(wiki) = self.wiki.clone() else {
+            return false;
+        };
+        let name = name.to_string();
+        wiki.update(cx, |view, cx| view.open_by_name(kind, &name, cx))
+    }
+
     /// Build (if needed) and focus the wiki view. The wiki rides the
     /// effective corpus; with none loaded it stays unbuilt and the
     /// render arm says why.
