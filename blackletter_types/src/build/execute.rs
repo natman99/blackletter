@@ -627,11 +627,21 @@ fn apply_starting_feats(
     c: &mut Character,
     spec: &BuildSpec,
 ) -> anyhow::Result<()> {
+    let con_before = c.ability_modifier_for(Score::Con);
     for want in &spec.feats {
         let row = find_row(&corpus.feats, "feat", want, |f| &f.index, |f| &f.name)?;
         if !c.feats.iter().any(|f| f.name == row.name) {
             c.feats.push(Feat::try_from_database(row.clone()));
         }
+    }
+    // A starting feat that raises CON (e.g. Custom Lineage's
+    // Resilient (Constitution)) must feed back into level-1 HP, which
+    // build_character computed before feats landed on the sheet.
+    let con_after = c.ability_modifier_for(Score::Con);
+    if con_after != con_before {
+        let delta = con_after - con_before;
+        c.health.max += delta;
+        c.health.current += delta;
     }
     Ok(())
 }
