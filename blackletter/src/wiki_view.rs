@@ -204,6 +204,8 @@ pub struct WikiView {
     dsl: Option<Entity<DslField>>,
     /// Route for f2/add: the root owns the sheet entity.
     root: Option<WeakEntity<RootView>>,
+    /// Session-scoped pinned entries, shown as jump chips above the list.
+    pinned: Vec<WikiRef>,
     /// One-shot feedback line shown in place of the match-count line.
     status: Option<SharedString>,
 }
@@ -276,6 +278,7 @@ impl WikiView {
             counts,
             dynamic_values: Vec::new(),
             dsl: None,
+            pinned: Vec::new(),
             root,
             status: None,
         };
@@ -602,6 +605,25 @@ impl WikiView {
         }
         self.sync_bar(cx);
         cx.notify();
+    }
+
+    fn pin_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(&i) = self.hits.get(self.sel) else {
+            return;
+        };
+        let row = self.index.row(i);
+        let id = (row.id.kind, row.id.index.clone());
+        if !self.pinned.contains(&id) {
+            self.pinned.push(id);
+            cx.notify();
+        }
+    }
+
+    fn unpin(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i < self.pinned.len() {
+            self.pinned.remove(i);
+            cx.notify();
+        }
     }
 
     /// f2 / detail button: import the selected entry into the loaded
@@ -1017,6 +1039,42 @@ impl Render for WikiView {
         // Elements that need `cx.listener` are built in loops, not
         // iterator closures: their concrete `Stateful<Div>` type is fine
         // but a closure would still fight the `&mut Context` borrow.
+        // Pin chips are built up front too: the loop borrows `self` and
+        // the RPIT return type can't capture it (same reason as the rail).
+        let mut pin_chips: Vec<_> = Vec::new();
+        for (i, (k, idx)) in self.pinned.iter().enumerate() {
+            let (k, idx) = (*k, idx.clone());
+            let name = self
+                .index
+                .find(k, &idx)
+                .map_or_else(|| idx.clone(), |j| self.index.row(j).name.clone());
+            let jump = div()
+                .id(("wiki-pin", i))
+                .cursor_pointer()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(rgb(0x2a_2b_3a))
+                .text_xs()
+                .text_color(rgb(0xcd_d6_f4))
+                .child(name)
+                .on_click(cx.listener(move |this, _, _window, cx| {
+                    this.jump(&(k, idx.clone()), cx);
+                }));
+            let x = div()
+                .id(("wiki-pin-x", i))
+                .cursor_pointer()
+                .px_1()
+                .text_xs()
+                .text_color(rgb(0x6c_70_86))
+                .child("x")
+                .on_click(cx.listener(move |this, _, _window, cx| {
+                    this.unpin(i, cx);
+                }));
+            pin_chips.push(jump.into_any_element());
+            pin_chips.push(x.into_any_element());
+        }
+
         let mut rail: Vec<_> = Vec::new();
         for (i, (k, c)) in self.counts.iter().enumerate() {
             rail.push(Self::rail_button(
@@ -1156,6 +1214,18 @@ impl Render for WikiView {
                     .overflow_y_scroll()
                     .children(facet_rows),
             )
+            // Pinned entries: jump chips with a sibling x to drop them.
+            .when(!pin_chips.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .items_center()
+                        .child(div().text_xs().text_color(rgb(0x6c_70_86)).child("pinned:"))
+                        .children(pin_chips),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -1231,6 +1301,21 @@ impl Render for WikiView {
                                                 })),
                                         )
                                     })
+                                    .child(
+                                        div()
+                                            .id("wiki-pin-add")
+                                            .cursor_pointer()
+                                            .px_2()
+                                            .py_1()
+                                            .rounded_md()
+                                            .bg(rgb(0x31_32_44))
+                                            .text_xs()
+                                            .text_color(rgb(0x9c_af_c9))
+                                            .child("pin")
+                                            .on_click(cx.listener(|this, _, _window, cx| {
+                                                this.pin_selected(cx);
+                                            })),
+                                    )
                                     .map(|dd| match d2.on_sheet {
                                         Some(true) => dd.child(
                                             div()
@@ -1568,6 +1653,17 @@ mod tests {
             let d = v.selected_detail(cx).unwrap();
             assert!(d.progression[1].slots.is_empty());
             assert!(d.progression[1].features.contains("Action Surge"));
+            // Pinning: dedup, order, unpin.
+            v.pin_selected(cx);
+            v.open_by_name(Some(WikiKind::Spell), "fireball", cx);
+            v.pin_selected(cx);
+            v.pin_selected(cx);
+            assert_eq!(v.pinned.len(), 2);
+            assert_eq!(v.pinned[0].0, WikiKind::Class);
+            assert_eq!(v.pinned[1].1, "fireball");
+            v.unpin(0, cx);
+            assert_eq!(v.pinned.len(), 1);
+            assert_eq!(v.pinned[0].1, "fireball");
         });
     }
 
