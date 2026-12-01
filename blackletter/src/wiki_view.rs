@@ -7,14 +7,18 @@
 
 use gpui::{
     App, Context, Div, Entity, FocusHandle, Focusable, KeyBinding, Render, SharedString, Stateful,
-    Window, actions, div, prelude::*, px, rgb,
+    WeakEntity, Window, actions, div, prelude::*, px, rgb,
 };
 use std::sync::Arc;
 
 use blackletter_types::database::corpus::Corpus;
 use blackletter_types::library::Library;
+use blackletter_types::wiki::facets::{
+    AttackFilter, CastingBucket, DurationBucket, RangeBucket, Tri,
+};
 use blackletter_types::wiki::{
     OwnedIndex, SourceLayer, WikiFilter, WikiIndex, WikiKind, WikiRef, apply_owned, find_entry,
+    parse_dsl, print_filter,
 };
 
 use crate::field::{Field, FieldElement, FieldOwner, field_keys};
@@ -58,6 +62,120 @@ const RAIL: &[WikiKind] = &[
 /// is ~1.5k rows, so a single-kind view is usually under it).
 const LIST_CAP: usize = 100;
 
+/// One row of clickable filter chips. Every group maps straight onto a
+/// `WikiFilter` field — chips are the primary filter surface (user
+/// ruling: text filters are a convenience mirror, never the gate).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    Levels,
+    Schools,
+    Classes,
+    Casting,
+    Concentration,
+    Ritual,
+    Components,
+    Damage,
+    Saves,
+    Attack,
+    Range,
+    Duration,
+    Prereqs,
+    Categories,
+    WeaponCategories,
+    WeaponRanges,
+    ArmorCategories,
+    Properties,
+    Rarities,
+    Attunement,
+    Sizes,
+    HitDice,
+}
+
+impl Group {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Group::Levels => "level",
+            Group::Schools => "school",
+            Group::Classes => "class",
+            Group::Casting => "casting",
+            Group::Concentration => "concentration",
+            Group::Ritual => "ritual",
+            Group::Components => "components",
+            Group::Damage => "damage",
+            Group::Saves => "save",
+            Group::Attack => "attack",
+            Group::Range => "range",
+            Group::Duration => "duration",
+            Group::Prereqs => "prereq",
+            Group::Categories => "category",
+            Group::WeaponCategories => "weapon",
+            Group::WeaponRanges => "wrange",
+            Group::ArmorCategories => "armor",
+            Group::Properties => "property",
+            Group::Rarities => "rarity",
+            Group::Attunement => "attunement",
+            Group::Sizes => "size",
+            Group::HitDice => "hit die",
+        }
+    }
+
+    /// Fixed vocabularies; `Schools`/`Classes`/`Properties` are computed
+    /// from the index so pack content extends them automatically.
+    #[must_use]
+    pub fn values(self) -> Option<Vec<String>> {
+        let s = |vals: &[&str]| vals.iter().map(|v| (*v).to_string()).collect();
+        Some(match self {
+            Group::Levels => (0..=9u8).map(|l| l.to_string()).collect(),
+            Group::Casting => s(&["action", "bonus-action", "reaction", "longer"]),
+            Group::Concentration | Group::Ritual | Group::Attunement => s(&["yes", "no"]),
+            Group::Components => s(&["v", "s", "m"]),
+            Group::Damage => s(&[
+                "acid",
+                "bludgeoning",
+                "cold",
+                "fire",
+                "force",
+                "lightning",
+                "necrotic",
+                "piercing",
+                "poison",
+                "psychic",
+                "radiant",
+                "slashing",
+                "thunder",
+            ]),
+            Group::Saves => s(&["str", "dex", "con", "int", "wis", "cha"]),
+            Group::Attack => s(&["attack", "save", "neither"]),
+            Group::Range => s(&["touch", "short", "long"]),
+            Group::Duration => s(&["instant", "concentration", "timed"]),
+            Group::Prereqs => s(&["str", "dex", "con", "int", "wis", "cha", "none"]),
+            Group::Categories => s(&[
+                "adventuring-gear",
+                "armor",
+                "mounts-and-vehicles",
+                "tools",
+                "weapon",
+            ]),
+            Group::WeaponCategories => s(&["simple", "martial"]),
+            Group::WeaponRanges => s(&["melee", "ranged"]),
+            Group::ArmorCategories => s(&["light", "medium", "heavy", "shield"]),
+            Group::Rarities => s(&[
+                "common",
+                "uncommon",
+                "rare",
+                "very rare",
+                "legendary",
+                "artifact",
+                "varies",
+            ]),
+            Group::Sizes => s(&["tiny", "small", "medium", "large", "huge"]),
+            Group::HitDice => s(&["6", "8", "10", "12"]),
+            Group::Schools | Group::Classes | Group::Properties => return None,
+        })
+    }
+}
+
 pub struct WikiView {
     focus_handle: FocusHandle,
     corpus: Arc<Corpus>,
@@ -70,6 +188,12 @@ pub struct WikiView {
     sel: usize,
     field: Field,
     counts: Vec<(WikiKind, usize)>,
+    /// Dynamic chip vocabularies (Schools/Classes/Properties).
+    dynamic_values: Vec<(Group, Vec<String>)>,
+    /// The DSL bar (text mirror of the chip state), built on first
+    /// render: it needs a handle to the wiki entity, which only exists
+    /// once `new` has returned.
+    dsl: Option<Entity<DslField>>,
 }
 
 /// Everything the detail pane renders, owned (so no borrow of the
@@ -105,7 +229,37 @@ impl WikiView {
             sel: 0,
             field: Field::new(""),
             counts,
+            dynamic_values: Vec::new(),
+            dsl: None,
         };
+        // Dynamic vocabularies from the index (pack content extends them).
+        let sorted = |mut collect: Vec<String>| {
+            collect.sort();
+            collect.dedup();
+            collect
+        };
+        let mut schools = Vec::new();
+        let mut classes = Vec::new();
+        let mut properties = Vec::new();
+        for r in me.index.rows() {
+            if let Some(sp) = &r.facets.spell {
+                schools.push(sp.school.clone());
+                classes.extend(sp.classes.iter().cloned());
+            }
+            if let Some(ft) = &r.facets.feature {
+                if let Some(c) = &ft.class {
+                    classes.push(c.clone());
+                }
+            }
+            if let Some(it) = &r.facets.item {
+                properties.extend(it.properties.iter().cloned());
+            }
+        }
+        me.dynamic_values = vec![
+            (Group::Schools, sorted(schools)),
+            (Group::Classes, sorted(classes)),
+            (Group::Properties, sorted(properties)),
+        ];
         // Land on spells: an unfiltered 1.5k-row list is noise.
         me.filter.kinds = vec![WikiKind::Spell];
         me.hits = apply_owned(&me.index, &me.filter);
@@ -127,6 +281,197 @@ impl WikiView {
         self.sel = 0;
         self.refilter();
         cx.notify();
+    }
+
+    /// Chip vocabularies: fixed tables, or computed from the index.
+    #[must_use]
+    fn values_for(&self, group: Group) -> Vec<String> {
+        group.values().unwrap_or_else(|| {
+            self.dynamic_values
+                .iter()
+                .find(|(g, _)| *g == group)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        })
+    }
+
+    /// Which chip rows show for the current kind gate. With no gate the
+    /// panel stays short (shared groups only) — wall-to-wall chips are
+    /// noise; the rail is the kind decision, the panel is the detail.
+    #[must_use]
+    fn visible_groups(&self) -> Vec<Group> {
+        use Group::*;
+        let kinds = &self.filter.kinds;
+        if kinds.is_empty() {
+            return vec![Levels, Classes];
+        }
+        let show = |ks: &[WikiKind]| kinds.iter().any(|k| ks.contains(k));
+        let mut out = Vec::new();
+        if show(&[WikiKind::Spell, WikiKind::Feature]) {
+            out.extend([Levels, Classes]);
+        }
+        if show(&[WikiKind::Spell]) {
+            out.extend([
+                Schools,
+                Casting,
+                Concentration,
+                Ritual,
+                Components,
+                Damage,
+                Saves,
+                Attack,
+                Range,
+                Duration,
+            ]);
+        }
+        if show(&[WikiKind::Feat]) {
+            out.push(Prereqs);
+        }
+        if show(&[WikiKind::Item]) {
+            out.extend([
+                Categories,
+                WeaponCategories,
+                WeaponRanges,
+                ArmorCategories,
+                Properties,
+            ]);
+        }
+        if show(&[WikiKind::MagicItem]) {
+            out.extend([Rarities, Attunement]);
+        }
+        if show(&[WikiKind::Race]) {
+            out.push(Sizes);
+        }
+        if show(&[WikiKind::Class]) {
+            out.push(HitDice);
+        }
+        out
+    }
+
+    #[must_use]
+    fn active(&self, group: Group, value: &str) -> bool {
+        let q = &self.filter.facets;
+        match group {
+            Group::Levels => q.levels.iter().any(|l| l.to_string() == value),
+            Group::Schools => q.schools.iter().any(|v| v == value),
+            Group::Classes => q.classes.iter().any(|v| v == value),
+            Group::Casting => q.casting == casting_bucket(value),
+            Group::Concentration => tri_of(q.concentration) == Some(value == "yes"),
+            Group::Ritual => tri_of(q.ritual) == Some(value == "yes"),
+            Group::Attunement => tri_of(q.attunement) == Some(value == "yes"),
+            Group::Components => q.components.iter().any(|v| v == value),
+            Group::Damage => q.damage_types.iter().any(|v| v == value),
+            Group::Saves => q.saves.iter().any(|v| v == value),
+            Group::Attack => q.attack == attack_of(value),
+            Group::Range => q.range == range_of(value),
+            Group::Duration => q.duration == duration_of(value),
+            Group::Prereqs => {
+                if value == "none" {
+                    q.prereq_none
+                } else {
+                    q.prereq_abilities.iter().any(|(a, _)| a == value)
+                }
+            }
+            Group::Categories => q.categories.iter().any(|v| v == value),
+            Group::WeaponCategories => q.weapon_categories.iter().any(|v| v == value),
+            Group::WeaponRanges => q.weapon_ranges.iter().any(|v| v == value),
+            Group::ArmorCategories => q.armor_categories.iter().any(|v| v == value),
+            Group::Properties => q.properties.iter().any(|v| v == value),
+            Group::Rarities => q.rarities.iter().any(|v| v == value),
+            Group::Sizes => q.sizes.iter().any(|v| v == value),
+            Group::HitDice => q.hit_dice.iter().any(|d| d.to_string() == value),
+        }
+    }
+
+    fn toggle(&mut self, group: Group, value: &str, cx: &mut Context<Self>) {
+        let q = &mut self.filter.facets;
+        match group {
+            Group::Levels => toggle_num(&mut q.levels, value),
+            Group::Schools => toggle_str(&mut q.schools, value),
+            Group::Classes => toggle_str(&mut q.classes, value),
+            Group::Casting => {
+                let b = casting_bucket(value);
+                q.casting = if q.casting == b {
+                    CastingBucket::Any
+                } else {
+                    b
+                };
+            }
+            Group::Concentration => q.concentration = tri_cycle(q.concentration, value),
+            Group::Ritual => q.ritual = tri_cycle(q.ritual, value),
+            Group::Attunement => q.attunement = tri_cycle(q.attunement, value),
+            Group::Components => toggle_str(&mut q.components, value),
+            Group::Damage => toggle_str(&mut q.damage_types, value),
+            Group::Saves => toggle_str(&mut q.saves, value),
+            Group::Attack => {
+                let a = attack_of(value);
+                q.attack = if q.attack == a { AttackFilter::Any } else { a };
+            }
+            Group::Range => {
+                let r = range_of(value);
+                q.range = if q.range == r { RangeBucket::Any } else { r };
+            }
+            Group::Duration => {
+                let d = duration_of(value);
+                q.duration = if q.duration == d {
+                    DurationBucket::Any
+                } else {
+                    d
+                };
+            }
+            Group::Prereqs => {
+                if value == "none" {
+                    q.prereq_none = !q.prereq_none;
+                } else if let Some(i) = q.prereq_abilities.iter().position(|(a, _)| a == value) {
+                    q.prereq_abilities.remove(i);
+                } else {
+                    q.prereq_abilities.push((value.to_string(), 0));
+                }
+            }
+            Group::Categories => toggle_str(&mut q.categories, value),
+            Group::WeaponCategories => toggle_str(&mut q.weapon_categories, value),
+            Group::WeaponRanges => toggle_str(&mut q.weapon_ranges, value),
+            Group::ArmorCategories => toggle_str(&mut q.armor_categories, value),
+            Group::Properties => toggle_str(&mut q.properties, value),
+            Group::Rarities => toggle_str(&mut q.rarities, value),
+            Group::Sizes => toggle_str(&mut q.sizes, value),
+            Group::HitDice => toggle_num(&mut q.hit_dice, value),
+        }
+        self.sel = 0;
+        self.refilter();
+        self.sync_bar(cx);
+        cx.notify();
+    }
+
+    /// Reprint the DSL bar from the AST (chips are the source of truth;
+    /// the bar shows users the syntax their clicks are producing).
+    fn sync_bar(&self, cx: &mut Context<Self>) {
+        if let Some(dsl) = &self.dsl {
+            let text = print_filter(&self.filter);
+            dsl.update(cx, |d, cx| d.set_text(&text, cx));
+        }
+    }
+
+    fn chip(
+        group: Group,
+        value: String,
+        active: bool,
+        slot: usize,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let captured = value.clone();
+        div()
+            .id(("wiki-chip", slot))
+            .cursor_pointer()
+            .px_2()
+            .py_0p5()
+            .rounded_md()
+            .bg(rgb(if active { 0x45_47_66 } else { 0x24_24_30 }))
+            .text_color(rgb(if active { 0xcd_d6_f4 } else { 0x9c_af_c9 }))
+            .on_click(cx.listener(move |this, _, _window, cx| {
+                this.toggle(group, &captured, cx);
+            }))
+            .child(value)
     }
 
     fn move_sel(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -155,6 +500,7 @@ impl WikiView {
         if let Some(pos) = self.hits.iter().position(|&i| i == row) {
             self.sel = pos;
         }
+        self.sync_bar(cx);
         cx.notify();
     }
 
@@ -275,12 +621,81 @@ impl WikiView {
     }
 }
 
+fn toggle_str(v: &mut Vec<String>, s: &str) {
+    match v.iter().position(|x| x == s) {
+        Some(i) => {
+            v.remove(i);
+        }
+        None => v.push(s.to_string()),
+    }
+}
+
+fn toggle_num<T: std::cmp::PartialEq + std::str::FromStr + Ord>(v: &mut Vec<T>, s: &str) {
+    let Ok(n) = s.parse() else { return };
+    match v.iter().position(|x| *x == n) {
+        Some(i) => {
+            v.remove(i);
+        }
+        None => {
+            v.push(n);
+            v.sort();
+        }
+    }
+}
+
+fn tri_of(t: Tri) -> Option<bool> {
+    match t {
+        Tri::Any => None,
+        Tri::Yes => Some(true),
+        Tri::No => Some(false),
+    }
+}
+
+fn tri_cycle(t: Tri, value: &str) -> Tri {
+    let clicked = if value == "yes" { Tri::Yes } else { Tri::No };
+    if t == clicked { Tri::Any } else { clicked }
+}
+
+fn casting_bucket(value: &str) -> CastingBucket {
+    match value {
+        "action" => CastingBucket::Action,
+        "bonus-action" => CastingBucket::BonusAction,
+        "reaction" => CastingBucket::Reaction,
+        _ => CastingBucket::Longer,
+    }
+}
+
+fn attack_of(value: &str) -> AttackFilter {
+    match value {
+        "attack" => AttackFilter::Attack,
+        "save" => AttackFilter::Save,
+        _ => AttackFilter::Neither,
+    }
+}
+
+fn range_of(value: &str) -> RangeBucket {
+    match value {
+        "touch" => RangeBucket::SelfTouch,
+        "short" => RangeBucket::Short,
+        _ => RangeBucket::Long,
+    }
+}
+
+fn duration_of(value: &str) -> DurationBucket {
+    match value {
+        "instant" => DurationBucket::Instant,
+        "concentration" => DurationBucket::Concentration,
+        _ => DurationBucket::Timed,
+    }
+}
+
 /// `$after` hook for `field_key_actions!`: every text change re-filters.
-pub fn after_wiki_change(v: &mut WikiView, _cx: &mut Context<WikiView>) {
+pub fn after_wiki_change(v: &mut WikiView, cx: &mut Context<WikiView>) {
     let q = v.field.text().trim().to_lowercase();
     v.filter.text = q.split_whitespace().map(str::to_string).collect();
     v.sel = 0;
     v.refilter();
+    v.sync_bar(cx);
 }
 
 impl FieldOwner for WikiView {
@@ -429,6 +844,41 @@ impl Render for WikiView {
                 ));
             }
         }
+        let mut facet_rows: Vec<Div> = Vec::new();
+        for (gi, g) in self.visible_groups().iter().enumerate() {
+            let values = self.values_for(*g);
+            let mut chips: Vec<_> = Vec::new();
+            for (ci, val) in values.iter().enumerate() {
+                chips.push(Self::chip(
+                    *g,
+                    val.clone(),
+                    self.active(*g, val),
+                    gi * 1_000 + ci,
+                    cx,
+                ));
+            }
+            if !chips.is_empty() {
+                facet_rows.push(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(0x6c_70_86))
+                                .w(px(90.))
+                                .child(g.label()),
+                        )
+                        .child(div().flex().flex_wrap().gap_1().children(chips)),
+                );
+            }
+        }
+        let weak = cx.entity().downgrade();
+        let dsl = self
+            .dsl
+            .get_or_insert_with(|| cx.new(|cx| DslField::new(weak.clone(), cx)));
+        let dsl_error = dsl.read(cx).error.clone();
         let shown = self.hits.len().min(LIST_CAP);
         let total = self.hits.len();
         let links_n = detail.as_ref().is_some_and(|d| !d.links.is_empty());
@@ -461,6 +911,31 @@ impl Render for WikiView {
                             .text_color(rgb(0x8a_90_b0))
                             .child(format!("{total} matches · type to filter · ↑/↓ move")),
                     ),
+            )
+            // DSL bar: the text mirror. Optional — every filter it can
+            // express, the chips set too; errors never clobber the
+            // last good filter.
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().text_xs().text_color(rgb(0x6c_70_86)).child("filter:"))
+                    .child(dsl.clone())
+                    .when_some(dsl_error, |d, e| {
+                        d.child(div().text_xs().text_color(rgb(0xf3_8b_8b)).child(e))
+                    }),
+            )
+            // Facet chips: the primary filter surface.
+            .child(
+                div()
+                    .id("wiki-facets")
+                    .flex()
+                    .flex_col()
+                    .gap_px()
+                    .max_h(px(150.))
+                    .overflow_y_scroll()
+                    .children(facet_rows),
             )
             .child(
                 div()
@@ -559,6 +1034,175 @@ impl Render for WikiView {
     }
 }
 
+/// The DSL bar: a second field entity (one `Field` per `FieldOwner`),
+/// pushing parsed filters into the wiki and pulling printed filters back
+/// out of it. A parse error keeps the last good filter and shows the
+/// message inline — the text path can never wedge the view.
+pub struct DslField {
+    focus_handle: FocusHandle,
+    field: Field,
+    error: Option<String>,
+    wiki: WeakEntity<WikiView>,
+}
+
+impl DslField {
+    fn new(wiki: WeakEntity<WikiView>, cx: &mut App) -> Self {
+        Self {
+            focus_handle: cx.focus_handle(),
+            field: Field::new(""),
+            error: None,
+            wiki,
+        }
+    }
+
+    fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.field.text() == text {
+            return;
+        }
+        self.field = Field::new(text);
+        self.field.caret_to_end();
+        self.error = None;
+        cx.notify();
+    }
+}
+
+/// `$after` hook: parse the bar and push the AST into the wiki.
+pub fn after_dsl_change(d: &mut DslField, cx: &mut Context<DslField>) {
+    let text = d.field.text().to_string();
+    match parse_dsl(&text) {
+        Ok(f) => {
+            d.error = None;
+            let _ = d.wiki.update(cx, |v, cx| {
+                v.filter = f;
+                v.sel = 0;
+                v.refilter();
+                cx.notify();
+            });
+        }
+        Err(e) => {
+            d.error = Some(e.to_string());
+        }
+    }
+    cx.notify();
+}
+
+impl FieldOwner for DslField {
+    fn field(&self) -> &Field {
+        &self.field
+    }
+
+    fn field_mut(&mut self) -> &mut Field {
+        &mut self.field
+    }
+
+    fn family(&self) -> SharedString {
+        "monospace".into()
+    }
+
+    fn size(&self) -> f32 {
+        12.0
+    }
+
+    fn focus(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl gpui::EntityInputHandler for DslField {
+    fn text_for_range(
+        &mut self,
+        range_utf16: std::ops::Range<usize>,
+        actual_range: &mut Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let (text, used) = self.field.text_in_utf16(range_utf16);
+        actual_range.replace(used);
+        Some(text)
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<gpui::UTF16Selection> {
+        Some(self.field.caret_selection())
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<std::ops::Range<usize>> {
+        None
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    fn character_index_for_point(
+        &mut self,
+        _point: gpui::Point<gpui::Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.field.replace_utf16(range_utf16, new_text);
+        after_dsl_change(self, cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<std::ops::Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_text_in_range(range_utf16, new_text, window, cx);
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: std::ops::Range<usize>,
+        _bounds: gpui::Bounds<gpui::Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        None
+    }
+}
+
+impl Focusable for DslField {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for DslField {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let base = div()
+            .id("dsl-bar")
+            .w(px(420.))
+            .track_focus(&self.focus_handle)
+            .on_click(cx.listener(|this, _, window, cx| {
+                let fh = this.focus_handle.clone();
+                window.focus(&fh, cx);
+            }))
+            .child(FieldElement::new(cx.entity()));
+        crate::field_key_actions!(base, cx, after_dsl_change)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,6 +1244,64 @@ mod tests {
                 .expect("fireball links to wizard");
             v.jump(&(wiz.0, wiz.1.clone()), cx);
             assert_eq!(v.index.row(v.hits[v.sel]).id.kind, WikiKind::Class);
+        });
+    }
+
+    #[gpui::test]
+    fn chips_mutate_the_same_ast_the_dsl_mirrors(cx: &mut TestAppContext) {
+        let view = cx.add_window(|_window, cx| {
+            let library = cx.new(|_| Library::default());
+            WikiView::new(corpus(), library, cx)
+        });
+        view.update(cx, |v, _window, cx| {
+            // Level 3 + evocation chips narrow the spell list exactly.
+            v.toggle(Group::Levels, "3", cx);
+            v.toggle(Group::Schools, "evocation", cx);
+            assert!(v.hits.iter().all(|&i| {
+                let r = v.index.row(i);
+                r.id.kind == WikiKind::Spell
+                    && r.facets.spell.as_ref().unwrap().level == 3
+                    && r.facets.spell.as_ref().unwrap().school == "evocation"
+            }));
+            assert!(v.hits.iter().any(|&i| v.index.row(i).name == "Fireball"));
+            // Tri-state cycle: yes -> no -> any.
+            v.toggle(Group::Concentration, "yes", cx);
+            assert_eq!(v.filter.facets.concentration, Tri::Yes);
+            v.toggle(Group::Concentration, "yes", cx);
+            assert_eq!(v.filter.facets.concentration, Tri::Any);
+            // Re-clicking a multi-select chip clears it.
+            v.toggle(Group::Levels, "3", cx);
+            assert!(v.filter.facets.levels.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn dsl_bar_pushes_into_the_same_ast(cx: &mut TestAppContext) {
+        let library = cx.new(|_| Library::default());
+        let wiki = cx.add_window(|_window, cx| WikiView::new(corpus(), library, cx));
+        let weak = wiki.entity(cx).unwrap().downgrade();
+        let bar = cx.add_window(|_window, cx| DslField::new(weak.clone(), cx));
+        bar.update(cx, |d, _window, cx| {
+            d.field.insert("kind:spell level:3 school:evocation");
+            after_dsl_change(d, cx);
+            assert!(d.error.is_none());
+        });
+        wiki.update(cx, |v, _window, _cx| {
+            assert_eq!(v.filter.kinds, vec![WikiKind::Spell]);
+            assert!(v.hits.iter().all(|&i| {
+                let s = v.index.row(i).facets.spell.as_ref().unwrap();
+                s.level == 3 && s.school == "evocation"
+            }));
+            assert!(v.hits.iter().any(|&i| v.index.row(i).name == "Fireball"));
+        });
+        // Bad syntax: inline error, last good filter untouched.
+        bar.update(cx, |d, _window, cx| {
+            d.field = Field::new("colour:red");
+            after_dsl_change(d, cx);
+            assert!(d.error.is_some());
+        });
+        wiki.update(cx, |v, _window, _cx| {
+            assert_eq!(v.filter.kinds, vec![WikiKind::Spell]);
         });
     }
 
