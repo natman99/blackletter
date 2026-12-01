@@ -17,6 +17,8 @@ pub enum StoredMode {
     Sheet,
     #[serde(alias = "Dungeon")]
     Dungeon,
+    #[serde(alias = "Wiki")]
+    Wiki,
 }
 
 impl From<Mode> for StoredMode {
@@ -24,6 +26,7 @@ impl From<Mode> for StoredMode {
         match m {
             Mode::Sheet => StoredMode::Sheet,
             Mode::Dungeon => StoredMode::Dungeon,
+            Mode::Wiki => StoredMode::Wiki,
         }
     }
 }
@@ -33,6 +36,7 @@ impl From<StoredMode> for Mode {
         match m {
             StoredMode::Sheet => Mode::Sheet,
             StoredMode::Dungeon => Mode::Dungeon,
+            StoredMode::Wiki => Mode::Wiki,
         }
     }
 }

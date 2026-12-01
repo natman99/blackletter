@@ -21,6 +21,7 @@ actions!(
     [
         ModeSheet,
         ModeDungeon,
+        ModeWiki,
         NewCampaign,
         OpenCampaign,
         PrevDungeon,
@@ -36,6 +37,7 @@ pub fn keybindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("ctrl-1", ModeSheet, None),
         KeyBinding::new("ctrl-2", ModeDungeon, None),
+        KeyBinding::new("ctrl-3", ModeWiki, None),
         KeyBinding::new("ctrl-n", NewCampaign, None),
         KeyBinding::new("ctrl-shift-n", NewCharacter, None),
         KeyBinding::new("ctrl-o", OpenCampaign, None),
@@ -50,6 +52,7 @@ pub enum Mode {
     #[default]
     Sheet,
     Dungeon,
+    Wiki,
 }
 
 pub struct RootView {
@@ -72,6 +75,9 @@ pub struct RootView {
     library_path: Option<PathBuf>,
     dungeon: Option<Entity<DungeonView>>,
     sheet: Option<Entity<SheetView>>,
+    /// The reference wiki (plan wiki Phase C); rebuilt whenever the
+    /// effective corpus changes.
+    wiki: Option<Entity<crate::wiki_view::WikiView>>,
     /// The new-character wizard (plan Task 5.1), open as a full view.
     wizard: Option<Entity<crate::wizard::WizardView>>,
     /// The character-switch picker (ctrl-p).
@@ -101,6 +107,7 @@ impl RootView {
             library_path,
             dungeon: None,
             sheet: None,
+            wiki: None,
             wizard: None,
             picker: None,
         };
@@ -120,6 +127,8 @@ impl RootView {
     /// duplicate indexes). Returns the pack's error text when the merge
     /// failed; the base corpus stays usable either way.
     fn refresh_campaign_corpus(&mut self) -> Result<(), String> {
+        // The wiki indexes the effective corpus; force a rebuild.
+        self.wiki = None;
         let Some(root) = self.session.campaign.clone() else {
             self.corpus = self.corpus_base.clone().map(Arc::new);
             return Ok(());
@@ -192,15 +201,24 @@ impl RootView {
         // clicking the Sheet/Dungeon tab only focused a *newly built*
         // view, so switching back to an existing one left the keyboard
         // parked until a second click).
-        if mode == Mode::Dungeon {
-            self.ensure_dungeon(window, cx);
-            if let Some(view) = self.dungeon.clone() {
-                window.focus(&view.read(cx).focus_handle(cx), cx);
+        match mode {
+            Mode::Dungeon => {
+                self.ensure_dungeon(window, cx);
+                if let Some(view) = self.dungeon.clone() {
+                    window.focus(&view.read(cx).focus_handle(cx), cx);
+                }
             }
-        } else {
-            self.ensure_sheet(window, cx);
-            if let Some(view) = self.sheet.clone() {
-                window.focus(&view.read(cx).focus_handle(cx), cx);
+            Mode::Wiki => {
+                self.ensure_wiki(window, cx);
+                if let Some(view) = self.wiki.clone() {
+                    window.focus(&view.read(cx).focus_handle(cx), cx);
+                }
+            }
+            Mode::Sheet => {
+                self.ensure_sheet(window, cx);
+                if let Some(view) = self.sheet.clone() {
+                    window.focus(&view.read(cx).focus_handle(cx), cx);
+                }
             }
         }
         cx.notify();
@@ -221,6 +239,22 @@ impl RootView {
             let view = self.build_sheet(cx);
             window.focus(&view.read(cx).focus_handle(cx), cx);
         }
+    }
+
+    /// Build (if needed) and focus the wiki view. The wiki rides the
+    /// effective corpus; with none loaded it stays unbuilt and the
+    /// render arm says why.
+    pub fn ensure_wiki(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.wiki.is_some() {
+            return;
+        }
+        let Some(corpus) = self.corpus.clone() else {
+            self.status = Some("wiki needs the SRD corpus — open a campaign (ctrl-O)".into());
+            return;
+        };
+        let view = cx.new(|app| crate::wiki_view::WikiView::new(corpus, self.library.clone(), app));
+        window.focus(&view.read(cx).focus_handle(cx), cx);
+        self.wiki = Some(view);
     }
 
     /// Build the sheet view (first character of the campaign, else a fresh
@@ -308,6 +342,12 @@ impl RootView {
                 Mode::Sheet => {
                     self.ensure_sheet(window, cx);
                     if let Some(view) = self.sheet.clone() {
+                        window.focus(&view.read(cx).focus_handle(cx), cx);
+                    }
+                }
+                Mode::Wiki => {
+                    self.ensure_wiki(window, cx);
+                    if let Some(view) = self.wiki.clone() {
                         window.focus(&view.read(cx).focus_handle(cx), cx);
                     }
                 }
@@ -569,6 +609,10 @@ impl RootView {
         self.set_mode(Mode::Dungeon, window, cx);
     }
 
+    fn on_mode_wiki(&mut self, _: &ModeWiki, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_mode(Mode::Wiki, window, cx);
+    }
+
     fn on_open_campaign(&mut self, _: &OpenCampaign, _: &mut Window, cx: &mut Context<Self>) {
         let root = cx.entity().downgrade();
         crate::files::pick_folder(
@@ -737,6 +781,7 @@ impl RootView {
             .text_color(gpui::rgb(if active { 0xcd_d6_f4 } else { 0x6c_70_86 }))
             .on_click(cx.listener(move |this, _, window, cx| match label {
                 "Sheet" => this.set_mode(Mode::Sheet, window, cx),
+                "Wiki" => this.set_mode(Mode::Wiki, window, cx),
                 _ => this.set_mode(Mode::Dungeon, window, cx),
             }))
             .child(label)
@@ -756,6 +801,7 @@ impl Render for RootView {
             .text_color(gpui::rgb(0xcd_d6_f4))
             .on_action(cx.listener(Self::on_mode_sheet))
             .on_action(cx.listener(Self::on_mode_dungeon))
+            .on_action(cx.listener(Self::on_mode_wiki))
             .on_action(cx.listener(Self::on_new_campaign))
             .on_action(cx.listener(Self::on_open_campaign))
             .on_action(cx.listener(Self::on_prev_dungeon))
@@ -768,7 +814,8 @@ impl Render for RootView {
                     .flex()
                     .gap_1()
                     .child(self.tab("Sheet", self.mode == Mode::Sheet, cx))
-                    .child(self.tab("Dungeon", self.mode == Mode::Dungeon, cx)),
+                    .child(self.tab("Dungeon", self.mode == Mode::Dungeon, cx))
+                    .child(self.tab("Wiki", self.mode == Mode::Wiki, cx)),
             )
             // Center: the active mode's view. min_h_0 is load-bearing:
             // flex items default to min-height:auto (content-sized), so
@@ -786,10 +833,11 @@ impl Render for RootView {
                             self.mode,
                             self.dungeon.clone(),
                             self.sheet.clone(),
+                            self.wiki.clone(),
                         ) {
-                            (Some(view), _, _, _) => view.into_any_element(),
-                            (None, Mode::Dungeon, Some(view), _) => view.into_any_element(),
-                            (None, Mode::Dungeon, None, _) => div()
+                            (Some(view), _, _, _, _) => view.into_any_element(),
+                            (None, Mode::Dungeon, Some(view), _, _) => view.into_any_element(),
+                            (None, Mode::Dungeon, None, _, _) => div()
                                 .size_full()
                                 .flex()
                                 .items_center()
@@ -797,14 +845,23 @@ impl Render for RootView {
                                 .text_2xl()
                                 .child("Dungeon mode — open a campaign (ctrl-O)")
                                 .into_any_element(),
-                            (None, Mode::Sheet, _, Some(view)) => view.into_any_element(),
-                            (None, Mode::Sheet, _, None) => div()
+                            (None, Mode::Sheet, _, Some(view), _) => view.into_any_element(),
+                            (None, Mode::Sheet, _, None, _) => div()
                                 .size_full()
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .text_2xl()
                                 .child("Sheet mode — open a campaign (ctrl-O)")
+                                .into_any_element(),
+                            (None, Mode::Wiki, _, _, Some(view)) => view.into_any_element(),
+                            (None, Mode::Wiki, _, _, None) => div()
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_2xl()
+                                .child("Wiki — SRD corpus not found")
                                 .into_any_element(),
                         },
                     )

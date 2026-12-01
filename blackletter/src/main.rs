@@ -13,6 +13,7 @@ mod picker;
 mod root;
 mod session;
 mod sheet_view;
+mod wiki_view;
 mod wizard;
 
 use gpui::{App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px};
@@ -96,12 +97,10 @@ fn main() {
         // The root takes the keyboard the moment it exists, so the global
         // ctrl-1/ctrl-2 chords work before any click. A restored dungeon
         // mode also builds (and focuses) its view here.
-        let _ = window.update(cx, |view, window, cx| {
-            if view.mode() == root::Mode::Dungeon {
-                view.ensure_dungeon(window, cx);
-            } else {
-                view.ensure_sheet(window, cx);
-            }
+        let _ = window.update(cx, |view, window, cx| match view.mode() {
+            root::Mode::Dungeon => view.ensure_dungeon(window, cx),
+            root::Mode::Wiki => view.ensure_wiki(window, cx),
+            root::Mode::Sheet => view.ensure_sheet(window, cx),
         });
     });
 }
