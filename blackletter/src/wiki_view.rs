@@ -206,6 +206,17 @@ struct Detail {
     paragraphs: Vec<String>,
     links: Vec<(WikiKind, String, String)>,
     back: Vec<(WikiKind, String, String)>,
+    progression: Vec<ProgressRow>,
+}
+
+/// One row of a class/subclass 1-20 progression table.
+struct ProgressRow {
+    level: i32,
+    prof: i32,
+    /// Compact spell-slot summary, e.g. "1:4 2:3" (empty = no casting).
+    slots: String,
+    /// Feature names gained at this level, joined.
+    features: String,
 }
 
 impl WikiView {
@@ -569,7 +580,61 @@ impl WikiView {
                 (r.id.kind, r.id.index.clone(), r.name.clone())
             })
             .collect();
+        // Class/subclass rows carry the 1-20 progression matrix.
+        let mut progression: Vec<ProgressRow> = match row.id.kind {
+            WikiKind::Class | WikiKind::Subclass => self
+                .corpus
+                .levels
+                .iter()
+                .filter(|l| match row.id.kind {
+                    WikiKind::Class => l.class.index == row.id.index && l.subclass.is_none(),
+                    _ => l.subclass.as_ref().is_some_and(|s| s.index == row.id.index),
+                })
+                .map(|l| {
+                    let mut slots = String::new();
+                    if let Some(sc) = &l.spellcasting {
+                        for (i, n) in [
+                            sc.spell_slots_level_1,
+                            sc.spell_slots_level_2,
+                            sc.spell_slots_level_3,
+                            sc.spell_slots_level_4,
+                            sc.spell_slots_level_5,
+                            sc.spell_slots_level_6,
+                            sc.spell_slots_level_7,
+                            sc.spell_slots_level_8,
+                            sc.spell_slots_level_9,
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            if let Some(c) = n
+                                && c > 0
+                            {
+                                if !slots.is_empty() {
+                                    slots.push(' ');
+                                }
+                                slots.push_str(&format!("{}:{c}", i + 1));
+                            }
+                        }
+                    }
+                    ProgressRow {
+                        level: l.level,
+                        prof: l.prof_bonus,
+                        slots,
+                        features: l
+                            .features
+                            .iter()
+                            .map(|f| f.name.clone())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    }
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        progression.sort_by_key(|p| p.level);
         Some(Detail {
+            progression,
             kind_label: row.id.kind.label(),
             layer: match row.id.layer {
                 SourceLayer::Srd => "SRD",
@@ -1035,6 +1100,27 @@ impl Render for WikiView {
                                     .children(
                                         d2.paragraphs.into_iter().map(|p| div().text_sm().child(p)),
                                     )
+                                    .when(!d2.progression.is_empty(), |dd| {
+                                        dd.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(0x6c_70_86))
+                                                .child("progression (pb = prof bonus)"),
+                                        )
+                                        .children(
+                                            d2.progression.into_iter().map(|p| {
+                                                let mut line =
+                                                    format!("{}   PB +{}", p.level, p.prof);
+                                                if !p.slots.is_empty() {
+                                                    line.push_str(&format!("   [{}]", p.slots));
+                                                }
+                                                if !p.features.is_empty() {
+                                                    line.push_str(&format!("   {}", p.features));
+                                                }
+                                                div().text_xs().child(line)
+                                            }),
+                                        )
+                                    })
                                     .when(links_n, |dd| {
                                         dd.child(
                                             div()
@@ -1303,6 +1389,17 @@ mod tests {
             assert_eq!(v.index.row(v.hits[v.sel]).id.kind, WikiKind::Feature);
             // Unknown names report failure and leave the view alone.
             assert!(!v.open_by_name(None, "xyzzy", cx));
+            // Class detail carries the 1-20 progression matrix.
+            assert!(v.open_by_name(Some(WikiKind::Class), "wizard", cx));
+            let d = v.selected_detail(cx).unwrap();
+            assert_eq!(d.progression.len(), 20);
+            assert_eq!(d.progression[0].level, 1);
+            assert!(d.progression[2].slots.contains("1:4"), "wizard L3 slots");
+            // Fighters don't cast; their matrix names Action Surge at 2.
+            assert!(v.open_by_name(Some(WikiKind::Class), "fighter", cx));
+            let d = v.selected_detail(cx).unwrap();
+            assert!(d.progression[1].slots.is_empty());
+            assert!(d.progression[1].features.contains("Action Surge"));
         });
     }
 
