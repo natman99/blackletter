@@ -392,75 +392,153 @@ fn grant_spell_gains(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> an
     Ok(())
 }
 
-/// Race language options: the SRD encodes them two ways — data
-/// (`race.language_options`, e.g. half-elf) or prose (a subrace's
-/// "Extra Language" trait, e.g. high elf: one pick, any race language).
-/// A selection must name a known Language; the count is capped.
+/// One language-choice slot offered by the race, subrace, or
+/// background. A restricted pool (`options_array`) constrains its
+/// picks; a `resource_list` pool (acolyte-style) accepts any known
+/// language.
+#[derive(Debug)]
+pub(crate) struct LangSlot {
+    pub source: String,
+    pub choose: usize,
+    pub pool: Option<Vec<String>>,
+}
+
+/// Language slots: the race's `language_options` (data-driven, e.g.
+/// human/half-elf), the subrace's prose "Extra Language" trait (e.g.
+/// high elf: one pick), and the background's `language_options`
+/// (e.g. acolyte: any two).
+pub(crate) fn language_slots(corpus: &Corpus, spec: &BuildSpec) -> anyhow::Result<Vec<LangSlot>> {
+    let race = find_row(&corpus.races, "race", &spec.race, |r| &r.index, |r| &r.name)?;
+    let mut slots = Vec::new();
+    if let Some(opts) = &race.language_options {
+        let pool = if opts.from.option_set_type == "options_array" && !opts.from.options.is_empty()
+        {
+            Some(
+                opts.from
+                    .options
+                    .iter()
+                    .map(|o| o.item.name.clone())
+                    .collect(),
+            )
+        } else {
+            None // resource_list: any known language (PHB variant human)
+        };
+        slots.push(LangSlot {
+            source: format!("race {}", race.name),
+            choose: usize::try_from(opts.choose).unwrap_or(0),
+            pool,
+        });
+    }
+    if let Some(want) = &spec.subrace {
+        let s = find_row(&corpus.subraces, "subrace", want, |s| &s.index, |s| &s.name)?;
+        if s.racial_traits.iter().any(|t| t.index == "extra-language") {
+            slots.push(LangSlot {
+                source: format!("subrace {}", s.name),
+                choose: 1,
+                pool: None,
+            });
+        }
+    }
+    let b = find_row(
+        &corpus.backgrounds,
+        "background",
+        &spec.background,
+        |b| &b.index,
+        |b| &b.name,
+    )?;
+    {
+        if let Some(opts) = &b.language_options {
+            let pool = match opts.from.as_ref() {
+                Some(set) if set.set_type == "options_array" && !set.options.is_empty() => Some(
+                    set.options
+                        .iter()
+                        .filter_map(|o| o.item.as_ref().map(|i| i.name.clone()))
+                        .collect(),
+                ),
+                _ => None,
+            };
+            slots.push(LangSlot {
+                source: format!("background {}", b.name),
+                choose: usize::try_from(opts.choose).unwrap_or(0),
+                pool,
+            });
+        }
+    }
+    Ok(slots)
+}
+
+/// Resolve a spec's language picks against the available slots: the
+/// picks must fill every slot exactly, name known languages, and
+/// satisfy each restricted pool. Anything unresolvable is a hard error
+/// naming the slots — the verification signal for "can blackletter
+/// express this build?".
+pub(crate) fn resolve_languages(
+    slots: &[LangSlot],
+    wants: &[String],
+) -> anyhow::Result<Vec<Language>> {
+    let total: usize = slots.iter().map(|s| s.choose).sum();
+    if wants.len() != total {
+        bail!(
+            "language slots total {total} ({}); spec gives {}",
+            slots
+                .iter()
+                .map(|s| format!("{}: {}", s.source, s.choose))
+                .collect::<Vec<_>>()
+                .join(", "),
+            wants.len()
+        );
+    }
+    let mut langs = Vec::new();
+    for w in wants {
+        let Ok(lang) = Language::from_str(w) else {
+            let known: Vec<String> = slots
+                .iter()
+                .filter_map(|s| s.pool.as_ref())
+                .flatten()
+                .cloned()
+                .collect();
+            if known.is_empty() {
+                bail!("no language match for {w:?}");
+            }
+            bail!("no language match for {w:?}; options: {}", known.join(", "));
+        };
+        langs.push(lang);
+    }
+    // Restricted pools must be satisfiable from the picks.
+    let mut spare = langs.clone();
+    for slot in slots.iter().filter(|s| s.pool.is_some()) {
+        let pool = slot.pool.clone().unwrap_or_default();
+        let hits: Vec<Language> = spare
+            .iter()
+            .filter(|l| pool.contains(&l.to_string()))
+            .cloned()
+            .collect();
+        if hits.len() < slot.choose {
+            bail!(
+                "slot {} needs {} language(s) from [{}]; spec gives {} of them ({})",
+                slot.source,
+                slot.choose,
+                pool.join(", "),
+                hits.len(),
+                wants.join(", "),
+            );
+        }
+        for h in hits.iter().take(slot.choose) {
+            if let Some(p) = spare.iter().position(|l| l == h) {
+                spare.remove(p);
+            }
+        }
+    }
+    Ok(langs)
+}
+
 fn apply_languages(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> anyhow::Result<()> {
     if spec.choices.languages.is_empty() {
         return Ok(());
     }
-    let race = find_row(&corpus.races, "race", &spec.race, |r| &r.index, |r| &r.name)?;
-    let subrace = spec
-        .subrace
-        .as_ref()
-        .map(|want| find_row(&corpus.subraces, "subrace", want, |s| &s.index, |s| &s.name))
-        .transpose()?;
-    // Data-driven choice from the race row...
-    if let Some(opts) = &race.language_options {
-        let choose = usize::try_from(opts.choose).unwrap_or(0);
-        if spec.choices.languages.len() > choose {
-            bail!(
-                "race {} offers {choose} extra language(s); spec gives {}",
-                race.name,
-                spec.choices.languages.len()
-            );
-        }
-        for want in &spec.choices.languages {
-            let lang = Language::from_str(want).unwrap_or(Language::Other(want.clone()));
-            if matches!(lang, Language::Other(_)) {
-                let known: Vec<String> = opts
-                    .from
-                    .options
-                    .iter()
-                    .map(|o| format!("{} ({})", o.item.name, o.item.index))
-                    .collect();
-                bail!(
-                    "no language match for {want:?}; race {} options: {}",
-                    race.name,
-                    known.join(", ")
-                );
-            }
-            if !c.languages.languages.contains(&lang) {
-                c.languages.languages.push(lang);
-            }
-        }
-        return Ok(());
-    }
-    // ...or the subrace's prose "Extra Language" trait: one pick.
-    let extra_lang =
-        subrace.is_some_and(|s| s.racial_traits.iter().any(|t| t.index == "extra-language"));
-    if !extra_lang {
-        bail!(
-            "race {} offers no language choices; its fixed languages are: {}",
-            race.name,
-            race.languages
-                .iter()
-                .map(|l| l.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-    }
-    if spec.choices.languages.len() > 1 {
-        bail!(
-            "subrace offers 1 extra language; spec gives {}",
-            spec.choices.languages.len()
-        );
-    }
-    for want in &spec.choices.languages {
-        let Ok(lang) = Language::from_str(want) else {
-            bail!("no language match for {want:?}")
-        };
+    let slots = language_slots(corpus, spec)?;
+    let langs = resolve_languages(&slots, &spec.choices.languages)?;
+    for lang in langs {
         if !c.languages.languages.contains(&lang) {
             c.languages.languages.push(lang);
         }
@@ -1052,6 +1130,33 @@ mod tests {
     }
 
     #[test]
+    fn background_language_slots_must_be_filled() {
+        // Acolyte grants two extra languages on top of the race slot;
+        // a spec that underfills is a hard error naming every slot.
+        let mut s = spec(
+            r#"{
+            "name": "Borri",
+            "race": "human",
+            "background": "acolyte",
+            "classes": [{"class": "fighter", "levels": 1}],
+            "scores": {"str": 16, "dex": 14, "con": 14, "int": 10, "wis": 12, "cha": 10},
+            "choices": {
+                "skills": ["athletics", "intimidation"],
+                "languages": ["draconic"],
+                "equipment": ["chain-mail", "longsword", "handaxe", "explorers-pack"]
+            },
+            "progression": {"hp": "fixed"}
+        }"#,
+        );
+        let _ = &mut s;
+        let e = execute_build(&test_corpus(), &s, None)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("language slots total 3"), "{e}");
+        assert!(e.contains("background Acolyte: 2"), "{e}");
+    }
+
+    #[test]
     fn champion_fighter_with_feat_and_human_language_choice() {
         let s = spec(
             r#"{
@@ -1062,7 +1167,7 @@ mod tests {
             "scores": {"str": 16, "dex": 14, "con": 14, "int": 10, "wis": 12, "cha": 10},
             "choices": {
                 "skills": ["athletics", "intimidation"],
-                "languages": ["draconic"],
+                "languages": ["draconic", "thieves' cant", "undercommon"],
                 "equipment": ["chain-mail", "longsword", "handaxe", "explorers-pack"]
             },
             "progression": {"hp": "fixed", "levels": [{"level": 4, "feat": "grappler"}]}
@@ -1080,6 +1185,9 @@ mod tests {
         assert!(c.has_grant("Grappler"));
         assert_eq!(c.level_grants.len(), 3);
         assert!(c.languages.languages.contains(&Language::Draconic));
+        // Acolyte's two extra slots land alongside the race pick.
+        assert!(c.languages.languages.contains(&Language::ThievesCant));
+        assert!(c.languages.languages.contains(&Language::Undercommon));
         assert!(c.proficiencies.armor.bits() != 0, "fighter armor profs");
     }
 

@@ -216,9 +216,6 @@ fn expand_set(set: &mut OptionSet, categories: &[EquipmentCategory]) {
 
 #[cfg(all(test, feature = "serde"))]
 mod tests {
-    use super::*;
-
-    #[cfg(feature = "serde")]
     #[test]
     fn srd_multiple_groups_spelled_items_flatten() {
         // The SRD's fighter prompt "(a) a light crossbow and 20 bolts

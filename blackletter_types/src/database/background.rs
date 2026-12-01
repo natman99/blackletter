@@ -34,6 +34,12 @@ pub struct LanguageOptions {
     pub choose: i64,
     #[serde(rename = "type")]
     pub kind: String,
+    /// The pool the picks come from: `options_array` restricts to the
+    /// listed languages; `resource_list` (e.g. acolyte) accepts any
+    /// known language.
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub from: Option<crate::database::options::OptionSet>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]

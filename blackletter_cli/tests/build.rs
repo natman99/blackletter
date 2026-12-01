@@ -15,7 +15,7 @@ const ZARA: &str = r#"{
   "scores": {"str": 8, "dex": 12, "con": 14, "int": 16, "wis": 13, "cha": 10},
   "choices": {
     "skills": ["arcana", "history"],
-    "languages": ["elven"],
+    "languages": ["elven", "infernal", "celestial"],
     "equipment": ["quarterstaff", "component-pouch", "scholars-pack"]
   },
   "spells": {

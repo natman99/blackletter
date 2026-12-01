@@ -161,10 +161,19 @@ on Levels/feature rows) plus more scraping. Deferred by decision — the engine'
 
 - **GUI level-up flow does not apply `HealthBonusPerLevel` feats** (Tough) to max HP;
   only the CLI executor does. The GUI got the subclass-grant fix, not the health sync.
-- **Background languages are not modeled.** Acolyte/Charlatan-style extra languages
-  (`language_options: null`, prose `language_desc`) can't be granted; spec `languages`
-  are validated against the RACE's extra-language count only. The TTB cleric/bard
-  builds silently lost one language each.
+- ~~**Background languages are not modeled.**~~ **FIXED (engine):** language
+  resolution now collects SLOTS from race `language_options`, the subrace's
+  extra-language trait, and background `language_options`; a non-empty spec
+  selection must fill every slot exactly, and restricted pools (`options_array`)
+  must be satisfiable from the picks. `resource_list` pools accept any known
+  language. Corpus side: custom-charlatan (2), custom-guild-artisan (1), and
+  custom-shadow-touched (1) rows gained `language_options`; all 13 specs now
+  carry the articles' full language lists (cleric prints Common, Infernal,
+  Abyssal, Primordial — matches the article).
+- **human-variant race row had the wrong language pool.** It copied the SRD
+  standard-human restricted list, but the PHB variant human's extra language is
+  "of your choice" — the ranger article's Elvish pick failed the pool lint.
+  Corpus row switched to `resource_list` (any).
 - ~~**AC is not computed from equipment.**~~ **FIXED (engine):** armor rows now
   synthesize an `Effect::ArmorClassBase{base, dex_cap}` Feature on the `Item`
   (shield → `Effect::AcBonus(2)`), starting-equipment armor/shields arrive equipped,

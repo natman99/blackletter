@@ -5,10 +5,7 @@
 //! so a bad spec surfaces its whole error list in one run (the
 //! build-verification loop iterates on specs, not on patience).
 
-use std::str::FromStr;
-
 use crate::database::corpus::Corpus;
-use crate::language::Language;
 use crate::sheet::Score;
 use crate::sheet::class::ClassType;
 use crate::sheet::levelup::plan_level_up;
@@ -25,12 +22,12 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
         &mut errs,
         super::execute::find_row(&corpus.races, "race", &spec.race, |r| &r.index, |r| &r.name),
     );
-    let subrace = spec.subrace.as_deref().map(|want| {
+    if let Some(want) = spec.subrace.as_deref() {
         check(
             &mut errs,
             super::execute::find_row(&corpus.subraces, "subrace", want, |s| &s.index, |s| &s.name),
-        )
-    });
+        );
+    }
     check(
         &mut errs,
         super::execute::find_row(
@@ -145,7 +142,7 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
             }
         }
 
-        validate_languages(corpus, race, subrace.flatten(), spec, &mut errs);
+        validate_languages(corpus, spec, &mut errs);
     }
 
     // ---- equipment + proficiency prompts (first class, like spec_to_draft) ----
@@ -487,54 +484,15 @@ fn check_subclass(
     }
 }
 
-fn validate_languages(
-    corpus: &Corpus,
-    race: &crate::database::race::Race,
-    subrace: Option<&crate::database::race::DatabaseSubrace>,
-    spec: &BuildSpec,
-    errs: &mut Vec<String>,
-) {
+fn validate_languages(corpus: &Corpus, spec: &BuildSpec, errs: &mut Vec<String>) {
     if spec.choices.languages.is_empty() {
         return;
     }
-    if let Some(opts) = &race.language_options {
-        let choose = usize::try_from(opts.choose).unwrap_or(0);
-        if spec.choices.languages.len() > choose {
-            errs.push(format!(
-                "race {} offers {choose} extra language(s); spec gives {}",
-                race.name,
-                spec.choices.languages.len()
-            ));
-        }
-        for want in &spec.choices.languages {
-            if matches!(
-                Language::from_str(want).unwrap_or(Language::Other(want.clone())),
-                Language::Other(_)
-            ) {
-                errs.push(format!("no language match for {want:?}"));
-            }
-        }
-        return;
+    // Row-resolution problems are reported by the caller's own lookups;
+    // only slot arithmetic and pool satisfaction are added here.
+    if let Ok(slots) = super::execute::language_slots(corpus, spec)
+        && let Err(e) = super::execute::resolve_languages(&slots, &spec.choices.languages)
+    {
+        errs.push(e.to_string());
     }
-    let extra =
-        subrace.is_some_and(|s| s.racial_traits.iter().any(|t| t.index == "extra-language"));
-    if !extra {
-        errs.push(format!(
-            "race {} offers no language choices; spec gives {:?}",
-            race.name, spec.choices.languages
-        ));
-        return;
-    }
-    if spec.choices.languages.len() > 1 {
-        errs.push(format!(
-            "subrace offers 1 extra language; spec gives {}",
-            spec.choices.languages.len()
-        ));
-    }
-    for want in &spec.choices.languages {
-        if Language::from_str(want).is_err() {
-            errs.push(format!("no language match for {want:?}"));
-        }
-    }
-    let _ = corpus;
 }
