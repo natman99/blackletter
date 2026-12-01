@@ -61,7 +61,7 @@ fn one_run_lists_every_spec_problem() {
     for want in [
         "necromancy",          // subclass not offered / unknown to SRD corpus
         "polearm-master",      // feat not in corpus
-        "expects 4 cantrip",   // cantrip total short by one
+        "expect 4 cantrip",    // cantrip total short by one
         "bagpipes",            // equipment pick matches no prompt
         "nonexistent-feature", // named feature unknown
         "ASI",                 // level 4 grants an ASI the spec never allocates

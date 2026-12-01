@@ -301,89 +301,139 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
     // ---- per-class progression walk (mirrors the executor's loop) ----
     let con_mod = spec.scores.get("con").copied().unwrap_or(10) - 10;
     let mut char_level: i64 = 1;
-    for (pos, entry) in spec.classes.iter().enumerate() {
+    let seq: Vec<usize> = match super::execute::level_sequence(spec) {
+        Ok(s) => s,
+        Err(e) => {
+            errs.push(e.to_string());
+            Vec::new()
+        }
+    };
+    let mut class_level = vec![0i64; spec.classes.len()];
+    if !spec.classes.is_empty() {
+        class_level[0] = 1;
+        // L1 subclass prompt for the first class (plans start at 2).
+        if let Some(class) = classes[0] {
+            let ct: ClassType = class
+                .index
+                .parse()
+                .unwrap_or(ClassType::Other(class.index.clone()));
+            if let Some(plan) = plan_level_up(corpus, &ct, 0, None, con_mod)
+                && !plan.subclass_options.is_empty()
+            {
+                check_subclass(
+                    &mut errs,
+                    class,
+                    subclasses[0].flatten(),
+                    1,
+                    &plan.subclass_options,
+                );
+            }
+        }
+    }
+    for &pos in &seq {
         let Some(class) = classes[pos] else { continue };
         let sub = subclasses[pos].flatten();
         let ct: ClassType = class
             .index
             .parse()
             .unwrap_or(ClassType::Other(class.index.clone()));
-
-        // L1 subclass prompt (the while loop below plans from level 2).
-        if let Some(plan) = plan_level_up(corpus, &ct, 0, None, con_mod)
-            && !plan.subclass_options.is_empty()
-        {
-            check_subclass(&mut errs, class, sub, 1, &plan.subclass_options);
-        }
-
-        for cur in 1..entry.levels {
-            let Some(plan) =
-                plan_level_up(corpus, &ct, cur, sub.map(|s| s.index.as_str()), con_mod)
-            else {
-                errs.push(format!(
-                    "no Levels row for {} level {}",
-                    class.index,
-                    cur + 1
-                ));
-                break;
-            };
-            char_level += 1;
-            if !plan.subclass_options.is_empty() {
-                check_subclass(
-                    &mut errs,
-                    class,
-                    sub,
-                    plan.new_level,
-                    &plan.subclass_options,
-                );
+        if class_level[pos] == 0 {
+            // Class-entry occurrence: L1 prompt only, no plan/ASI check;
+            // the entry itself consumes a character level.
+            class_level[pos] = 1;
+            if let Some(plan) = plan_level_up(corpus, &ct, 0, None, con_mod)
+                && !plan.subclass_options.is_empty()
+            {
+                check_subclass(&mut errs, class, sub, 1, &plan.subclass_options);
             }
-            let lc = spec
+            if let Some(lc) = spec
                 .progression
                 .levels
                 .iter()
-                .find(|l| l.level == char_level);
-            if plan.asi_points > 0 {
-                let Some(lc) = lc else {
-                    errs.push(format!(
-                        "level {char_level} grants an ASI — the spec must give feat or asi for it"
-                    ));
-                    continue;
-                };
-                if lc.asi.is_empty() && lc.feat.is_none() {
-                    errs.push(format!(
-                        "level {char_level} grants an ASI but the spec allocates neither asi nor feat"
-                    ));
-                }
-            } else if lc.is_some_and(|l| l.features.is_empty()) {
+                .find(|l| l.level == char_level + 1)
+                && (lc.feat.is_some() || !lc.asi.is_empty())
+            {
                 errs.push(format!(
-                    "spec gives a progression entry for level {char_level} but {} level {} \
-                     grants no ASI/feat",
-                    class.name, plan.new_level
+                    "spec gives feat/asi at level {} but that is where {} is \
+                     entered (class level 1 grants no ASI/feat)",
+                    char_level + 1,
+                    class.name
                 ));
             }
+            char_level += 1;
+            continue;
         }
-        // char_level tracks the running CHARACTER level across entries,
-        // exactly like the executor: each gained class level increments.
+        let cur = class_level[pos];
+        let Some(plan) = plan_level_up(corpus, &ct, cur, sub.map(|s| s.index.as_str()), con_mod)
+        else {
+            errs.push(format!(
+                "no Levels row for {} level {}",
+                class.index,
+                cur + 1
+            ));
+            continue;
+        };
+        class_level[pos] += 1;
+        char_level += 1;
+        if !plan.subclass_options.is_empty() {
+            check_subclass(
+                &mut errs,
+                class,
+                sub,
+                plan.new_level,
+                &plan.subclass_options,
+            );
+        }
+        let lc = spec
+            .progression
+            .levels
+            .iter()
+            .find(|l| l.level == char_level);
+        if plan.asi_points > 0 {
+            let Some(lc) = lc else {
+                errs.push(format!(
+                    "level {char_level} grants an ASI — the spec must give feat or asi for it"
+                ));
+                continue;
+            };
+            if lc.asi.is_empty() && lc.feat.is_none() {
+                errs.push(format!(
+                    "level {char_level} grants an ASI but the spec allocates neither asi nor feat"
+                ));
+            }
+        } else if lc.is_some_and(|l| l.features.is_empty()) {
+            errs.push(format!(
+                "spec gives a progression entry for level {char_level} but {} level {} \
+                 grants no ASI/feat",
+                class.name, plan.new_level
+            ));
+        }
     }
 
-    // ---- spell totals + list membership (mirrors grant_spell_gains) ----
+    // ---- spell totals + list membership (mirrors grant_spell_gains:
+    // positional per-entry slices, totals summed across the stack) ----
+    struct Expect {
+        class_name: String,
+        class_index: String,
+        cantrips: usize,
+        known: usize,
+    }
+    let mut plan: Vec<Expect> = Vec::new();
     for (pos, entry) in spec.classes.iter().enumerate() {
         let Some(class) = classes[pos] else {
             continue;
         };
-        if matches!(class.index.as_str(), "cleric" | "druid") {
-            continue; // full-list prepared casters: picks are inert
-        }
+        let full_list = matches!(class.index.as_str(), "cleric" | "druid");
         let prompts = super::spell_prompts(corpus, &class.index);
         let p_cantrips = prompts
             .iter()
             .find(|(p, _)| *p == SpellPrompt::Cantrips)
-            .map(|(_, n)| *n)
+            .map(|(_, n)| usize::try_from(*n).unwrap_or(0))
             .unwrap_or(0);
         let p_known = prompts
             .iter()
             .find(|(p, _)| *p == SpellPrompt::Known)
-            .map(|(_, n)| *n)
+            .map(|(_, n)| usize::try_from(*n).unwrap_or(0))
             .unwrap_or(0);
         let is_wizard = class.index == "wizard";
         let sc_last = corpus
@@ -391,39 +441,70 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
             .and_then(|r| r.spellcasting.as_ref())
             .cloned()
             .unwrap_or_default();
-        let expect_cantrips =
-            usize::try_from(sc_last.cantrips_known.unwrap_or(p_cantrips as i32)).unwrap_or(0);
-        let expect_known = match sc_last.spells_known {
-            Some(n) => usize::try_from(n).unwrap_or(0),
-            None if is_wizard => 6 + 2 * (entry.levels as usize - 1),
-            None => p_known,
+        let cantrips = usize::try_from(sc_last.cantrips_known.unwrap_or(p_cantrips as i32))
+            .unwrap_or(p_cantrips);
+        let known = if full_list {
+            0
+        } else {
+            match sc_last.spells_known {
+                Some(n) => usize::try_from(n).unwrap_or(0),
+                None if is_wizard => 6 + 2 * (entry.levels as usize - 1),
+                None => p_known,
+            }
         };
-        if expect_cantrips == 0 && expect_known == 0 {
+        if cantrips == 0 && known == 0 {
             continue;
         }
-        if spec.spells.cantrips.len() != expect_cantrips {
-            errs.push(format!(
-                "{} {} expects {expect_cantrips} cantrip(s) by level {}, spec gives {}: {:?}",
-                class.name,
-                entry.levels,
-                entry.levels,
-                spec.spells.cantrips.len(),
-                spec.spells.cantrips
-            ));
-        }
-        if spec.spells.known.len() < expect_known
-            || (!is_wizard && spec.spells.known.len() != expect_known)
-        {
-            errs.push(format!(
-                "{} {} expects {expect_known} spell(s) known by level {}, spec gives {}: {:?}",
-                class.name,
-                entry.levels,
-                entry.levels,
-                spec.spells.known.len(),
-                spec.spells.known
-            ));
-        }
-        for want in &spec.spells.cantrips {
+        plan.push(Expect {
+            class_name: class.name.clone(),
+            class_index: class.index.clone(),
+            cantrips,
+            known,
+        });
+    }
+    let total_cantrips: usize = plan.iter().map(|e| e.cantrips).sum();
+    let total_known: usize = plan.iter().map(|e| e.known).sum();
+    let any_wizard = plan.iter().any(|e| e.class_index == "wizard");
+    if spec.spells.cantrips.len() != total_cantrips {
+        errs.push(format!(
+            "spell picks expect {total_cantrips} cantrip(s) across the class \
+             stack ({}), spec gives {}: {:?}",
+            plan.iter()
+                .map(|e| format!("{} {}", e.class_name, e.cantrips))
+                .collect::<Vec<_>>()
+                .join(", "),
+            spec.spells.cantrips.len(),
+            spec.spells.cantrips
+        ));
+    }
+    if spec.spells.known.len() < total_known
+        || (!any_wizard && spec.spells.known.len() != total_known)
+    {
+        errs.push(format!(
+            "spell picks expect {total_known} known spell(s) across the class \
+             stack ({}), spec gives {}: {:?}",
+            plan.iter()
+                .map(|e| format!("{} {}", e.class_name, e.known))
+                .collect::<Vec<_>>()
+                .join(", "),
+            spec.spells.known.len(),
+            spec.spells.known
+        ));
+    }
+    // Slice membership (lengths may be off per the errors above; the
+    // slices clamp). Each entry's slice must belong to that class.
+    let mut off_c = 0usize;
+    let mut off_k = 0usize;
+    for e in &plan {
+        let c_slice = spec
+            .spells
+            .cantrips
+            .get(off_c..off_c + e.cantrips)
+            .unwrap_or(&[]);
+        let k_slice = spec.spells.known.get(off_k..off_k + e.known).unwrap_or(&[]);
+        off_c += e.cantrips;
+        off_k += e.known;
+        for want in c_slice {
             if let Some(db) = check(
                 &mut errs,
                 super::execute::find_row(&corpus.spells, "spell", want, |s| &s.index, |s| &s.name),
@@ -435,7 +516,7 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
                 ));
             }
         }
-        for want in &spec.spells.known {
+        for want in k_slice {
             let Some(db) = check(
                 &mut errs,
                 super::execute::find_row(&corpus.spells, "spell", want, |s| &s.index, |s| &s.name),
@@ -443,13 +524,13 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
                 continue;
             };
             if !corpus
-                .class_spell_list(&class.index, db.level)
+                .class_spell_list(&e.class_index, db.level)
                 .iter()
                 .any(|s| s.index == db.index)
             {
                 errs.push(format!(
                     "spell {} (level {}) is not on the {} spell list",
-                    db.name, db.level, class.name
+                    db.name, db.level, e.class_name
                 ));
             }
         }

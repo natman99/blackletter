@@ -605,6 +605,15 @@ pub struct Progression {
     /// Missing entries are errors — the spec must state every ASI.
     #[serde(default)]
     pub levels: Vec<LevelChoice>,
+    /// Optional per-level class sequence for interleaved multiclass
+    /// progressions: one class name per character level from 2 to the
+    /// total, naming which `classes` entry gains that level. The first
+    /// mention of a non-first entry is where that class is ENTERED
+    /// (prereq gate, reduced proficiencies, level-1 features). Counts
+    /// must match the entries' `levels`; the default is contiguous
+    /// blocks in entry order.
+    #[serde(default)]
+    pub level_order: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -715,6 +724,57 @@ impl BuildSpec {
                     bad.push(format!(
                         "progression level {}: asi points sum to {sum}, must be 2",
                         lc.level
+                    ));
+                }
+            }
+        }
+        // Duplicate class entries: the sheet's class list can't tell two
+        // entries of the same class apart, so dips must be one entry.
+        {
+            let mut seen = std::collections::BTreeSet::new();
+            for (i, c) in self.classes.iter().enumerate() {
+                if !seen.insert(c.class.to_lowercase()) {
+                    bad.push(format!("classes[{i}]: duplicate class entry {:?}", c.class));
+                }
+            }
+        }
+        if let Some(order) = &self.progression.level_order {
+            if order.len() as i64 != total - 1 {
+                bad.push(format!(
+                    "progression.level_order has {} entries, must be one per \
+                     character level 2..={total} ({})",
+                    order.len(),
+                    total - 1
+                ));
+            }
+            let mut counts = vec![0usize; self.classes.len()];
+            for (lvl, name) in order.iter().enumerate() {
+                match self
+                    .classes
+                    .iter()
+                    .position(|c| c.class.eq_ignore_ascii_case(name))
+                {
+                    None => bad.push(format!(
+                        "level_order for character level {}: {name:?} matches no \
+                         classes entry ({})",
+                        lvl + 2,
+                        self.classes
+                            .iter()
+                            .map(|c| c.class.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+                    Some(pos) => counts[pos] += 1,
+                }
+            }
+            for (pos, c) in self.classes.iter().enumerate() {
+                // Entry 0's level 1 is the character's own level 1; every
+                // other entry's first level_order mention IS its entry.
+                let want = c.levels - if pos == 0 { 1 } else { 0 };
+                if counts[pos] as i64 != want {
+                    bad.push(format!(
+                        "level_order gives {:?} {} level(s), entry says {want}",
+                        c.class, counts[pos]
                     ));
                 }
             }

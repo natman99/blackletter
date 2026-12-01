@@ -272,6 +272,26 @@ pub fn spec_to_draft(corpus: &Corpus, spec: &BuildSpec) -> anyhow::Result<Draft>
 /// Validate the spec's total spell counts against the class stack's
 /// Levels-row progression, then grant the beyond-level-1 picks.
 fn grant_spell_gains(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> anyhow::Result<()> {
+    // The spec's spell lists are POSITIONAL across the class stack:
+    // entry 0's picks first (its level-1 prompt picks leading, already
+    // granted by build_character), then entry 1's, and so on. Expected
+    // totals: the Levels rows carry CUMULATIVE columns
+    // (cantrips_known/spells_known at the class's final level). The
+    // wizard's spellbook gains are SRD PROSE ("add two spells",
+    // Wiki/02 classes.md), not a column, so wizard is special-cased
+    // like spell_prompts. Full-list prepared casters (cleric/druid)
+    // take cantrip picks but no known picks (the class list lands
+    // prepared).
+    struct EntryCasting<'a> {
+        pos: usize,
+        class: &'a crate::database::class::DatabaseClass,
+        cantrips: usize,
+        known: usize,
+        p_cantrips: usize,
+        p_known: usize,
+        is_wizard: bool,
+    }
+    let mut plan: Vec<EntryCasting<'_>> = Vec::new();
     for (pos, entry) in spec.classes.iter().enumerate() {
         let class = find_row(
             &corpus.classes,
@@ -280,25 +300,17 @@ fn grant_spell_gains(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> an
             |cl| &cl.index,
             |cl| &cl.name,
         )?;
-        // Full-list prepared casters get everything; picks are inert.
-        if matches!(class.index.as_str(), "cleric" | "druid") {
-            continue;
-        }
-        // Expected totals: the Levels rows carry CUMULATIVE columns
-        // (cantrips_known/spells_known at the class's final level). The
-        // wizard's spellbook gains are SRD PROSE ("add two spells",
-        // Wiki/02 classes.md), not a column, so wizard is special-cased
-        // like spell_prompts.
+        let full_list = matches!(class.index.as_str(), "cleric" | "druid");
         let prompts = super::spell_prompts(corpus, &class.index);
         let p_cantrips = prompts
             .iter()
             .find(|(p, _)| *p == SpellPrompt::Cantrips)
-            .map(|(_, n)| *n)
+            .map(|(_, n)| usize::try_from(*n).unwrap_or(0))
             .unwrap_or(0);
         let p_known = prompts
             .iter()
             .find(|(p, _)| *p == SpellPrompt::Known)
-            .map(|(_, n)| *n)
+            .map(|(_, n)| usize::try_from(*n).unwrap_or(0))
             .unwrap_or(0);
         let is_wizard = class.index == "wizard";
         let sc_last = corpus
@@ -306,59 +318,79 @@ fn grant_spell_gains(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> an
             .and_then(|r| r.spellcasting.as_ref())
             .cloned()
             .unwrap_or_default();
-        let expect_cantrips =
-            usize::try_from(sc_last.cantrips_known.unwrap_or(p_cantrips as i32)).unwrap_or(0);
-        let expect_known = match sc_last.spells_known {
-            Some(n) => usize::try_from(n).unwrap_or(0),
-            None if is_wizard => 6 + 2 * (entry.levels as usize - 1),
-            None => p_known,
+        let cantrips = usize::try_from(sc_last.cantrips_known.unwrap_or(p_cantrips as i32))
+            .unwrap_or(p_cantrips);
+        let known = if full_list {
+            0
+        } else {
+            match sc_last.spells_known {
+                Some(n) => usize::try_from(n).unwrap_or(0),
+                None if is_wizard => 6 + 2 * (entry.levels as usize - 1),
+                None => p_known,
+            }
         };
-        if expect_cantrips == 0 && expect_known == 0 {
+        if cantrips == 0 && known == 0 {
             // Martial/adventurer class with no spellcasting progression:
             // the spec's spell lists belong to another entry.
             continue;
         }
-        if spec.spells.cantrips.len() != expect_cantrips {
-            bail!(
-                "{} {} expects {expect_cantrips} cantrip(s) by level {}, spec gives {}: {:?}",
-                class.name,
-                entry.levels,
-                entry.levels,
-                spec.spells.cantrips.len(),
-                spec.spells.cantrips
-            );
-        }
-        // Wizards may exceed the minimum (spellbook copies are legal);
-        // other known-casters must match the column exactly.
-        if spec.spells.known.len() < expect_known {
-            bail!(
-                "{} {} expects {expect_known} spell(s) known by level {}, spec gives {}: {:?}",
-                class.name,
-                entry.levels,
-                entry.levels,
-                spec.spells.known.len(),
-                spec.spells.known
-            );
-        }
-        if !is_wizard && spec.spells.known.len() != expect_known {
-            bail!(
-                "{} {} expects exactly {expect_known} spell(s) known by level {}, spec gives {}: {:?}",
-                class.name,
-                entry.levels,
-                entry.levels,
-                spec.spells.known.len(),
-                spec.spells.known
-            );
-        }
-        // Grant the beyond-level-1 picks. Level-1 picks are already on
-        // the sheet from build_character for the FIRST class; a later
-        // multiclass entry's level-1 picks land here too.
-        let prepared = !is_wizard;
-        let skip = if pos == 0 { p_known } else { 0 };
-        for want in spec.spells.known.iter().skip(skip) {
+        plan.push(EntryCasting {
+            pos,
+            class,
+            cantrips,
+            known,
+            p_cantrips,
+            p_known,
+            is_wizard,
+        });
+    }
+    let total_cantrips: usize = plan.iter().map(|e| e.cantrips).sum();
+    let total_known: usize = plan.iter().map(|e| e.known).sum();
+    let any_wizard = plan.iter().any(|e| e.is_wizard);
+    if spec.spells.cantrips.len() != total_cantrips {
+        bail!(
+            "spell picks expect {total_cantrips} cantrip(s) across the class \
+             stack ({}), spec gives {}: {:?}",
+            plan.iter()
+                .map(|e| format!("{} {}", e.class.name, e.cantrips))
+                .collect::<Vec<_>>()
+                .join(", "),
+            spec.spells.cantrips.len(),
+            spec.spells.cantrips
+        );
+    }
+    // Wizards may exceed the minimum (spellbook copies are legal);
+    // otherwise the known total must match exactly.
+    if spec.spells.known.len() < total_known
+        || (!any_wizard && spec.spells.known.len() != total_known)
+    {
+        bail!(
+            "spell picks expect {total_known} known spell(s) across the class \
+             stack ({}), spec gives {}: {:?}",
+            plan.iter()
+                .map(|e| format!("{} {}", e.class.name, e.known))
+                .collect::<Vec<_>>()
+                .join(", "),
+            spec.spells.known.len(),
+            spec.spells.known
+        );
+    }
+    // Grant per-entry slices. Entry 0's level-1 prompt picks are
+    // already on the sheet from build_character; every other entry's
+    // level-1 picks land here.
+    let mut off_c = 0usize;
+    let mut off_k = 0usize;
+    for e in &plan {
+        let k_slice = &spec.spells.known[off_k..off_k + e.known];
+        let c_slice = &spec.spells.cantrips[off_c..off_c + e.cantrips];
+        off_k += e.known;
+        off_c += e.cantrips;
+        let prepared = !e.is_wizard;
+        let skip = if e.pos == 0 { e.p_known } else { 0 };
+        for want in k_slice.iter().skip(skip) {
             let db = find_row(&corpus.spells, "spell", want, |s| &s.index, |s| &s.name)?;
             if !corpus
-                .class_spell_list(&class.index, db.level)
+                .class_spell_list(&e.class.index, db.level)
                 .iter()
                 .any(|s| s.index == db.index)
             {
@@ -366,16 +398,16 @@ fn grant_spell_gains(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> an
                     "spell {} (level {}) is not on the {} spell list",
                     db.name,
                     db.level,
-                    class.name
+                    e.class.name
                 );
             }
             let mut sp = Spell::try_from_database(db.clone(), c)?;
             sp.prepared = prepared;
             c.spells.spells.insert(sp.name.clone(), sp);
         }
-        // Cantrip gains beyond the level-1 prompt (always prepared).
-        let skip_c = if pos == 0 { p_cantrips } else { 0 };
-        for want in spec.spells.cantrips.iter().skip(skip_c) {
+        // Cantrips are always prepared.
+        let skip_c = if e.pos == 0 { e.p_cantrips } else { 0 };
+        for want in c_slice.iter().skip(skip_c) {
             let db = find_row(&corpus.spells, "spell", want, |s| &s.index, |s| &s.name)?;
             if db.level != 0 {
                 bail!(
@@ -632,6 +664,106 @@ fn apply_named_features(
     Ok(())
 }
 
+/// Resolve a class entry's level-1 subclass prompt (Warlock's
+/// Otherworldly Patron, Cleric's Divine Domain): the level-up plans
+/// start at level 2, so an L1 prompt must be resolved at entry or the
+/// subclass features never land. Idempotent: build_character may
+/// already have set the subclass for the first class, but it does not
+/// grant the subclass's L1 features.
+fn resolve_l1_subclass(
+    corpus: &Corpus,
+    c: &mut Character,
+    pos: usize,
+    row: &crate::database::class::DatabaseClass,
+    subclass: Option<&crate::database::subclass::DatabaseSubclass>,
+) -> anyhow::Result<()> {
+    let l1_plan = plan_level_up(
+        corpus,
+        &c.classes.classes[pos].class,
+        0,
+        None,
+        c.ability_modifier_for(Score::Con),
+    );
+    if let Some(p) = l1_plan
+        && !p.subclass_options.is_empty()
+    {
+        match subclass {
+            Some(s) => {
+                if !p.subclass_options.iter().any(|(i, _)| *i == s.index) {
+                    bail!(
+                        "{} is not a subclass option for {} at level 1 (options: {})",
+                        s.name,
+                        row.name,
+                        p.subclass_options
+                            .iter()
+                            .map(|(_, n)| n.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                }
+                if c.classes.classes[pos].subclass.is_empty() {
+                    c.classes.classes[pos].subclass = s.index.clone();
+                }
+                c.grant_subclass_features(pos, corpus, &row.index, &s.index, 1);
+                if let Err(missing) = c.grant_subclass_spells(corpus, &s.index, 1) {
+                    bail!(
+                        "{} {} expanded spell(s) missing from the corpus: {}",
+                        row.name,
+                        s.name,
+                        missing.join(", ")
+                    );
+                }
+            }
+            None => bail!(
+                "level 1 requires a subclass choice for {} (options: {})",
+                row.name,
+                p.subclass_options
+                    .iter()
+                    .map(|(_, n)| n.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
+    Ok(())
+}
+
+/// Which class entry gains each character level (levels 2..=total).
+/// Default: contiguous blocks in entry order. `level_order` overrides
+/// with an explicit per-level class name, enabling the interleaved
+/// multiclass progressions real build guides use. Entry 0's level 1 is
+/// the character's own level 1 (already granted); for every other
+/// entry the FIRST mention in the sequence is where the class is
+/// entered (no plan, no HP — PHB multiclass entry).
+pub(crate) fn level_sequence(spec: &BuildSpec) -> anyhow::Result<Vec<usize>> {
+    match &spec.progression.level_order {
+        None => Ok((0..spec.classes.len())
+            .flat_map(|p| {
+                let n = spec.classes[p].levels - if p == 0 { 1 } else { 0 };
+                std::iter::repeat(p).take(n.max(0) as usize)
+            })
+            .collect()),
+        Some(names) => names
+            .iter()
+            .map(|n| {
+                spec.classes
+                    .iter()
+                    .position(|c| c.class.eq_ignore_ascii_case(n))
+                    .ok_or_else(|| {
+                        anyhow!(
+                            "level_order name {n:?} matches no classes entry ({})",
+                            spec.classes
+                                .iter()
+                                .map(|c| c.class.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    })
+            })
+            .collect(),
+    }
+}
+
 /// Run the whole build. `seed` makes `hp: "rolled"` reproducible.
 pub fn execute_build(
     corpus: &Corpus,
@@ -662,7 +794,10 @@ pub fn execute_build(
     }
 
     let mut char_level: i64 = 1;
-    for (pos, entry) in spec.classes.iter().enumerate() {
+    // Resolve every class/subclass up front so a bad name fails before
+    // any mutation.
+    let mut resolved = Vec::new();
+    for entry in &spec.classes {
         let row = find_row(
             &corpus.classes,
             "class",
@@ -683,8 +818,19 @@ pub fn execute_build(
                 )
             })
             .transpose()?;
-
-        if pos > 0 {
+        resolved.push((row, subclass));
+    }
+    // Which class entry gains each character level (levels 2..=total);
+    // see `level_sequence`.
+    let seq = level_sequence(spec)?;
+    // Level-1 subclass prompt for the first class (Warlock's
+    // Otherworldly Patron, Cleric's Divine Domain): build_character may
+    // have set the subclass but did not grant its L1 features; entries
+    // with pos > 0 resolve their own prompts at entry time below.
+    resolve_l1_subclass(corpus, &mut c, 0, resolved[0].0, resolved[0].1)?;
+    for &pos in &seq {
+        let (row, subclass) = resolved[pos];
+        if pos >= c.classes.classes.len() {
             // Entering a new class (GUI `m` flow): prereq gate, reduced
             // proficiency package, level-1 features — NO skills or
             // equipment (PHB multiclass entry, Wiki/03:87).
@@ -720,64 +866,35 @@ pub fn execute_build(
                     });
                 }
             }
-        }
-
-        // Level-1 subclass prompts (Warlock's Otherworldly Patron,
-        // Cleric's Divine Domain): the while loop below plans from
-        // level 2 up, so an L1 prompt must be resolved here or the
-        // subclass features never land. Idempotent: build_character
-        // may already have set the subclass for the first class, but
-        // it does not grant the subclass's L1 features.
-        let l1_plan = plan_level_up(
-            corpus,
-            &c.classes.classes[pos].class,
-            0,
-            None,
-            c.ability_modifier_for(Score::Con),
-        );
-        if let Some(p) = l1_plan
-            && !p.subclass_options.is_empty()
-        {
-            match subclass {
-                Some(s) => {
-                    if !p.subclass_options.iter().any(|(i, _)| *i == s.index) {
-                        bail!(
-                            "{} is not a subclass option for {} at level 1 (options: {})",
-                            s.name,
-                            row.name,
-                            p.subclass_options
-                                .iter()
-                                .map(|(_, n)| n.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        );
-                    }
-                    if c.classes.classes[pos].subclass.is_empty() {
-                        c.classes.classes[pos].subclass = s.index.clone();
-                    }
-                    c.grant_subclass_features(pos, corpus, &row.index, &s.index, 1);
-                    if let Err(missing) = c.grant_subclass_spells(corpus, &s.index, 1) {
-                        bail!(
-                            "{} {} expanded spell(s) missing from the corpus: {}",
-                            row.name,
-                            s.name,
-                            missing.join(", ")
-                        );
-                    }
-                }
-                None => bail!(
-                    "level 1 requires a subclass choice for {} (options: {})",
-                    row.name,
-                    p.subclass_options
-                        .iter()
-                        .map(|(_, n)| n.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
+            resolve_l1_subclass(corpus, &mut c, pos, row, subclass)?;
+            // The entry itself consumes a character level (class level
+            // 1 grants no ASI/feat — a spec entry here is a mistake).
+            if let Some(lc) = spec
+                .progression
+                .levels
+                .iter()
+                .find(|l| l.level == char_level + 1)
+                && (lc.feat.is_some() || !lc.asi.is_empty())
+            {
+                bail!(
+                    "spec gives feat/asi at level {} but that is where {} is \
+                     entered (class level 1 grants no ASI/feat)",
+                    char_level + 1,
+                    row.name
+                );
             }
+            char_level += 1;
+            continue;
         }
-
-        while c.classes.classes[pos].get_level() < entry.levels {
+        if c.classes.classes[pos].get_level() >= spec.classes[pos].levels {
+            bail!(
+                "level sequence over-levels {} past its entry's {} level(s)",
+                row.name,
+                spec.classes[pos].levels
+            );
+        }
+        // One level-up for this class entry.
+        {
             let con_mod = c.ability_modifier_for(Score::Con);
             // Mirror the GUI's plan_for: the sheet's current subclass
             // (empty until the archetype level prompts) drives whether
@@ -985,6 +1102,71 @@ mod tests {
         );
     }
 
+    #[test]
+    fn interleaved_level_order_places_asis_at_class_table_levels() {
+        // level_order lets a dip land mid-build (Cleric 19 / Sorcerer 1
+        // at character level 4, the twilight-cleric shape). ASIs must
+        // land where the CLERIC table says (C4 at char 5, C8 at 9,
+        // C12 at 13, C16 at 17, C19 at 20) — not at block-order levels.
+        let corpus = test_corpus();
+        let order = r#"["cleric","cleric","sorcerer","cleric","cleric","cleric","cleric",
+            "cleric","cleric","cleric","cleric","cleric","cleric","cleric","cleric",
+            "cleric","cleric","cleric","cleric"]"#;
+        let levels = r#"[
+            {"level": 5, "asi": {"wis": 2}},
+            {"level": 9, "asi": {"wis": 2}},
+            {"level": 13, "asi": {"wis": 2}},
+            {"level": 17, "asi": {"wis": 2}},
+            {"level": 20, "asi": {"wis": 2}}
+        ]"#;
+        let base = r#"{
+            "name": "Dip",
+            "race": "human",
+            "background": "acolyte",
+            "classes": [
+                {"class": "cleric", "levels": 19, "subclass": "life"},
+                {"class": "sorcerer", "levels": 1, "subclass": "draconic"}
+            ],
+            "scores": {"str": 8, "dex": 10, "con": 14, "int": 8, "wis": 15, "cha": 13},
+            "choices": {"skills": ["medicine", "religion"],
+                        "equipment": ["mace", "scale mail", "crossbow-light",
+                                      "priests-pack", "emblem"]},
+            "spells": {"cantrips": ["sacred flame", "spare the dying", "thaumaturgy",
+                                    "guidance", "resistance",
+                                    "fire bolt", "mage hand", "minor illusion",
+                                    "ray of frost"],
+                       "known": ["shield", "magic missile"]},
+            "progression": {"hp": "fixed", "levels": LEVELS, "level_order": ORDER}
+        }"#;
+        let mk = |levels: &str, order: &str| {
+            spec(&base.replace("LEVELS", levels).replace("ORDER", order))
+        };
+        assert!(mk(levels, order).progression.level_order.is_some());
+        let c = execute_build(&corpus, &mk(levels, order), None)
+            .expect("cleric 19 / sorcerer 1 interleaved builds");
+        assert_eq!(c.classes.classes.len(), 2);
+        assert_eq!(c.classes.classes[1].get_level(), 1);
+        assert_eq!(c.classes.classes[1].subclass, "draconic");
+        assert_eq!(c.classes.classes[0].get_level(), 19);
+
+        // Block order would put C4's ASI at char 4; with the dip at L4
+        // an ASI spec'd at 4 is wrong — the engine must reject the spec
+        // because char 5 (C4) then has no stated ASI.
+        let shifted = r#"[
+            {"level": 4, "asi": {"wis": 2}},
+            {"level": 9, "asi": {"wis": 2}},
+            {"level": 13, "asi": {"wis": 2}},
+            {"level": 17, "asi": {"wis": 2}},
+            {"level": 20, "asi": {"wis": 2}}
+        ]"#;
+        let err = execute_build(&corpus, &mk(shifted, order), None)
+            .expect_err("ASI at char 4 is the wrong level for this order");
+        assert!(
+            err.to_string().contains("level 5 grants an ASI"),
+            "error was: {err}"
+        );
+    }
+
     fn test_corpus() -> Arc<Corpus> {
         use crate::database::reference::Edition;
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en");
@@ -1136,7 +1318,7 @@ mod tests {
         let e = execute_build(&test_corpus(), &s, None)
             .unwrap_err()
             .to_string();
-        assert!(e.contains("expects 14"), "{e}");
+        assert!(e.contains("expect 14"), "{e}");
     }
 
     #[test]
