@@ -7,8 +7,8 @@
 
 use super::{
     entry::WikiKind,
-    facets::{AttackFilter, CastingBucket, DurationBucket, RangeBucket, Tri},
-    index::{WikiIndex, WikiRow},
+    facets::{AttackFilter, CastingBucket, DurationBucket, FacetBag, RangeBucket, Tri},
+    index::{OwnedIndex, WikiIndex},
 };
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -72,30 +72,49 @@ impl WikiFilter {
 
 /// Rows matching `f`, best-rank first (stable within rank).
 #[must_use]
-pub fn apply<'a>(index: &WikiIndex<'a>, f: &WikiFilter) -> Vec<usize> {
+pub fn apply(index: &WikiIndex<'_>, f: &WikiFilter) -> Vec<usize> {
     let mut hits: Vec<usize> = Vec::new();
     for (i, row) in index.rows().iter().enumerate() {
-        if matches(row, f) {
+        if matches_parts(row.id.kind, &row.hay, &row.facets, f) {
             hits.push(i);
         }
     }
-    hits.sort_by_key(|i| rank(index.row(*i), &f.text));
+    hits.sort_by_key(|i| {
+        let r = index.row(*i);
+        rank(r.entry.name(), &r.id.index, &f.text)
+    });
     hits
 }
 
-fn matches(row: &WikiRow<'_>, f: &WikiFilter) -> bool {
-    if !f.kinds.is_empty() && !f.kinds.contains(&row.id.kind) {
+/// [`apply`] over the owned index (the GUI's copy).
+#[must_use]
+pub fn apply_owned(index: &OwnedIndex, f: &WikiFilter) -> Vec<usize> {
+    let mut hits: Vec<usize> = Vec::new();
+    for (i, row) in index.rows().iter().enumerate() {
+        if matches_parts(row.id.kind, &row.hay, &row.facets, f) {
+            hits.push(i);
+        }
+    }
+    hits.sort_by_key(|i| {
+        let r = index.row(*i);
+        rank(&r.name, &r.id.index, &f.text)
+    });
+    hits
+}
+
+fn matches_parts(kind: WikiKind, hay: &str, facets: &FacetBag, f: &WikiFilter) -> bool {
+    if !f.kinds.is_empty() && !f.kinds.contains(&kind) {
         return false;
     }
     for tok in &f.text {
-        if !row.hay.contains(tok.as_str()) {
+        if !hay.contains(tok.as_str()) {
             return false;
         }
     }
     let q = &f.facets;
-    match row.id.kind {
+    match kind {
         WikiKind::Spell => {
-            let Some(s) = &row.facets.spell else {
+            let Some(s) = &facets.spell else {
                 return true;
             };
             if !q.levels.is_empty() && !q.levels.contains(&s.level) {
@@ -152,7 +171,7 @@ fn matches(row: &WikiRow<'_>, f: &WikiFilter) -> bool {
             true
         }
         WikiKind::Feat => {
-            let Some(ft) = &row.facets.feat else {
+            let Some(ft) = &facets.feat else {
                 return true;
             };
             if q.prereq_none && !ft.prereqs.is_empty() {
@@ -170,7 +189,7 @@ fn matches(row: &WikiRow<'_>, f: &WikiFilter) -> bool {
             true
         }
         WikiKind::Feature => {
-            let Some(ft) = &row.facets.feature else {
+            let Some(ft) = &facets.feature else {
                 return true;
             };
             if !q.levels.is_empty() && !q.levels.contains(&ft.level) {
@@ -186,7 +205,7 @@ fn matches(row: &WikiRow<'_>, f: &WikiFilter) -> bool {
             true
         }
         WikiKind::Item => {
-            let Some(it) = &row.facets.item else {
+            let Some(it) = &facets.item else {
                 return true;
             };
             if !q.categories.is_empty() && !q.categories.contains(&it.category) {
@@ -237,7 +256,7 @@ fn matches(row: &WikiRow<'_>, f: &WikiFilter) -> bool {
             true
         }
         WikiKind::MagicItem => {
-            let Some(m) = &row.facets.magic_item else {
+            let Some(m) = &facets.magic_item else {
                 return true;
             };
             if !q.rarities.is_empty() && !q.rarities.contains(&m.rarity) {
@@ -249,7 +268,7 @@ fn matches(row: &WikiRow<'_>, f: &WikiFilter) -> bool {
             true
         }
         WikiKind::Race => {
-            let Some(r) = &row.facets.race else {
+            let Some(r) = &facets.race else {
                 return true;
             };
             if !q.sizes.is_empty() && !q.sizes.contains(&r.size) {
@@ -263,7 +282,7 @@ fn matches(row: &WikiRow<'_>, f: &WikiFilter) -> bool {
             true
         }
         WikiKind::Class => {
-            let Some(c) = &row.facets.class else {
+            let Some(c) = &facets.class else {
                 return true;
             };
             q.hit_dice.is_empty() || q.hit_dice.contains(&c.hit_die)
@@ -273,12 +292,12 @@ fn matches(row: &WikiRow<'_>, f: &WikiFilter) -> bool {
 }
 
 /// Relevance rank for the default (name-first) ordering.
-fn rank(row: &WikiRow<'_>, text: &[String]) -> u8 {
+fn rank(name_in: &str, index_in: &str, text: &[String]) -> u8 {
     if text.is_empty() {
         return 0;
     }
-    let name = row.entry.name().to_ascii_lowercase();
-    let idx = row.id.index.replace('-', " ").to_ascii_lowercase();
+    let name = name_in.to_ascii_lowercase();
+    let idx = index_in.replace('-', " ").to_ascii_lowercase();
     if text.iter().all(|t| name.starts_with(t)) {
         0
     } else if text.iter().all(|t| name.contains(t)) {

@@ -523,6 +523,172 @@ impl<'a> WikiIndex<'a> {
     }
 }
 
+/// Owned mirror of a [`WikiRow`]: the GPUI view can't hold a struct
+/// borrowing from an `Arc<Corpus>` it also owns, so the GUI keeps these
+/// (the borrowed `WikiIndex` stays the CLI/detail-path shape).
+#[derive(Debug, Clone)]
+pub struct OwnedRow {
+    pub id: WikiId,
+    pub name: String,
+    pub summary: String,
+    pub hay: String,
+    pub facets: FacetBag,
+    pub links_out: Vec<WikiRef>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OwnedIndex {
+    rows: Vec<OwnedRow>,
+    by_ref: HashMap<(WikiKind, String), usize>,
+    backlinks: HashMap<WikiRef, Vec<u32>>,
+}
+
+impl OwnedIndex {
+    #[must_use]
+    pub fn rows(&self) -> &[OwnedRow] {
+        &self.rows
+    }
+
+    #[must_use]
+    pub fn row(&self, i: usize) -> &OwnedRow {
+        &self.rows[i]
+    }
+
+    #[must_use]
+    pub fn find(&self, kind: WikiKind, index: &str) -> Option<usize> {
+        self.by_ref.get(&(kind, index.to_string())).copied()
+    }
+
+    #[must_use]
+    pub fn backlinks(&self, target: &WikiRef) -> &[u32] {
+        self.backlinks.get(target).map_or(&[], |v| v.as_slice())
+    }
+}
+
+impl WikiIndex<'_> {
+    /// Clone the browsable metadata out of the borrowed index. Detail
+    /// text is *not* copied: the view re-fetches the typed entry via
+    /// [`find_entry`] when a row is selected.
+    #[must_use]
+    pub fn into_owned(self) -> OwnedIndex {
+        OwnedIndex {
+            rows: self
+                .rows
+                .iter()
+                .map(|r| OwnedRow {
+                    id: r.id.clone(),
+                    name: r.entry.name().to_string(),
+                    summary: r.entry.summary(),
+                    hay: r.hay.clone(),
+                    facets: r.facets.clone(),
+                    links_out: r.links_out.clone(),
+                })
+                .collect(),
+            by_ref: self.by_ref,
+            backlinks: self.backlinks,
+        }
+    }
+}
+
+/// Re-fetch the typed entry behind an id (the detail pane's path).
+/// `custom:`-prefixed indexes route to the library, like the pickers.
+#[must_use]
+pub fn find_entry<'a>(
+    corpus: &'a Corpus,
+    library: &'a Library,
+    kind: WikiKind,
+    index: &str,
+) -> Option<WikiEntry<'a>> {
+    use crate::library::CUSTOM_PREFIX;
+    if let Some(name) = index.strip_prefix(CUSTOM_PREFIX) {
+        return match kind {
+            WikiKind::Spell => library.spells.get(name).map(WikiEntry::CustomSpell),
+            WikiKind::Feat => library.feats.get(name).map(WikiEntry::CustomFeat),
+            WikiKind::Feature => library.features.get(name).map(WikiEntry::CustomFeature),
+            WikiKind::Item => library.items.get(name).map(WikiEntry::CustomItem),
+            WikiKind::Race => library.races.get(name).map(WikiEntry::CustomRace),
+            WikiKind::Background => library
+                .backgrounds
+                .get(name)
+                .map(WikiEntry::CustomBackground),
+            WikiKind::Trait => library.traits.get(name).map(WikiEntry::CustomTrait),
+            _ => None,
+        };
+    }
+    match kind {
+        WikiKind::Spell => corpus
+            .spells
+            .iter()
+            .find(|s| s.index == index)
+            .map(WikiEntry::Spell),
+        WikiKind::Feat => corpus
+            .feats
+            .iter()
+            .find(|f| f.index == index)
+            .map(WikiEntry::Feat),
+        WikiKind::Feature => corpus
+            .features
+            .iter()
+            .find(|f| f.index == index)
+            .map(WikiEntry::Feature),
+        WikiKind::Item => corpus
+            .items
+            .iter()
+            .find(|i| i.index == index)
+            .map(WikiEntry::Item),
+        WikiKind::MagicItem => corpus
+            .magic_items
+            .iter()
+            .find(|m| m.index == index)
+            .map(WikiEntry::MagicItem),
+        WikiKind::Race => corpus
+            .races
+            .iter()
+            .find(|r| r.index == index)
+            .map(WikiEntry::Race),
+        WikiKind::Subrace => corpus
+            .subraces
+            .iter()
+            .find(|s| s.index == index)
+            .map(WikiEntry::Subrace),
+        WikiKind::Class => corpus
+            .classes
+            .iter()
+            .find(|c| c.index == index)
+            .map(WikiEntry::Class),
+        WikiKind::Subclass => corpus
+            .subclasses
+            .iter()
+            .find(|s| s.index == index)
+            .map(WikiEntry::Subclass),
+        WikiKind::Background => corpus
+            .backgrounds
+            .iter()
+            .find(|b| b.index == index)
+            .map(WikiEntry::Background),
+        WikiKind::Trait => corpus
+            .traits
+            .iter()
+            .find(|t| t.index == index)
+            .map(WikiEntry::Trait),
+        WikiKind::Condition => corpus
+            .conditions
+            .iter()
+            .find(|c| c.index == index)
+            .map(WikiEntry::Condition),
+        WikiKind::Skill => corpus
+            .skills
+            .iter()
+            .find(|s| s.index == index)
+            .map(WikiEntry::Skill),
+        WikiKind::RuleSection => corpus
+            .rule_sections
+            .iter()
+            .find(|r| r.index == index)
+            .map(WikiEntry::RuleSection),
+    }
+}
+
 fn lower(s: &str) -> String {
     s.to_ascii_lowercase()
 }

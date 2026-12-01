@@ -12,5 +12,5 @@ pub mod index;
 pub use dsl::{DslError, parse_dsl, print_filter};
 pub use entry::{SourceLayer, WikiEntry, WikiId, WikiKind, WikiRef};
 pub use facets::FacetBag;
-pub use filter::{FacetQuery, WikiFilter, apply};
-pub use index::{WikiIndex, WikiRow};
+pub use filter::{FacetQuery, WikiFilter, apply, apply_owned};
+pub use index::{OwnedIndex, OwnedRow, WikiIndex, WikiRow, find_entry};
