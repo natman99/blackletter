@@ -26,7 +26,10 @@ use crate::root::RootView;
 
 pub const WIKI_CTX: &str = "Wiki";
 
-actions!(wiki_view, [WikiUp, WikiDown, WikiAdd]);
+actions!(
+    wiki_view,
+    [WikiUp, WikiDown, WikiAdd, WikiPrevKind, WikiNextKind]
+);
 
 /// Keys the wiki answers: the shared field table plus list navigation.
 /// Printable characters reach the field through the input handler, so
@@ -39,6 +42,8 @@ pub fn wiki_keys() -> Vec<KeyBinding> {
     kb.push(KeyBinding::new("down", WikiDown, ctx));
     // NB: not `a` — printable keys must reach the always-live search field.
     kb.push(KeyBinding::new("f2", WikiAdd, ctx));
+    kb.push(KeyBinding::new("[", WikiPrevKind, ctx));
+    kb.push(KeyBinding::new("]", WikiNextKind, ctx));
     kb
 }
 
@@ -307,6 +312,22 @@ impl WikiView {
     fn refilter(&mut self) {
         self.hits = apply_owned(&self.index, &self.filter);
         self.sel = self.sel.min(self.hits.len().saturating_sub(1));
+    }
+
+    /// `[`/`]`: cycle the kind gate along the rail. An open gate closes
+    /// on spells; a gated kind walks the rail (wrapping).
+    fn cycle_kind(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let pos = match self.filter.kinds.as_slice() {
+            [k] => RAIL.iter().position(|r| r == k).unwrap_or(0) as isize + delta,
+            _ => 0,
+        };
+        let n = RAIL.len() as isize;
+        let kind = RAIL[((pos % n + n) % n) as usize];
+        self.filter.kinds = vec![kind];
+        self.sel = 0;
+        self.refilter();
+        self.sync_bar(cx);
+        cx.notify();
     }
 
     fn select_kind(&mut self, kind: WikiKind, cx: &mut Context<Self>) {
@@ -1064,6 +1085,12 @@ impl Render for WikiView {
             .on_action(cx.listener(|this, _: &WikiAdd, _window, cx| {
                 this.add_selected(cx);
             }))
+            .on_action(cx.listener(|this, _: &WikiPrevKind, _window, cx| {
+                this.cycle_kind(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &WikiNextKind, _window, cx| {
+                this.cycle_kind(1, cx);
+            }))
             // Top: search field + match count.
             .child(
                 div()
@@ -1469,6 +1496,14 @@ mod tests {
             assert_eq!(v.index.row(v.hits[v.sel]).id.kind, WikiKind::Feature);
             // Unknown names report failure and leave the view alone.
             assert!(!v.open_by_name(None, "xyzzy", cx));
+            // `[`/`]` walk the kind gate along the rail, wrapping.
+            // (Gate is [Feature] after the action-surge lookup above.)
+            v.cycle_kind(1, cx);
+            assert_eq!(v.filter.kinds.as_slice(), [WikiKind::Item]);
+            v.cycle_kind(-1, cx);
+            v.cycle_kind(-1, cx);
+            v.cycle_kind(-1, cx);
+            assert_eq!(v.filter.kinds.as_slice(), [WikiKind::Spell]);
             // Class detail carries the 1-20 progression matrix.
             assert!(v.open_by_name(Some(WikiKind::Class), "wizard", cx));
             let d = v.selected_detail(cx).unwrap();
