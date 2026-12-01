@@ -19,6 +19,7 @@ use blackletter_types::{
     library::Library,
     roll::Advantage,
     sheet::feature::Effect,
+    sheet::grant::Modifiers,
     sheet::proficiencies::{ArmorProf, WeaponProf},
     skills::Skill,
     wiki::WikiKind,
@@ -2054,6 +2055,79 @@ impl SheetView {
             PickerOutcome::Cancelled => self.report("picker closed", cx),
         }
         cx.notify();
+    }
+
+    /// Wiki badge: is this entry already on the loaded character?
+    pub fn knows_entry(&self, kind: PickKind, name: &str) -> bool {
+        let c = &self.doc.character;
+        match kind {
+            PickKind::Spell => c.spells.spells.contains_key(name),
+            PickKind::Item => c.inventory.0.contains_key(name),
+            PickKind::Feat | PickKind::Feature | PickKind::Trait => c.has_grant(name),
+            _ => false,
+        }
+    }
+
+    /// Wiki effect preview: what adding this entry would change, computed
+    /// on a clone of the character — the live sheet is never touched.
+    /// Items are previewed equipped (that's where their numbers live).
+    pub fn preview_add(&self, kind: PickKind, index: &str) -> Vec<String> {
+        self.preview_add_opt(kind, index).unwrap_or_default()
+    }
+
+    fn preview_add_opt(&self, kind: PickKind, index: &str) -> Option<Vec<String>> {
+        if Library::is_custom(index) {
+            return None;
+        }
+        let corpus = self.corpus.as_ref()?;
+        let before = self.doc.character.modifiers();
+        let mut c = self.doc.character.clone();
+        match kind {
+            PickKind::Spell => {
+                let db = corpus.spell(index)?;
+                let Ok(sp) =
+                    blackletter_types::sheet::spells::Spell::try_from_database(db.clone(), &c)
+                else {
+                    return None;
+                };
+                c.spells.spells.insert(sp.name.clone(), sp);
+            }
+            PickKind::Item => {
+                let eq = corpus.item(index)?;
+                let Ok(mut item) = Item::try_from_database(eq.clone()) else {
+                    return None;
+                };
+                item.equipped = true;
+                c.inventory.0.insert(item.name.clone(), item);
+            }
+            PickKind::Feat => {
+                let db = corpus.feats.iter().find(|f| f.index == index)?.clone();
+                c.add_feat(blackletter_types::sheet::feat::Feat::try_from_database(db));
+            }
+            PickKind::Trait => {
+                let db = corpus.traits.iter().find(|t| t.index == index)?.clone();
+                c.add_trait(blackletter_types::sheet::traits::Trait {
+                    name: db.name.clone(),
+                    desc: db.desc.join("\n\n"),
+                    feature: None,
+                    source: None,
+                });
+            }
+            PickKind::Feature => {
+                let db = corpus.feature(index)?;
+                c.add_feature(blackletter_types::feature::Feature {
+                    name: db.name.clone(),
+                    source: None,
+                    effects: vec![],
+                });
+            }
+            _ => return None,
+        }
+        let mut out = diff_modifiers(&before, &c.modifiers());
+        if out.is_empty() {
+            out.push("no numeric change - the effect is in the text".to_string());
+        }
+        Some(out)
     }
 
     /// Wiki f2: import through the picker's engine path and hand back the
@@ -4342,6 +4416,166 @@ impl Render for SheetView {
     }
 }
 
+/// Added/removed entries of one list field, debug-formatted.
+fn diff_list<T: PartialEq + std::fmt::Debug>(
+    out: &mut Vec<String>,
+    label: &str,
+    before: &[T],
+    after: &[T],
+) {
+    for x in after.iter().filter(|x| !before.contains(x)) {
+        out.push(format!("+{label} {x:?}"));
+    }
+    for x in before.iter().filter(|x| !after.contains(x)) {
+        out.push(format!("-{label} {x:?}"));
+    }
+}
+
+/// Human-readable diff of two modifier aggregates: only what changed.
+/// Text-first lines; `{:?}` on the list entries is deliberate (Score and
+/// Skill debug forms read fine).
+fn diff_modifiers(before: &Modifiers, after: &Modifiers) -> Vec<String> {
+    let mut out = Vec::new();
+    for (label, b, a) in [
+        ("AC", before.ac, after.ac),
+        ("initiative", before.initiative, after.initiative),
+        ("speed", before.speed, after.speed),
+        (
+            "HP per level",
+            before.health_bonus_per_level,
+            after.health_bonus_per_level,
+        ),
+        (
+            "exhaustion",
+            i64::from(before.exhaustion_level),
+            i64::from(after.exhaustion_level),
+        ),
+    ] {
+        if a != b {
+            out.push(format!("{label} {:+}", a - b));
+        }
+    }
+    diff_list(
+        &mut out,
+        "score bonus",
+        &before.score_bonuses,
+        &after.score_bonuses,
+    );
+    diff_list(
+        &mut out,
+        "skill bonus",
+        &before.skill_bonuses,
+        &after.skill_bonuses,
+    );
+    diff_list(
+        &mut out,
+        "save bonus",
+        &before.save_bonuses,
+        &after.save_bonuses,
+    );
+    diff_list(
+        &mut out,
+        "proficiency",
+        &before.proficiencies,
+        &after.proficiencies,
+    );
+    diff_list(&mut out, "expertise", &before.expertise, &after.expertise);
+    diff_list(&mut out, "sense", &before.senses, &after.senses);
+    diff_list(&mut out, "meter", &before.meters, &after.meters);
+    diff_list(&mut out, "granted spell", &before.spells, &after.spells);
+    diff_list(
+        &mut out,
+        "condition immunity",
+        &before.condition_immunities,
+        &after.condition_immunities,
+    );
+    diff_list(
+        &mut out,
+        "resistance",
+        &before.resistances,
+        &after.resistances,
+    );
+    diff_list(&mut out, "immunity", &before.immunities, &after.immunities);
+    diff_list(
+        &mut out,
+        "vulnerability",
+        &before.vulnerabilities,
+        &after.vulnerabilities,
+    );
+    diff_list(
+        &mut out,
+        "armor base",
+        &before.armor_bases,
+        &after.armor_bases,
+    );
+    diff_list(
+        &mut out,
+        "ability adds to AC",
+        &before.ability_ac_bonuses,
+        &after.ability_ac_bonuses,
+    );
+    for (label, b, a) in [
+        (
+            "check disadvantage",
+            before.check_disadvantage,
+            after.check_disadvantage,
+        ),
+        (
+            "attack disadvantage",
+            before.attack_disadvantage,
+            after.attack_disadvantage,
+        ),
+        (
+            "attacks against you: advantage",
+            before.attacks_against_advantage,
+            after.attacks_against_advantage,
+        ),
+        (
+            "attacks against you: disadvantage",
+            before.attacks_against_disadvantage,
+            after.attacks_against_disadvantage,
+        ),
+        (
+            "can't take actions",
+            before.cant_take_actions,
+            after.cant_take_actions,
+        ),
+        ("speed zero", before.speed_zero, after.speed_zero),
+        (
+            "melee auto-critical",
+            before.melee_auto_critical,
+            after.melee_auto_critical,
+        ),
+        (
+            "own attacks: advantage",
+            before.own_attack_advantage,
+            after.own_attack_advantage,
+        ),
+        ("speed halved", before.speed_halved, after.speed_halved),
+        (
+            "all saves disadvantaged",
+            before.all_saves_disadvantaged,
+            after.all_saves_disadvantaged,
+        ),
+        ("max HP halved", before.max_hp_halved, after.max_hp_halved),
+        (
+            "nonmagical weapon resistance",
+            before.nonmagical_weapon_resistance,
+            after.nonmagical_weapon_resistance,
+        ),
+        (
+            "all damage resistant",
+            before.all_damage_resistant,
+            after.all_damage_resistant,
+        ),
+    ] {
+        if a != b {
+            out.push(format!("{}{label}", if a { "+" } else { "-" }));
+        }
+    }
+    out
+}
+
 /// `$after` hook for `field_key_actions!`: cut/paste change the text, but
 /// sheet fields only commit on submit, so there is nothing to recompute.
 pub fn after_sheet_field_change(_v: &mut SheetView, _cx: &mut Context<SheetView>) {}
@@ -5215,6 +5449,31 @@ mod tests {
         cx.run_until_parked();
         cx.read(|cx| {
             assert_eq!(view.read(cx).doc().character.health.current, hp0 - 4 + 3);
+        });
+    }
+
+    #[gpui::test]
+    fn wiki_preview_shows_the_item_delta_without_touching_the_sheet(cx: &mut TestAppContext) {
+        let (window, root) = open_sheet_with(cx, Some(test_corpus()));
+        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ] ] w");
+        cx.run_until_parked();
+        let wiki = cx
+            .read(|cx| root.read(cx).wiki().cloned())
+            .expect("wiki built");
+        let (delta, known) = wiki.update(cx, |v, cx| {
+            assert!(v.open_by_name(Some(WikiKind::Item), "breastplate", cx));
+            let d = v.selected_detail(cx).expect("detail");
+            (d.delta.clone(), d.on_sheet)
+        });
+        assert_eq!(known, Some(false));
+        assert!(
+            delta.iter().any(|l| l.contains("armor base")),
+            "expected an armor-base delta, got {delta:?}"
+        );
+        // The live sheet is untouched: preview never mutates.
+        let view = sheet(cx, &root);
+        cx.read(|cx| {
+            assert!(view.read(cx).doc().character.inventory.0.is_empty());
         });
     }
 

@@ -210,8 +210,12 @@ pub struct WikiView {
 
 /// Everything the detail pane renders, owned (so no borrow of the
 /// corpus or `self` has to outlive the element tree).
-struct Detail {
+pub(crate) struct Detail {
     addable: bool,
+    /// Tri-state badge: None = no character to check against.
+    pub(crate) on_sheet: Option<bool>,
+    /// Non-mutating effect preview lines ("if added: ...").
+    pub(crate) delta: Vec<String>,
     kind_label: &'static str,
     layer: &'static str,
     name: String,
@@ -633,7 +637,7 @@ impl WikiView {
         cx.notify();
     }
 
-    fn selected_detail(&self, cx: &App) -> Option<Detail> {
+    pub(crate) fn selected_detail(&self, cx: &App) -> Option<Detail> {
         let &row_i = self.hits.get(self.sel)?;
         let row = self.index.row(row_i);
         let lib = self.library.read(cx);
@@ -714,7 +718,30 @@ impl WikiView {
             _ => Vec::new(),
         };
         progression.sort_by_key(|p| p.level);
+        // Sheet-aware overlay: known badge + clone-and-diff effect preview.
+        let (on_sheet, delta) =
+            self.root
+                .as_ref()
+                .and_then(|r| r.upgrade())
+                .map_or((None, Vec::new()), |root| {
+                    root.read(cx)
+                        .sheet_view()
+                        .map_or((None, Vec::new()), |sheet| {
+                            let sheet = sheet.read(cx);
+                            let known =
+                                map_pick_kind(row.id.kind).map(|k| sheet.knows_entry(k, &row.name));
+                            let d = match map_pick_kind(row.id.kind) {
+                                Some(k) if known == Some(false) => {
+                                    sheet.preview_add(k, &row.id.index)
+                                }
+                                _ => Vec::new(),
+                            };
+                            (known, d)
+                        })
+                });
         Some(Detail {
+            on_sheet,
+            delta,
             addable: map_pick_kind(row.id.kind).is_some(),
             progression,
             kind_label: row.id.kind.label(),
@@ -1202,6 +1229,32 @@ impl Render for WikiView {
                                                 .on_click(cx.listener(|this, _, _window, cx| {
                                                     this.add_selected(cx);
                                                 })),
+                                        )
+                                    })
+                                    .map(|dd| match d2.on_sheet {
+                                        Some(true) => dd.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(0x8a_90_b0))
+                                                .child("on this character"),
+                                        ),
+                                        Some(false) => dd.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(0x8a_90_b0))
+                                                .child("not on this character"),
+                                        ),
+                                        None => dd,
+                                    })
+                                    .when(!d2.delta.is_empty(), |dd| {
+                                        dd.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(0x6c_70_86))
+                                                .child("if added (preview, nothing changes)"),
+                                        )
+                                        .children(
+                                            d2.delta.into_iter().map(|l| div().text_xs().child(l)),
                                         )
                                     })
                                     .children(
