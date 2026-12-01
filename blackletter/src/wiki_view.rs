@@ -1176,6 +1176,53 @@ impl Render for WikiView {
             .on_action(cx.listener(|this, _: &WikiNextKind, _window, cx| {
                 this.cycle_kind(1, cx);
             }))
+            // The field_key_actions! macro deliberately omits the
+            // destructive/caret keys (the sheet needs custom backspace);
+            // the wiki and DSL bar register them like the picker does.
+            .on_action(
+                cx.listener(|this, _: &crate::field::FieldBackspace, _window, cx| {
+                    this.field_mut().backspace();
+                    after_wiki_change(this, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::field::FieldDelete, _window, cx| {
+                    this.field_mut().delete_forward();
+                    after_wiki_change(this, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::field::FieldDeleteWordBack, _window, cx| {
+                    this.field_mut().delete_word_back();
+                    after_wiki_change(this, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::field::FieldLeft, _window, cx| {
+                    this.field_mut().step_caret(-1);
+                    cx.notify();
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::field::FieldRight, _window, cx| {
+                    this.field_mut().step_caret(1);
+                    cx.notify();
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::field::FieldSubmit, _window, cx| {
+                    this.refilter();
+                    cx.notify();
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::field::FieldCancel, _window, cx| {
+                    // esc clears the search text (chips and DSL stay put).
+                    this.field_mut().select_all();
+                    this.field_mut().delete_selection();
+                    after_wiki_change(this, cx);
+                }),
+            )
             // Top: search field + match count.
             .child(
                 div()
@@ -1566,7 +1613,45 @@ impl Render for DslField {
                 let fh = this.focus_handle.clone();
                 window.focus(&fh, cx);
             }))
-            .child(FieldElement::new(cx.entity()));
+            .child(FieldElement::new(cx.entity()))
+            .on_action(
+                cx.listener(|this, _: &crate::field::FieldBackspace, _window, cx| {
+                    this.field_mut().backspace();
+                    after_dsl_change(this, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::field::FieldDelete, _window, cx| {
+                    this.field_mut().delete_forward();
+                    after_dsl_change(this, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::field::FieldDeleteWordBack, _window, cx| {
+                    this.field_mut().delete_word_back();
+                    after_dsl_change(this, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::field::FieldLeft, _window, cx| {
+                    this.field_mut().step_caret(-1);
+                    cx.notify();
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::field::FieldRight, _window, cx| {
+                    this.field_mut().step_caret(1);
+                    cx.notify();
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::field::FieldCancel, _window, cx| {
+                    // esc clears the bar; the empty parse opens the gate.
+                    this.field_mut().select_all();
+                    this.field_mut().delete_selection();
+                    after_dsl_change(this, cx);
+                }),
+            );
         crate::field_key_actions!(base, cx, after_dsl_change)
     }
 }
@@ -1613,6 +1698,31 @@ mod tests {
             v.jump(&(wiz.0, wiz.1.clone()), cx);
             assert_eq!(v.index.row(v.hits[v.sel]).id.kind, WikiKind::Class);
         });
+    }
+
+    #[gpui::test]
+    fn backspace_and_friends_edit_the_search_field(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.bind_keys(wiki_keys()));
+        let view = cx.add_window(|_window, cx| {
+            let library = cx.new(|_| Library::default());
+            WikiView::new(corpus(), library, None, cx)
+        });
+        view.update(cx, |v, window, cx| window.focus(&v.focus_handle, cx))
+            .unwrap();
+        view.update(cx, |v, _window, cx| {
+            v.field.insert("fire ball");
+            after_wiki_change(v, cx);
+            assert!(!v.hits.is_empty());
+        });
+        cx.simulate_keystrokes(view.into(), "ctrl-backspace");
+        cx.run_until_parked();
+        view.update(cx, |v, _window, _cx| assert_eq!(v.field.text(), "fire "));
+        cx.simulate_keystrokes(view.into(), "backspace");
+        cx.run_until_parked();
+        view.update(cx, |v, _window, _cx| assert_eq!(v.field.text(), "fire"));
+        cx.simulate_keystrokes(view.into(), "escape");
+        cx.run_until_parked();
+        view.update(cx, |v, _window, _cx| assert_eq!(v.field.text(), ""));
     }
 
     #[gpui::test]
