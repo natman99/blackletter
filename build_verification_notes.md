@@ -304,3 +304,84 @@ clockwork ✓ twilight ✓ eloquence ✓ shepherd ✓ watchers ✓ gloomstalker 
 bardadin ✓ i-got-a-rock ✓ tam-bush ✓ launch-pad ✓ totembreaker ✓ dioscuri ✓
 hexblade ✓ wrathful-leaps ✓ fathomless ✓ self-insert(scribes) ✓
 — 29 specs, 0 failed, seed 42, `blackletter_types` 90 tests green.
+
+## Modeling-gaps fix arc (2026-12-01, suite 29/29)
+
+Every gap from the favorites arc list, fixed engine-first:
+
+1. **Unarmored Defense** (engine `5345aef`) — `DatabaseFeature` gained a
+   typed `effects` array; SRD barbarian/monk UD rows grant
+   `AbilityAcBonus` Con/Wis; all four grant paths fold row effects onto
+   the sheet. AC formula rebuilt: WORN armor (new `Grant::worn_armor`,
+   shields stay flat bonuses) wins outright and suppresses UD; while
+   unarmored the best formula wins — plain 10, Mage Armor's 13, or
+   10 + UD scores — and the ability bonus never stacks onto armor or
+   Mage Armor. Pins moved: launchpad 15→20, tambush 15→17,
+   ttb_barbarian 12→15, ttb_monk 15→20. Also fixed pre-existing test
+   drift: multiclass `level_grants` is 3 since entry-park (521749c).
+2. **Shopping** (engine `4426b53`) — `choices.purchases` resolves
+   corpus equipment rows and equips armor/shields, so bought scale
+   mail + shield drive AC. Gold deliberately NOT charged: a guide's
+   list is bought over the leveling journey (hexblade AC 18,
+   fathomless AC 17 — the articles' intended values, now pinned).
+3. **Mystic Arcanum** (engine `00f388c`) — `spells.mystic_arcanum`,
+   validated positionally (pick i must be level 6+i, warlock list,
+   count from warlock level 11/13/15/17); each lands as a known spell
+   + `mystic_arcanum_<index>` 1/long-rest meter. fathomless + hexblade
+   specs carry the articles' picks.
+4. **Magical Secrets** — `spells.magical_secrets` is the cross-class
+   escape hatch (class-list check bypassed by design); count validated
+   (2 at bard 6/10/14, +2 eloquence at 11). adv_eloquence + ttb_bard
+   carry the 8 article picks (wall of force, find greater steed,
+   heroes' feast, mass suggestion, forcecage, mirage arcana,
+   simulacrum, magic jar).
+5. **Spell Mastery / Signature Spells** — `spells.spell_mastery` /
+   `spells.signature_spells`: validated against the spellbook and
+   spell level (1-2 / exactly 3); signature spells get
+   `signature_<index>` 1/long-rest meters; both annotate the granted
+   feature with a Custom effect. scribes spec carries the article
+   picks (silvery barbs + web; fireball + tongues).
+6. **Wizard spellbook excess was a real bug** — excess `known` picks
+   validated but were silently NOT granted (per-entry slices used the
+   minimum). Now granted onto the last wizard entry, so Mastery can
+   name copied-in spells.
+7. **Invocation retraining** — `LevelChoice.replace_features` renounces
+   a named feature before the level's grants; hard error if the name
+   isn't a current grant. hexblade: Fiendish Vigor @W2 → Improved Pact
+   Weapon @W3, exactly as the article. (Spell retraining needs nothing:
+   the spec's known list is final-state.)
+8. **Racial traits** — `DatabaseTrait` gained typed `effects`;
+   build_character wraps them as the trait's feature. The 7 missing
+   satyr/warforged trait rows landed (integrity findings now zero);
+   warforged Integrated Protection carries `ArmorClassBase(13)` —
+   scribes AC 12→15, pinned.
+9. **Racial cantrips** — `choices.race_cantrips`, validated against a
+   cantrip trait on the race/subrace row; lands outside the class
+   cantrip budget. (No verified spec needed one — hexblade's booming
+   blade is a class pick — but high-elf-style builds can now express
+   it.)
+10. **Pact Boon** — `pact-of-the-talisman` feature row added (SRD has
+    blade + chain); fathomless picks it at W3 via
+    `progression.levels[].features`.
+
+Corpus additions (e664e31): pact-of-the-talisman, mirage-arcana spell,
+soul-cage shadow +Warlock class (5e-database ships it classless), 7
+trait rows.
+
+### Deliberately NOT changed
+- **Armor-proficiency feats vs AC**: the feat grants the proficiency;
+  the AC comes from the armor, which `purchases` now covers. The
+  engine has no armor-proficiency gate on wearing (proficiency bits
+  exist on `proficiencies` but nothing checks them at equip) — noted,
+  not built.
+- **Variant-ASI row proliferation** (crusher-str, resilient-*, ...):
+  per-row variant rows work; collapsing them needs a spec-side feat
+  choice parameter — content-authoring ergonomics, not expressiveness.
+- **Bonus-skill routing collision**: spec-authoring rule (keep
+  race-bonus skills disjoint from class skill options), already in
+  the pack skill.
+
+### Verified (this arc)
+suite 29/29 seed 42; `blackletter_types` 161 tests green (2 new UD
+tests, 1 purchases test); workspace tests green; pack check: 0
+integrity findings.
