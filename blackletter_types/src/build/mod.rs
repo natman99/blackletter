@@ -552,6 +552,12 @@ pub struct Choices {
     /// ("component-pouch"); the fixed package is automatic.
     #[serde(default)]
     pub equipment: Vec<String>,
+    /// Build-guide shopping: corpus equipment rows bought over the
+    /// leveling journey (scale mail, shield, ...). Armor bought this
+    /// way is equipped and drives AC like starting armor; background
+    /// gold is not charged (creation gold is not the constraint).
+    #[serde(default)]
+    pub purchases: Vec<String>,
     /// Picks from a race's `skill_options` (variant human). Class skill
     /// picks stay in `skills`; background skills are automatic.
     #[serde(default)]

@@ -646,6 +646,29 @@ fn apply_starting_feats(
     Ok(())
 }
 
+/// Build-guide shopping (`choices.purchases`): resolve corpus equipment
+/// rows and add them to the inventory, equipping armor/shields so bought
+/// AC feeds the formula like starting equipment. NOT charged against
+/// background gold — a build guide's shopping list is bought over the
+/// whole leveling journey, and creation gold is not the constraint the
+/// articles intend (the gold pin stays the background's).
+fn apply_purchases(
+    corpus: &Corpus,
+    c: &mut Character,
+    spec: &BuildSpec,
+) -> anyhow::Result<()> {
+    for want in &spec.choices.purchases {
+        let row = find_row(&corpus.items, "equipment", want, |e| &e.index, |e| &e.name)?;
+        if let Ok(mut item) = crate::Item::try_from_database(row.clone())
+            && !c.inventory.0.contains_key(&item.name)
+        {
+            item.equipped = row.armor_class.is_some();
+            c.inventory.0.insert(item.name.clone(), item);
+        }
+    }
+    Ok(())
+}
+
 /// Named feature rows granted at level 1 — the specific option behind a
 /// generic choice feature (fighting style "archery" next to the SRD's
 /// generic "Fighting Style" row).
@@ -793,6 +816,7 @@ pub fn execute_build(
     apply_race_skills(corpus, &mut c, spec)?;
     apply_starting_feats(corpus, &mut c, spec)?;
     apply_named_features(corpus, &mut c, &spec.choices.features)?;
+    apply_purchases(corpus, &mut c, spec)?;
 
     // Feats resolved up front so a bad feat name fails before mutation.
     let mut feat_for_level = std::collections::BTreeMap::new();
@@ -1267,6 +1291,44 @@ mod tests {
         // Unequipping the shield revokes its flat +2.
         c.unequip("Shield");
         assert_eq!(c.armor_class_total(), 16);
+    }
+
+    #[test]
+    fn purchases_equip_bought_armor_and_drive_ac() {
+        // Build-guide shopping: leather armor bought at creation
+        // arrives equipped and drives AC; gold is NOT charged (the
+        // guide's list is bought over the leveling journey).
+        let s = spec(
+            r#"{
+                "name": "Buyer",
+                "race": "human",
+                "background": "acolyte",
+                "classes": [{"class": "wizard", "levels": 1}],
+                "scores": {"str": 8, "dex": 14, "con": 14, "int": 16, "wis": 10, "cha": 8},
+                "choices": {
+                    "skills": ["arcana", "history"],
+                    "equipment": ["quarterstaff", "component-pouch", "scholars-pack"],
+                    "purchases": ["leather-armor", "shield"]
+                },
+                "spells": {
+                    "cantrips": ["fire-bolt", "light", "mage-hand"],
+                    "known": ["magic-missile", "shield", "detect-magic",
+                              "burning-hands", "charm-person", "feather-fall"]
+                },
+                "progression": {"hp": "fixed"}
+            }"#,
+        );
+        let c = execute_build(&test_corpus(), &s, None).expect("builds");
+        assert_eq!(c.gold, 15, "gold {}", c.gold);
+        // Leather (11) + Dex 2 + shield 2; the bought armor wins over
+        // the unarmored default.
+        assert_eq!(c.armor_class_total(), 15, "ac {}", c.armor_class_total());
+        // A bad purchase name is a hard error naming the option.
+        let mut bad = s.clone();
+        bad.choices.purchases.push("mithral-plate".to_string());
+        let err = execute_build(&test_corpus(), &bad, None)
+            .expect_err("unknown purchase must fail");
+        assert!(err.to_string().contains("mithral-plate"), "{err}");
     }
 
     #[test]
