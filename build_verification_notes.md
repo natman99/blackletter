@@ -285,19 +285,20 @@ mid-build via `progression.level_order`.
   row carries TWO simple-weapon prompts (needs two weapon picks); SRD
   black-tentacles wizard-only.
 
-### CLI improvement ideas (not yet built)
-- `check --pack` should default to the system corpus dir; pointing it at the
-  repo root errors "no 5e-SRD-*.json files found" (must use
-  `~/.config/blackletter/corpus`).
-- Spell-pick list errors ("X is not on the Y spell list") could suggest legal
-  same-level Y-list spells as close candidates — filling "Any" slots currently
-  needs `spells <class> --level N` lookups by hand; an `--exclude` flag there
-  would help dedupe against already-picked spells.
-- On `--expect` mismatch, auto-print the `level_grants` ledger diff (currently
-  a separate `ledger` run per debugging step).
-- Corpus row `custom-cloistered-scholar` has wrong proficiencies (stealth/
-  acrobatics/thieves'-tools instead of History + knowledge skill) — predates
-  this arc, referenced by ttb_wizard; needs a shadow fix.
+### CLI improvement ideas (all built, engine `23fb8e5`)
+- `check --pack` with no paths now defaults to the SYSTEM corpus dir
+  (`~/.config/blackletter/corpus`, same ProjectDirs spot as the GUI).
+- Spell-pick list errors (validator AND executor) now append the five
+  nearest legal same-level class-list spells (edit-distance ranked) —
+  verified: "spell Web (level 2) is not on the Warlock spell list;
+  nearest level-2 warlock-list options: Shatter, Darkness, Enthrall,
+  Misty Step, Suggestion".
+- `spells <class> --level N --exclude a,b,c` drops already-picked
+  spells from the listing (index or name, case-insensitive).
+- On `--expect` mismatch (single build AND suite), the `level_grants`
+  ledger now auto-dumps before the error — no separate `ledger` run.
+- Corpus row `custom-cloistered-scholar` shadow-fixed (corpus
+  `184769c`): History + Arcana, not the criminal copy-paste.
 
 ### Verified (this arc)
 clockwork ✓ twilight ✓ eloquence ✓ shepherd ✓ watchers ✓ gloomstalker ✓ |
