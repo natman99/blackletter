@@ -386,6 +386,8 @@ impl SheetView {
                     .get(self.sel - slots)
                     .map(|(n, _)| (Some(WikiKind::Spell), n.clone()))
             }
+            // Kind-agnostic: the sheet's inventory mixes plain items and
+            // magic items, which are separate wiki kinds.
             Section::Inventory => self
                 .doc
                 .character
@@ -393,7 +395,7 @@ impl SheetView {
                 .0
                 .keys()
                 .nth(self.sel)
-                .map(|n| (Some(WikiKind::Item), n.clone())),
+                .map(|n| (None, n.clone())),
             Section::Features => self
                 .grant_rows()
                 .get(self.sel)
@@ -5519,6 +5521,36 @@ mod tests {
         cx.simulate_keystrokes(window.into(), "w");
         cx.run_until_parked();
         assert_eq!(cx.read(|cx| root.read(cx).mode()), Mode::Wiki);
+    }
+
+    #[gpui::test]
+    fn w_finds_magic_items_and_stays_on_misses(cx: &mut TestAppContext) {
+        let (window, root) = open_sheet_with(cx, Some(test_corpus()));
+        let view = sheet(cx, &root);
+        view.update(cx, |v, _cx| {
+            v.doc.edit(|c| {
+                c.inventory.0.insert("Bag of Holding".into(), Default::default());
+                c.inventory.0.insert("Flimflam Widget".into(), Default::default());
+            });
+            v.section = Section::Inventory;
+            v.sel = 1; // BTree order: Flimflam Widget — no wiki entry.
+        });
+        // A miss must NOT switch tabs: the report lives on the sheet bar.
+        cx.simulate_keystrokes(window.into(), "w");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| root.read(cx).mode()), Mode::Sheet);
+        // A magic item resolves: the sheet's Item guess used to miss it.
+        view.update(cx, |v, _cx| v.sel = 0); // Bag of Holding
+        cx.simulate_keystrokes(window.into(), "w");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(root.read(cx).mode(), Mode::Wiki);
+            let wiki = root.read(cx).wiki().expect("wiki built").read(cx);
+            assert_eq!(
+                wiki.selected_entry(),
+                Some((WikiKind::MagicItem, "bag-of-holding".into()))
+            );
+        });
     }
 
     #[gpui::test]

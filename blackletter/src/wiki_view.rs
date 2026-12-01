@@ -389,6 +389,15 @@ impl WikiView {
         self.pin_selected(cx);
     }
 
+    /// The entry the cursor sits on: kind + index. Public so callers
+    /// (and tests across modules) can see where a jump landed.
+    #[must_use]
+    pub fn selected_entry(&self) -> Option<(blackletter_types::wiki::WikiKind, String)> {
+        let &h = self.hits.get(self.sel)?;
+        let row = self.index.row(h);
+        Some((row.id.kind, row.id.index.clone()))
+    }
+
     /// Bring the cursor's row into view after it moves.
     fn reveal(&self) {
         self.list_scroll.scroll_to_item(self.sel);

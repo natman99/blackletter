@@ -242,6 +242,8 @@ impl RootView {
     }
 
     /// Jump the Wiki tab to the entry matching `name` (sheet `w` lookup).
+    /// Look first, switch only on a hit: a failed jump never leaves the
+    /// sheet, where the "no entry" report is actually visible.
     pub fn wiki_jump(
         &mut self,
         kind: Option<blackletter_types::wiki::WikiKind>,
@@ -249,32 +251,43 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.set_mode(Mode::Wiki, window, cx);
-        self.ensure_wiki(window, cx);
-        let Some(wiki) = self.wiki.clone() else {
+        let Some(wiki) = self.build_wiki(cx) else {
             return false;
         };
         let name = name.to_string();
-        wiki.update(cx, |view, cx| view.open_by_name(kind, &name, cx))
+        let found = wiki.update(cx, |view, cx| view.open_by_name(kind, &name, cx));
+        if found {
+            self.set_mode(Mode::Wiki, window, cx);
+        }
+        found
+    }
+
+    /// Build the wiki if needed; never touch focus. The `w` lookup needs
+    /// this: grabbing focus before the lookup is known to succeed reads
+    /// as a tab-switch on a miss (and re-enters the sheet's update).
+    fn build_wiki(&mut self, cx: &mut Context<Self>) -> Option<Entity<crate::wiki_view::WikiView>> {
+        if let Some(view) = &self.wiki {
+            return Some(view.clone());
+        }
+        let Some(corpus) = self.corpus.clone() else {
+            self.status = Some("wiki needs the SRD corpus — open a campaign (ctrl-O)".into());
+            return None;
+        };
+        let weak = cx.entity().downgrade();
+        let view = cx.new(|app| {
+            crate::wiki_view::WikiView::new(corpus, self.library.clone(), Some(weak), app)
+        });
+        self.wiki = Some(view.clone());
+        Some(view)
     }
 
     /// Build (if needed) and focus the wiki view. The wiki rides the
     /// effective corpus; with none loaded it stays unbuilt and the
     /// render arm says why.
     pub fn ensure_wiki(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.wiki.is_some() {
-            return;
+        if let Some(view) = self.build_wiki(cx) {
+            window.focus(&view.read(cx).focus_handle(cx), cx);
         }
-        let Some(corpus) = self.corpus.clone() else {
-            self.status = Some("wiki needs the SRD corpus — open a campaign (ctrl-O)".into());
-            return;
-        };
-        let weak = cx.entity().downgrade();
-        let view = cx.new(|app| {
-            crate::wiki_view::WikiView::new(corpus, self.library.clone(), Some(weak), app)
-        });
-        window.focus(&view.read(cx).focus_handle(cx), cx);
-        self.wiki = Some(view);
     }
 
     /// Build the sheet view (first character of the campaign, else a fresh
