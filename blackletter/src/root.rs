@@ -269,7 +269,10 @@ impl RootView {
             self.status = Some("wiki needs the SRD corpus — open a campaign (ctrl-O)".into());
             return;
         };
-        let view = cx.new(|app| crate::wiki_view::WikiView::new(corpus, self.library.clone(), app));
+        let weak = cx.entity().downgrade();
+        let view = cx.new(|app| {
+            crate::wiki_view::WikiView::new(corpus, self.library.clone(), Some(weak), app)
+        });
         window.focus(&view.read(cx).focus_handle(cx), cx);
         self.wiki = Some(view);
     }
@@ -779,6 +782,14 @@ impl RootView {
     #[allow(dead_code)] // read by sheet_view tests
     pub fn sheet_view(&self) -> Option<&gpui::Entity<SheetView>> {
         self.sheet.as_ref()
+    }
+
+    // Read by the wiki import tests; the app routes through the entity
+    // it holds, so the binary never calls this.
+    #[allow(dead_code)]
+    #[must_use]
+    pub fn wiki(&self) -> Option<&Entity<crate::wiki_view::WikiView>> {
+        self.wiki.as_ref()
     }
 
     // Read by the session restore path (Task 1.2).

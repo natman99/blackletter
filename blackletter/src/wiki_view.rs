@@ -22,10 +22,11 @@ use blackletter_types::wiki::{
 };
 
 use crate::field::{Field, FieldElement, FieldOwner, field_keys};
+use crate::root::RootView;
 
 pub const WIKI_CTX: &str = "Wiki";
 
-actions!(wiki_view, [WikiUp, WikiDown]);
+actions!(wiki_view, [WikiUp, WikiDown, WikiAdd]);
 
 /// Keys the wiki answers: the shared field table plus list navigation.
 /// Printable characters reach the field through the input handler, so
@@ -36,6 +37,8 @@ pub fn wiki_keys() -> Vec<KeyBinding> {
     let ctx = Some(WIKI_CTX);
     kb.push(KeyBinding::new("up", WikiUp, ctx));
     kb.push(KeyBinding::new("down", WikiDown, ctx));
+    // NB: not `a` — printable keys must reach the always-live search field.
+    kb.push(KeyBinding::new("f2", WikiAdd, ctx));
     kb
 }
 
@@ -194,11 +197,16 @@ pub struct WikiView {
     /// render: it needs a handle to the wiki entity, which only exists
     /// once `new` has returned.
     dsl: Option<Entity<DslField>>,
+    /// Route for f2/add: the root owns the sheet entity.
+    root: Option<WeakEntity<RootView>>,
+    /// One-shot feedback line shown in place of the match-count line.
+    status: Option<SharedString>,
 }
 
 /// Everything the detail pane renders, owned (so no borrow of the
 /// corpus or `self` has to outlive the element tree).
 struct Detail {
+    addable: bool,
     kind_label: &'static str,
     layer: &'static str,
     name: String,
@@ -219,8 +227,25 @@ struct ProgressRow {
     features: String,
 }
 
+/// Wiki kinds the sheet's picker path can import onto a character.
+fn map_pick_kind(kind: WikiKind) -> Option<crate::picker::PickKind> {
+    Some(match kind {
+        WikiKind::Spell => crate::picker::PickKind::Spell,
+        WikiKind::Item => crate::picker::PickKind::Item,
+        WikiKind::Feat => crate::picker::PickKind::Feat,
+        WikiKind::Feature => crate::picker::PickKind::Feature,
+        WikiKind::Trait => crate::picker::PickKind::Trait,
+        _ => return None,
+    })
+}
+
 impl WikiView {
-    pub fn new(corpus: Arc<Corpus>, library: Entity<Library>, cx: &mut App) -> Self {
+    pub fn new(
+        corpus: Arc<Corpus>,
+        library: Entity<Library>,
+        root: Option<WeakEntity<RootView>>,
+        cx: &mut App,
+    ) -> Self {
         let index = {
             let lib = library.read(cx);
             WikiIndex::build(&corpus, lib).into_owned()
@@ -242,6 +267,8 @@ impl WikiView {
             counts,
             dynamic_values: Vec::new(),
             dsl: None,
+            root,
+            status: None,
         };
         // Dynamic vocabularies from the index (pack content extends them).
         let sorted = |mut collect: Vec<String>| {
@@ -552,6 +579,39 @@ impl WikiView {
         cx.notify();
     }
 
+    /// f2 / detail button: import the selected entry into the loaded
+    /// character through the picker's engine path, echoing the sheet's
+    /// own report line into the wiki status.
+    pub(crate) fn add_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(&row_i) = self.hits.get(self.sel) else {
+            return;
+        };
+        let row = self.index.row(row_i);
+        let kind = row.id.kind;
+        let Some(pick) = map_pick_kind(kind) else {
+            self.status = Some(format!("{} entries don't go on a sheet", kind.label()).into());
+            cx.notify();
+            return;
+        };
+        let (index, name) = (row.id.index.clone(), row.name.clone());
+        let Some(root) = self.root.clone() else {
+            self.status = Some("no character loaded".into());
+            cx.notify();
+            return;
+        };
+        let line = root
+            .update(cx, |root, cx| {
+                root.sheet_view().cloned().map(|sheet| {
+                    sheet.update(cx, |sheet, cx| sheet.add_from_wiki(pick, &index, cx))
+                })
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "no character loaded".to_string());
+        self.status = Some(format!("{name}: {line}").into());
+        cx.notify();
+    }
+
     fn selected_detail(&self, cx: &App) -> Option<Detail> {
         let &row_i = self.hits.get(self.sel)?;
         let row = self.index.row(row_i);
@@ -634,6 +694,7 @@ impl WikiView {
         };
         progression.sort_by_key(|p| p.level);
         Some(Detail {
+            addable: map_pick_kind(row.id.kind).is_some(),
             progression,
             kind_label: row.id.kind.label(),
             layer: match row.id.layer {
@@ -1000,6 +1061,9 @@ impl Render for WikiView {
             .on_action(cx.listener(|this, _: &WikiDown, _window, cx| {
                 this.move_sel(1, cx);
             }))
+            .on_action(cx.listener(|this, _: &WikiAdd, _window, cx| {
+                this.add_selected(cx);
+            }))
             // Top: search field + match count.
             .child(
                 div()
@@ -1007,12 +1071,11 @@ impl Render for WikiView {
                     .gap_2()
                     .items_center()
                     .child(div().w(px(360.)).child(FieldElement::new(cx.entity())))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(0x8a_90_b0))
-                            .child(format!("{total} matches · type to filter · ↑/↓ move")),
-                    ),
+                    .child(div().text_sm().text_color(rgb(0x8a_90_b0)).child(
+                        self.status.clone().unwrap_or_else(|| {
+                            format!("{total} matches · type to filter · ↑/↓ move · f2 add").into()
+                        }),
+                    )),
             )
             // DSL bar: the text mirror. Optional — every filter it can
             // express, the chips set too; errors never clobber the
@@ -1097,6 +1160,23 @@ impl Render for WikiView {
                                             .text_color(rgb(0x9c_af_c9))
                                             .child(d2.summary),
                                     )
+                                    .when(d2.addable, |dd| {
+                                        dd.child(
+                                            div()
+                                                .id("wiki-add")
+                                                .cursor_pointer()
+                                                .px_2()
+                                                .py_1()
+                                                .rounded_md()
+                                                .bg(rgb(0x31_32_44))
+                                                .text_xs()
+                                                .text_color(rgb(0x9c_af_c9))
+                                                .child("add to sheet (f2)")
+                                                .on_click(cx.listener(|this, _, _window, cx| {
+                                                    this.add_selected(cx);
+                                                })),
+                                        )
+                                    })
                                     .children(
                                         d2.paragraphs.into_iter().map(|p| div().text_sm().child(p)),
                                     )
@@ -1341,7 +1421,7 @@ mod tests {
     fn search_ranks_and_links_jump(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, cx)
+            WikiView::new(corpus(), library, None, cx)
         });
         view.update(cx, |v, _window, cx| {
             // Default gate: spells only.
@@ -1374,7 +1454,7 @@ mod tests {
     fn open_by_name_selects_the_entry(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, cx)
+            WikiView::new(corpus(), library, None, cx)
         });
         view.update(cx, |v, _window, cx| {
             // Kind-gated: a spell name finds the spell row.
@@ -1407,7 +1487,7 @@ mod tests {
     fn chips_mutate_the_same_ast_the_dsl_mirrors(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, cx)
+            WikiView::new(corpus(), library, None, cx)
         });
         view.update(cx, |v, _window, cx| {
             // Level 3 + evocation chips narrow the spell list exactly.
@@ -1434,7 +1514,7 @@ mod tests {
     #[gpui::test]
     fn dsl_bar_pushes_into_the_same_ast(cx: &mut TestAppContext) {
         let library = cx.new(|_| Library::default());
-        let wiki = cx.add_window(|_window, cx| WikiView::new(corpus(), library, cx));
+        let wiki = cx.add_window(|_window, cx| WikiView::new(corpus(), library, None, cx));
         let weak = wiki.entity(cx).unwrap().downgrade();
         let bar = cx.add_window(|_window, cx| DslField::new(weak.clone(), cx));
         bar.update(cx, |d, _window, cx| {
@@ -1465,7 +1545,7 @@ mod tests {
     fn kind_rail_gates_the_list(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, cx)
+            WikiView::new(corpus(), library, None, cx)
         });
         view.update(cx, |v, _window, cx| {
             v.select_kind(WikiKind::Condition, cx);

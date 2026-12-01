@@ -2056,6 +2056,16 @@ impl SheetView {
         cx.notify();
     }
 
+    /// Wiki f2: import through the picker's engine path and hand back the
+    /// report line so the wiki can echo it on its own status.
+    pub fn add_from_wiki(&mut self, kind: PickKind, index: &str, cx: &mut Context<Self>) -> String {
+        self.apply_pick(kind, index, cx);
+        self.roll_log
+            .last()
+            .cloned()
+            .unwrap_or_else(|| "added".to_string())
+    }
+
     /// Import the picked corpus entry into the sheet through the engine's
     /// conversions, reporting success and failure to the status bar.
     fn apply_pick(&mut self, kind: PickKind, index: &str, cx: &mut Context<Self>) {
@@ -5205,6 +5215,35 @@ mod tests {
         cx.run_until_parked();
         cx.read(|cx| {
             assert_eq!(view.read(cx).doc().character.health.current, hp0 - 4 + 3);
+        });
+    }
+
+    #[gpui::test]
+    fn wiki_f2_adds_the_entry_to_the_sheet(cx: &mut TestAppContext) {
+        let (window, root) = open_sheet_with(cx, Some(test_corpus()));
+        // Reach the wiki through the sheet-side jump (Conditions row).
+        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ] ] w");
+        cx.run_until_parked();
+        let wiki = cx
+            .read(|cx| root.read(cx).wiki().cloned())
+            .expect("wiki built");
+        wiki.update(cx, |v, cx| {
+            assert!(v.open_by_name(Some(WikiKind::Spell), "fireball", cx));
+            v.add_selected(cx);
+        });
+        cx.run_until_parked();
+        let view = sheet(cx, &root);
+        cx.read(|cx| {
+            assert!(
+                view.read(cx)
+                    .doc()
+                    .character
+                    .spells
+                    .spells
+                    .iter()
+                    .any(|(_, s)| s.name == "Fireball"),
+                "fireball imported onto the character"
+            );
         });
     }
 
