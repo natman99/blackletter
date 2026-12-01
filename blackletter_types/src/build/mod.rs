@@ -314,12 +314,22 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
     }
     for ti in trait_indexes {
         if let Some(row) = corpus.traits.iter().find(|t| t.index == ti) {
-            let tr = Trait {
+            let mut tr = Trait {
                 name: row.name.clone(),
                 desc: row.desc.join("\n\n"),
                 feature: None,
                 source: Some(Source::Single("SRD (2014)".into())),
             };
+            // Typed mechanics on the trait row land as the trait's
+            // wrapped feature (warforged Integrated Protection's AC
+            // base); prose-only rows stay prose.
+            if !row.effects.is_empty() {
+                tr.feature = Some(crate::feature::Feature {
+                    name: row.name.clone(),
+                    source: tr.source.clone(),
+                    effects: row.effects.clone(),
+                });
+            }
             if !c.has_grant(&tr.name) {
                 c.add_trait(tr);
             }
@@ -562,6 +572,11 @@ pub struct Choices {
     /// picks stay in `skills`; background skills are automatic.
     #[serde(default)]
     pub race_skills: Vec<String>,
+    /// Cantrips from a race/subrace trait that offers one (the high
+    /// elf's "High Elf Cantrip"). Validated against the race rows;
+    /// lands as a prepared cantrip outside the class cantrip budget.
+    #[serde(default)]
+    pub race_cantrips: Vec<String>,
     /// Named feature rows to grant at level 1 (e.g. the chosen fighting
     /// style "archery"). The generic parent feature is granted by the
     /// class rows; these name the specific option.
@@ -589,6 +604,24 @@ pub struct SpellPicks {
     pub cantrips: Vec<String>,
     #[serde(default)]
     pub known: Vec<String>,
+    /// Warlock Mystic Arcanum, in gained order: pick 0 is the 6th-level
+    /// spell (warlock 11), then 7th (13), 8th (15), 9th (17). Each lands
+    /// as a known spell plus a 1/long-rest meter.
+    #[serde(default)]
+    pub mystic_arcanum: Vec<String>,
+    /// Bard Magical Secrets: spells from ANY class list (the point is
+    /// bypassing the class-list check). Count must equal what the bard
+    /// entry has taken (2 at 6/10/14, +2 for eloquence at 11).
+    #[serde(default)]
+    pub magical_secrets: Vec<String>,
+    /// Wizard Spell Mastery (wizard 11): exactly two 1st-2nd level
+    /// spells already in the spellbook.
+    #[serde(default)]
+    pub spell_mastery: Vec<String>,
+    /// Wizard Signature Spells (wizard 17): exactly two 3rd level
+    /// spells already in the spellbook; each gets a 1/long-rest meter.
+    #[serde(default)]
+    pub signature_spells: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -641,6 +674,12 @@ pub struct LevelChoice {
     /// only references generically).
     #[serde(default)]
     pub features: Vec<String>,
+    /// Named feature rows RENOUNCED at this level, applied before
+    /// `features` grants (warlock invocation retraining: "Retrain
+    /// Fiendish Vigor -> Improved Pact Weapon"). The removed name must
+    /// already be a grant on the sheet.
+    #[serde(default)]
+    pub replace_features: Vec<String>,
 }
 
 impl BuildSpec {
@@ -990,12 +1029,14 @@ mod tests {
                 feat: Some("war-caster".into()),
                 asi: [("int".into(), 1)].into_iter().collect(),
                 features: Default::default(),
+                replace_features: Default::default(),
             },
             LevelChoice {
                 level: 4,
                 feat: None,
                 asi: Default::default(),
                 features: Default::default(),
+                replace_features: Default::default(),
             },
         ];
         let bad = spec.validate();

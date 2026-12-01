@@ -360,7 +360,9 @@ fn grant_spell_gains(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> an
         );
     }
     // Wizards may exceed the minimum (spellbook copies are legal);
-    // otherwise the known total must match exactly.
+    // otherwise the known total must match exactly. Excess picks are
+    // GRANTED too: they land on the last wizard entry, so features
+    // like Spell Mastery can reference copied-in spells.
     if spec.spells.known.len() < total_known
         || (!any_wizard && spec.spells.known.len() != total_known)
     {
@@ -378,6 +380,12 @@ fn grant_spell_gains(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> an
     // Grant per-entry slices. Entry 0's level-1 prompt picks are
     // already on the sheet from build_character; every other entry's
     // level-1 picks land here.
+    if any_wizard && spec.spells.known.len() > total_known {
+        let extra = spec.spells.known.len() - total_known;
+        if let Some(w) = plan.iter_mut().filter(|e| e.is_wizard).last() {
+            w.known += extra;
+        }
+    }
     let mut off_c = 0usize;
     let mut off_k = 0usize;
     for e in &plan {
@@ -419,6 +427,214 @@ fn grant_spell_gains(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> an
             let mut sp = Spell::try_from_database(db.clone(), c)?;
             sp.prepared = true;
             c.spells.spells.insert(sp.name.clone(), sp);
+        }
+    }
+    Ok(())
+}
+
+/// Features that pick spells outside the normal known/cantrip slots:
+/// warlock Mystic Arcanum, bard Magical Secrets, wizard Spell Mastery
+/// and Signature Spells. Each is validated against the class entry
+/// that grants it; the once-per-long-rest ones land a meter.
+fn apply_special_spells(
+    corpus: &Corpus,
+    c: &mut Character,
+    spec: &BuildSpec,
+) -> anyhow::Result<()> {
+    let long_rest = || crate::sheet::meter::RestoreTime {
+        short_rest: false,
+        long_rest: true,
+    };
+    let entry = |name: &str| {
+        spec.classes
+            .iter()
+            .find(|e| e.class.eq_ignore_ascii_case(name))
+    };
+
+    // Mystic Arcanum: warlock 11/13/15/17 grants one spell each of
+    // 6th..9th level, in gained order.
+    if !spec.spells.mystic_arcanum.is_empty() {
+        let wl = entry("warlock").ok_or_else(|| {
+            anyhow!("mystic_arcanum picks given but the spec has no warlock entry")
+        })?;
+        let expected: usize = match wl.levels {
+            l if l >= 17 => 4,
+            l if l >= 15 => 3,
+            l if l >= 13 => 2,
+            l if l >= 11 => 1,
+            _ => 0,
+        };
+        if spec.spells.mystic_arcanum.len() != expected {
+            bail!(
+                "warlock {} has {expected} Mystic Arcanum pick(s); spec gives {}: {:?}",
+                wl.levels,
+                spec.spells.mystic_arcanum.len(),
+                spec.spells.mystic_arcanum
+            );
+        }
+        for (i, want) in spec.spells.mystic_arcanum.iter().enumerate() {
+            let db = find_row(&corpus.spells, "spell", want, |s| &s.index, |s| &s.name)?;
+            let lvl = 6 + i as i64;
+            if db.level != lvl {
+                bail!(
+                    "Mystic Arcanum pick {i} must be a level-{lvl} spell; {} is level {}",
+                    db.name,
+                    db.level
+                );
+            }
+            if !corpus
+                .class_spell_list("warlock", db.level)
+                .iter()
+                .any(|s| s.index == db.index)
+            {
+                bail!(
+                    "spell {} (level {}) is not on the Warlock spell list",
+                    db.name,
+                    db.level
+                );
+            }
+            let mut sp = Spell::try_from_database(db.clone(), c)?;
+            sp.prepared = false;
+            c.spells.spells.insert(sp.name.clone(), sp);
+            let mname = format!("mystic_arcanum_{}", db.index);
+            c.meters.meters.insert(
+                mname.clone(),
+                crate::sheet::meter::Meter::new(mname, 1, long_rest()),
+            );
+        }
+    }
+
+    // Magical Secrets: the cross-class escape hatch — picks may come
+    // from ANY class list; the count is what the bard entry has earned.
+    if !spec.spells.magical_secrets.is_empty() {
+        let bard = entry("bard")
+            .ok_or_else(|| anyhow!("magical_secrets picks given but the spec has no bard entry"))?;
+        let mut expected: usize = 0;
+        for at in [6, 10, 14] {
+            if bard.levels >= at {
+                expected += 2;
+            }
+        }
+        if bard
+            .subclass
+            .as_deref()
+            .is_some_and(|s| s.to_ascii_lowercase().contains("eloquence"))
+            && bard.levels >= 11
+        {
+            expected += 2;
+        }
+        if spec.spells.magical_secrets.len() != expected {
+            bail!(
+                "bard {} has {expected} Magical Secrets pick(s); spec gives {}: {:?}",
+                bard.levels,
+                spec.spells.magical_secrets.len(),
+                spec.spells.magical_secrets
+            );
+        }
+        for want in &spec.spells.magical_secrets {
+            let db = find_row(&corpus.spells, "spell", want, |s| &s.index, |s| &s.name)?;
+            if db.level == 0 {
+                bail!("Magical Secrets pick {want} is a cantrip");
+            }
+            if c.spells.spells.contains_key(&db.name) {
+                continue; // already known via the class lists
+            }
+            let mut sp = Spell::try_from_database(db.clone(), c)?;
+            sp.prepared = true; // known-caster convention (grant_spell_gains)
+            c.spells.spells.insert(sp.name.clone(), sp);
+        }
+    }
+
+    // Spell Mastery (wizard 11): two 1st-2nd level spellbook spells,
+    // castable at will in their lowest slot.
+    if !spec.spells.spell_mastery.is_empty() {
+        let wiz = entry("wizard")
+            .ok_or_else(|| anyhow!("spell_mastery picks given but the spec has no wizard entry"))?;
+        if wiz.levels < 11 {
+            bail!(
+                "spell_mastery given but the wizard entry is level {}",
+                wiz.levels
+            );
+        }
+        if spec.spells.spell_mastery.len() != 2 {
+            bail!(
+                "Spell Mastery takes exactly 2 spells; spec gives {}",
+                spec.spells.spell_mastery.len()
+            );
+        }
+        for want in &spec.spells.spell_mastery {
+            let db = find_row(&corpus.spells, "spell", want, |s| &s.index, |s| &s.name)?;
+            if !(1..=2).contains(&db.level) {
+                bail!(
+                    "Spell Mastery spell {} must be 1st or 2nd level (it is level {})",
+                    db.name,
+                    db.level
+                );
+            }
+            if !c.spells.spells.contains_key(&db.name) {
+                bail!("Spell Mastery spell {} is not in the spellbook", db.name);
+            }
+        }
+        if let Some(f) = c
+            .features
+            .inner
+            .iter_mut()
+            .find(|f| f.name == "Spell Mastery")
+        {
+            f.effects.push(crate::feature::Effect::Custom(format!(
+                "At will (lowest slot): {}",
+                spec.spells.spell_mastery.join(", ")
+            )));
+        }
+    }
+
+    // Signature Spells (wizard 17): two 3rd-level spellbook spells,
+    // each castable once per long rest without expending a slot.
+    if !spec.spells.signature_spells.is_empty() {
+        let wiz = entry("wizard")
+            .ok_or_else(|| anyhow!("signature_spells given but the spec has no wizard entry"))?;
+        if wiz.levels < 17 {
+            bail!(
+                "signature_spells given but the wizard entry is level {}",
+                wiz.levels
+            );
+        }
+        if spec.spells.signature_spells.len() != 2 {
+            bail!(
+                "Signature Spells takes exactly 2 spells; spec gives {}",
+                spec.spells.signature_spells.len()
+            );
+        }
+        let mut names = Vec::new();
+        for want in &spec.spells.signature_spells {
+            let db = find_row(&corpus.spells, "spell", want, |s| &s.index, |s| &s.name)?;
+            if db.level != 3 {
+                bail!(
+                    "Signature Spell {} must be 3rd level (it is level {})",
+                    db.name,
+                    db.level
+                );
+            }
+            if !c.spells.spells.contains_key(&db.name) {
+                bail!("Signature Spell {} is not in the spellbook", db.name);
+            }
+            names.push(db.name.clone());
+            let mname = format!("signature_{}", db.index);
+            c.meters.meters.insert(
+                mname.clone(),
+                crate::sheet::meter::Meter::new(mname, 1, long_rest()),
+            );
+        }
+        if let Some(f) = c
+            .features
+            .inner
+            .iter_mut()
+            .find(|f| f.name == "Signature Spells")
+        {
+            f.effects.push(crate::feature::Effect::Custom(format!(
+                "Once per long rest without a slot: {}",
+                names.join(", ")
+            )));
         }
     }
     Ok(())
@@ -646,17 +862,56 @@ fn apply_starting_feats(
     Ok(())
 }
 
+/// Racial cantrips (`choices.race_cantrips`): the race or subrace row
+/// must offer a cantrip trait (high elf's "High Elf Cantrip"); picks
+/// land as prepared cantrips outside the class cantrip budget.
+fn apply_race_cantrips(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> anyhow::Result<()> {
+    if spec.choices.race_cantrips.is_empty() {
+        return Ok(());
+    }
+    let hit =
+        |idx: &str, name: &str| idx.contains("cantrip") || name.to_lowercase().contains("cantrip");
+    let race_db = corpus
+        .race(&spec.race)
+        .ok_or_else(|| anyhow!("no race {}", spec.race))?;
+    let mut offered = race_db.traits.iter().any(|t| hit(&t.index, &t.name));
+    if let Some(si) = &spec.subrace
+        && let Some(sub) = corpus.subrace(si)
+    {
+        offered |= sub.racial_traits.iter().any(|t| hit(&t.index, &t.name));
+    }
+    if !offered {
+        bail!(
+            "race {}{} offers no cantrip trait; remove choices.race_cantrips",
+            race_db.name,
+            spec.subrace
+                .as_deref()
+                .map_or_else(String::new, |s| format!(" ({s})"))
+        );
+    }
+    for want in &spec.choices.race_cantrips {
+        let db = find_row(&corpus.spells, "spell", want, |s| &s.index, |s| &s.name)?;
+        if db.level != 0 {
+            bail!(
+                "racial cantrip {} is level {}, not a cantrip",
+                db.name,
+                db.level
+            );
+        }
+        let mut sp = Spell::try_from_database(db.clone(), c)?;
+        sp.prepared = true;
+        c.spells.spells.insert(sp.name.clone(), sp);
+    }
+    Ok(())
+}
+
 /// Build-guide shopping (`choices.purchases`): resolve corpus equipment
 /// rows and add them to the inventory, equipping armor/shields so bought
 /// AC feeds the formula like starting equipment. NOT charged against
 /// background gold — a build guide's shopping list is bought over the
 /// whole leveling journey, and creation gold is not the constraint the
 /// articles intend (the gold pin stays the background's).
-fn apply_purchases(
-    corpus: &Corpus,
-    c: &mut Character,
-    spec: &BuildSpec,
-) -> anyhow::Result<()> {
+fn apply_purchases(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> anyhow::Result<()> {
     for want in &spec.choices.purchases {
         let row = find_row(&corpus.items, "equipment", want, |e| &e.index, |e| &e.name)?;
         if let Ok(mut item) = crate::Item::try_from_database(row.clone())
@@ -814,6 +1069,7 @@ pub fn execute_build(
     let mut c = build_character(corpus, &spec_to_draft(corpus, spec)?)?;
     let mut rng = seed.map(StdRng::seed_from_u64);
     apply_race_skills(corpus, &mut c, spec)?;
+    apply_race_cantrips(corpus, &mut c, spec)?;
     apply_starting_feats(corpus, &mut c, spec)?;
     apply_named_features(corpus, &mut c, &spec.choices.features)?;
     apply_purchases(corpus, &mut c, spec)?;
@@ -1037,14 +1293,27 @@ pub fn execute_build(
             }
             // Named feature picks at this level (invocations, pact boon,
             // Metamagic): the class Levels row grants the generic parent;
-            // these name the specific options.
+            // these name the specific options. `replace_features` drops a
+            // grant first (warlock invocation retraining).
             if let Some(lc) = spec
                 .progression
                 .levels
                 .iter()
                 .find(|l| l.level == char_level)
-                && !lc.features.is_empty()
+                && !(lc.features.is_empty() && lc.replace_features.is_empty())
             {
+                for want in &lc.replace_features {
+                    let row =
+                        find_row(&corpus.features, "feature", want, |f| &f.index, |f| &f.name)?;
+                    if !c.remove_grant(&row.name) {
+                        bail!(
+                            "replace_features at level {}: {} is not a grant on the sheet \
+                             (a retrain must drop something already taken)",
+                            char_level,
+                            row.name
+                        );
+                    }
+                }
                 apply_named_features(corpus, &mut c, &lc.features)?;
             }
             // Subclass features land at EVERY level once chosen (the GUI
@@ -1078,6 +1347,7 @@ pub fn execute_build(
     }
 
     grant_spell_gains(corpus, &mut c, spec)?;
+    apply_special_spells(corpus, &mut c, spec)?;
     apply_languages(corpus, &mut c, spec)?;
     c.sync_proficiency_bonus();
     c.sync_spell_slots();
@@ -1326,8 +1596,8 @@ mod tests {
         // A bad purchase name is a hard error naming the option.
         let mut bad = s.clone();
         bad.choices.purchases.push("mithral-plate".to_string());
-        let err = execute_build(&test_corpus(), &bad, None)
-            .expect_err("unknown purchase must fail");
+        let err =
+            execute_build(&test_corpus(), &bad, None).expect_err("unknown purchase must fail");
         assert!(err.to_string().contains("mithral-plate"), "{err}");
     }
 

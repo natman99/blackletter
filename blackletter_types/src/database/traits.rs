@@ -23,6 +23,13 @@ pub struct Trait {
     #[serde(rename = "language_options")]
     pub language_options: Option<LanguageOptions>,
     pub parent: Option<Parent>,
+    /// Structured mechanics for the trait (warforged Integrated
+    /// Protection's `ArmorClassBase`, satyr Magic Resistance's
+    /// advantage prose as `Custom`, …). SRD rows ship prose-only;
+    /// pack rows may carry effects, which land on the sheet as the
+    /// trait's wrapped feature.
+    #[serde(default)]
+    pub effects: Vec<crate::sheet::feature::Effect>,
 }
 
 impl Display for Trait {
