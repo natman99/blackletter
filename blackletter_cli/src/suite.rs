@@ -56,7 +56,12 @@ pub fn run(dir: &Path, packs: &[PathBuf], seed: Option<u64>, verbose: bool) -> a
             let sheet = execute_build(&corpus, &spec, seed)?;
             if expect_path.is_file() {
                 let text = fs::read_to_string(&expect_path)?;
-                ledger::verify(&sheet, &ledger::parse_expect(&text)?)?;
+                if let Err(e) = ledger::verify(&sheet, &ledger::parse_expect(&text)?) {
+                    // Save the separate `ledger` run: show WHY the
+                    // pins missed right here.
+                    ledger::dump(&sheet);
+                    return Err(e);
+                }
             }
             if verbose {
                 print::dump(&sheet);

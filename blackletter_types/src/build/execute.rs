@@ -22,6 +22,54 @@ use crate::sheet::levelup::{meets_multiclass_prerequisites, plan_level_up};
 use crate::sheet::{Character, Score, spells::Spell};
 use std::str::FromStr;
 
+/// Close-name suggestions for spell-list errors: the nearest legal
+/// same-level options on the class list. Articles and hand-written
+/// specs routinely carry a near-miss name or a wrong-class spell;
+/// the nearest names are usually the intended one.
+pub(crate) fn near_spell_names(
+    corpus: &Corpus,
+    class_index: &str,
+    level: i64,
+    want: &str,
+) -> String {
+    let list = corpus.class_spell_list(class_index, level);
+    if list.is_empty() {
+        return format!("the {class_index} list has no level-{level} spells at all");
+    }
+    let key = want.to_lowercase();
+    let mut ranked: Vec<(usize, String)> = list
+        .into_iter()
+        .map(|s| (edit_distance(&key, &s.name.to_lowercase()), s.name.clone()))
+        .collect();
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    ranked.truncate(5);
+    format!(
+        "nearest level-{level} {class_index}-list options: {}",
+        ranked
+            .into_iter()
+            .map(|(_, n)| n)
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
+/// Wagner–Fischer edit distance over chars (small words; no deps).
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0usize; b.len() + 1];
+    for (i, ca) in a.chars().enumerate() {
+        cur[0] = i + 1;
+        for j in 0..b.len() {
+            cur[j + 1] = (prev[j] + usize::from(ca != b[j]))
+                .min(cur[j] + 1)
+                .min(prev[j + 1] + 1);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
 /// Resolve `want` (corpus index, or display name case-insensitively,
 /// or index with `-`→space) in a corpus table. On failure the error
 /// lists the table's names (or close candidates for big tables).
@@ -403,10 +451,11 @@ fn grant_spell_gains(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> an
                 .any(|s| s.index == db.index)
             {
                 bail!(
-                    "spell {} (level {}) is not on the {} spell list",
+                    "spell {} (level {}) is not on the {} spell list; {}",
                     db.name,
                     db.level,
-                    e.class.name
+                    e.class.name,
+                    near_spell_names(corpus, &e.class.index, db.level, &db.name)
                 );
             }
             let mut sp = Spell::try_from_database(db.clone(), c)?;
@@ -488,9 +537,10 @@ fn apply_special_spells(
                 .any(|s| s.index == db.index)
             {
                 bail!(
-                    "spell {} (level {}) is not on the Warlock spell list",
+                    "spell {} (level {}) is not on the Warlock spell list; {}",
                     db.name,
-                    db.level
+                    db.level,
+                    near_spell_names(corpus, "warlock", db.level, &db.name)
                 );
             }
             let mut sp = Spell::try_from_database(db.clone(), c)?;

@@ -31,7 +31,10 @@ pub fn run(
     print::dump(&character);
     if let Some(e) = expect {
         let text = fs::read_to_string(e).with_context(|| format!("reading {e:?}"))?;
-        ledger::verify(&character, &ledger::parse_expect(&text)?)?;
+        if let Err(err) = ledger::verify(&character, &ledger::parse_expect(&text)?) {
+            ledger::dump(&character);
+            return Err(err);
+        }
     }
     Ok(())
 }

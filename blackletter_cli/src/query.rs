@@ -87,11 +87,25 @@ pub fn lookup(c: &Corpus, term: &str) {
     }
 }
 
-pub fn spells(c: &Corpus, class: &str, max_level: Option<i64>) -> anyhow::Result<()> {
+pub fn spells(
+    c: &Corpus,
+    class: &str,
+    max_level: Option<i64>,
+    exclude: &[String],
+) -> anyhow::Result<()> {
     anyhow::ensure!(c.class(class).is_some(), "corpus has no class {class:?}");
     let top = max_level.unwrap_or(9).min(9);
+    let excluded = |s: &blackletter_types::database::spell::DatabaseSpell| {
+        exclude
+            .iter()
+            .any(|x| contains(&s.index, x) || contains(&s.name, x))
+    };
     for lvl in 0..=top {
-        let mut list: Vec<_> = c.class_spell_list(class, lvl);
+        let mut list: Vec<_> = c
+            .class_spell_list(class, lvl)
+            .into_iter()
+            .filter(|s| !excluded(s))
+            .collect();
         list.sort_by(|a, b| a.index.cmp(&b.index));
         if list.is_empty() {
             continue;

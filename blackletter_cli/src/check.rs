@@ -31,7 +31,23 @@ use serde::de::DeserializeOwned;
 use crate::kinds::{self, Kind};
 
 pub fn run(paths: &[PathBuf], kind: Option<Kind>, pack: bool) -> anyhow::Result<()> {
-    anyhow::ensure!(!paths.is_empty(), "check: no paths given");
+    let owned;
+    let paths = if pack && paths.is_empty() {
+        // `check --pack` with no paths: the SYSTEM corpus dir the app
+        // itself merges (same ProjectDirs location as the GUI).
+        let dir = directories::ProjectDirs::from("", "", "blackletter")
+            .map(|p| p.config_dir().join("corpus"))
+            .context("cannot resolve the system corpus dir; pass a path")?;
+        anyhow::ensure!(
+            dir.is_dir(),
+            "no system corpus at {dir:?}; pass a pack dir explicitly"
+        );
+        owned = vec![dir];
+        owned.as_slice()
+    } else {
+        anyhow::ensure!(!paths.is_empty(), "check: no paths given");
+        paths
+    };
     let mut failed = false;
     for p in paths {
         let r = if pack {

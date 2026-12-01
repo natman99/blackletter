@@ -39,7 +39,9 @@ enum Command {
         #[arg(long = "as")]
         kind: Option<kinds::Kind>,
         /// Validate as a corpus content pack (5e-SRD-*.json filenames)
-        /// merged over the vendored SRD, with a reference-integrity sweep.
+        /// merged over the vendored SRD, with a reference-integrity
+        /// sweep. With no paths, checks the SYSTEM corpus dir
+        /// (~/.config/blackletter/corpus).
         #[arg(long)]
         pack: bool,
     },
@@ -87,6 +89,10 @@ enum Command {
         class: String,
         #[arg(long)]
         level: Option<i64>,
+        /// Drop these spells from the output (comma-separated or
+        /// repeated) — dedupes the list against already-picked spells.
+        #[arg(long, value_delimiter = ',')]
+        exclude: Vec<String>,
         #[arg(long)]
         pack: Vec<PathBuf>,
     },
@@ -151,9 +157,14 @@ fn main() -> anyhow::Result<()> {
             query::lookup(&corpus, &term);
             Ok(())
         }
-        Command::Spells { class, level, pack } => {
+        Command::Spells {
+            class,
+            level,
+            exclude,
+            pack,
+        } => {
             let corpus = suite::load_corpus(&pack)?;
-            query::spells(&corpus, &class, level)
+            query::spells(&corpus, &class, level, &exclude)
         }
         Command::Skills { class, pack } => {
             let corpus = suite::load_corpus(&pack)?;

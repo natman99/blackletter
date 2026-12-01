@@ -529,8 +529,11 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
                 .any(|s| s.index == db.index)
             {
                 errs.push(format!(
-                    "spell {} (level {}) is not on the {} spell list",
-                    db.name, db.level, e.class_name
+                    "spell {} (level {}) is not on the {} spell list; {}",
+                    db.name,
+                    db.level,
+                    e.class_name,
+                    super::execute::near_spell_names(corpus, &e.class_index, db.level, &db.name)
                 ));
             }
         }
