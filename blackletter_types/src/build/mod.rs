@@ -328,8 +328,10 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
 
     // Level-1 class features (prose; mechanics ride in with later phases).
     for f in corpus.level_features(ci, 1) {
-        let effects = crate::sheet::feature::charge_meter(&f.name, &f.desc.join("\n"))
-            .map_or_else(Vec::new, |m| vec![crate::feature::Effect::Meter(m)]);
+        let mut effects = f.effects.clone();
+        if let Some(m) = crate::sheet::feature::charge_meter(&f.name, &f.desc.join("\n")) {
+            effects.push(crate::feature::Effect::Meter(m));
+        }
         let feat = crate::feature::Feature {
             name: f.name.clone(),
             source: Some(Source::Single("SRD (2014)".into())),

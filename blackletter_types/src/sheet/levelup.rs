@@ -29,6 +29,9 @@ pub struct LevelUpPlan {
     /// (Action Surge, Indomitable); attached as `Effect::Meter` on
     /// grant.
     pub feature_meters: Vec<crate::sheet::meter::Meter>,
+    /// Structured effects carried by the corpus feature rows
+    /// (Unarmored Defense's `AbilityAcBonus`, …), keyed by feature name.
+    pub feature_effects: Vec<(String, Vec<crate::feature::Effect>)>,
     /// ASI points at this level (2 per ASI; 0 = no ASI here).
     pub asi_points: i32,
     /// Non-empty when this is the class's subclass level and the sheet
@@ -59,11 +62,15 @@ pub fn plan_level_up(
     let hit_die_max = i64::from(class.get_hit_dice().max());
     let mut feature_names = Vec::new();
     let mut feature_meters = Vec::new();
+    let mut feature_effects = Vec::new();
     for f in &row.features {
         if let Some(f) = corpus.feature(&f.index) {
             feature_names.push(f.name.clone());
             if let Some(m) = crate::sheet::feature::charge_meter(&f.name, &f.desc.join("\n")) {
                 feature_meters.push(m);
+            }
+            if !f.effects.is_empty() {
+                feature_effects.push((f.name.clone(), f.effects.clone()));
             }
         }
     }
@@ -106,6 +113,7 @@ pub fn plan_level_up(
         hp_fixed: hit_die_max / 2 + 1 + con_mod,
         feature_names,
         feature_meters,
+        feature_effects,
         asi_points: asi_delta * 2,
         subclass_options,
         spells_known_gain: gain(|p| p.spells_known),
@@ -188,13 +196,19 @@ impl Character {
         let mut granted: Vec<String> = Vec::new();
         for name in &plan.feature_names {
             if !self.has_grant(name) {
-                let effects = plan
+                let mut effects = plan
                     .feature_meters
                     .iter()
                     .filter(|m| &m.name == name)
                     .cloned()
                     .map(crate::feature::Effect::Meter)
-                    .collect();
+                    .collect::<Vec<_>>();
+                effects.extend(
+                    plan.feature_effects
+                        .iter()
+                        .filter(|(n, _)| n == name)
+                        .flat_map(|(_, es)| es.iter().cloned()),
+                );
                 self.add_feature(Feature {
                     name: name.clone(),
                     source: Some(Source::Single("SRD (2014)".into())),
@@ -256,8 +270,10 @@ impl Character {
                 if let Some(f) = corpus.feature(&f.index)
                     && !self.has_grant(&f.name)
                 {
-                    let effects = crate::sheet::feature::charge_meter(&f.name, &f.desc.join("\n"))
-                        .map_or_else(Vec::new, |m| vec![crate::feature::Effect::Meter(m)]);
+                    let mut effects =
+                        crate::sheet::feature::charge_meter(&f.name, &f.desc.join("\n"))
+                            .map_or_else(Vec::new, |m| vec![crate::feature::Effect::Meter(m)]);
+                    effects.extend(f.effects.iter().cloned());
                     self.add_feature(Feature {
                         name: f.name.clone(),
                         source: Some(Source::Single("SRD (2014)".into())),

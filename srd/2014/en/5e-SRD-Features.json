@@ -33,7 +33,12 @@
     "desc": [
       "While you are not wearing any armor, your Armor Class equals 10 + your Dexterity modifier + your Constitution modifier. You can use a shield and still gain this benefit."
     ],
-    "url": "/api/2014/features/barbarian-unarmored-defense"
+    "url": "/api/2014/features/barbarian-unarmored-defense",
+    "effects": [
+      {
+        "AbilityAcBonus": "Con"
+      }
+    ]
   },
   {
     "index": "reckless-attack",
@@ -1244,7 +1249,9 @@
     "name": "Spellcasting: Cleric",
     "level": 1,
     "prerequisites": [],
-    "desc": ["As a conduit for divine power, you can cast cleric spells."],
+    "desc": [
+      "As a conduit for divine power, you can cast cleric spells."
+    ],
     "reference": "/api/2014/classes/cleric/spellcasting",
     "url": "/api/2014/features/spellcasting-cleric"
   },
@@ -2609,7 +2616,9 @@
     "name": "Fighting Style: Defense",
     "level": 1,
     "prerequisites": [],
-    "desc": ["While you are wearing armor, you gain a +1 bonus to AC."],
+    "desc": [
+      "While you are wearing armor, you gain a +1 bonus to AC."
+    ],
     "parent": {
       "index": "fighter-fighting-style",
       "name": "Fighting Style",
@@ -3186,7 +3195,12 @@
     "desc": [
       "Beginning at 1st level, while you are wearing no armor and not wielding a shield, your AC equals 10 + your Dexterity modifier + your Wisdom modifier."
     ],
-    "url": "/api/2014/features/monk-unarmored-defense"
+    "url": "/api/2014/features/monk-unarmored-defense",
+    "effects": [
+      {
+        "AbilityAcBonus": "Wis"
+      }
+    ]
   },
   {
     "index": "martial-arts",
@@ -3823,7 +3837,9 @@
     "name": "Fighting Style: Defense",
     "level": 2,
     "prerequisites": [],
-    "desc": ["While you are wearing armor, you gain a +1 bonus to AC."],
+    "desc": [
+      "While you are wearing armor, you gain a +1 bonus to AC."
+    ],
     "parent": {
       "index": "paladin-fighting-style",
       "name": "Fighting Style",
@@ -4249,7 +4265,9 @@
     "name": "Aura improvements",
     "level": 18,
     "prerequisites": [],
-    "desc": ["At 18th level, the range of your auras increase to 30 feet."],
+    "desc": [
+      "At 18th level, the range of your auras increase to 30 feet."
+    ],
     "url": "/api/2014/features/aura-improvements"
   },
   {
@@ -4330,18 +4348,18 @@
         "from": {
           "option_set_type": "options_array",
           "options": [
-            "aberrations", 
-            "beasts", 
-            "celestials", 
-            "constructs", 
-            "dragons", 
-            "elementals", 
-            "fey", 
-            "fiends", 
-            "giants", 
-            "monstrosities", 
-            "oozes", 
-            "plants", 
+            "aberrations",
+            "beasts",
+            "celestials",
+            "constructs",
+            "dragons",
+            "elementals",
+            "fey",
+            "fiends",
+            "giants",
+            "monstrosities",
+            "oozes",
+            "plants",
             "undead",
             "humanoids"
           ]
@@ -4379,12 +4397,12 @@
         "from": {
           "option_set_type": "options_array",
           "options": [
-            "arctic", 
-            "coast", 
-            "desert", 
-            "forest", 
-            "grassland", 
-            "mountain", 
+            "arctic",
+            "coast",
+            "desert",
+            "forest",
+            "grassland",
+            "mountain",
             "swamp"
           ]
         }
@@ -4480,7 +4498,9 @@
     "name": "Fighting Style: Defense",
     "level": 2,
     "prerequisites": [],
-    "desc": ["While you are wearing armor, you gain a +1 bonus to AC."],
+    "desc": [
+      "While you are wearing armor, you gain a +1 bonus to AC."
+    ],
     "parent": {
       "index": "ranger-fighting-style",
       "name": "Fighting Style",
@@ -4762,18 +4782,18 @@
         "from": {
           "option_set_type": "options_array",
           "options": [
-            "aberrations", 
-            "beasts", 
-            "celestials", 
-            "constructs", 
-            "dragons", 
-            "elementals", 
-            "fey", 
-            "fiends", 
-            "giants", 
-            "monstrosities", 
-            "oozes", 
-            "plants", 
+            "aberrations",
+            "beasts",
+            "celestials",
+            "constructs",
+            "dragons",
+            "elementals",
+            "fey",
+            "fiends",
+            "giants",
+            "monstrosities",
+            "oozes",
+            "plants",
             "undead",
             "humanoids"
           ]
@@ -4811,12 +4831,12 @@
         "from": {
           "option_set_type": "options_array",
           "options": [
-            "arctic", 
-            "coast", 
-            "desert", 
-            "forest", 
-            "grassland", 
-            "mountain", 
+            "arctic",
+            "coast",
+            "desert",
+            "forest",
+            "grassland",
+            "mountain",
             "swamp"
           ]
         }
@@ -4912,7 +4932,9 @@
     "name": "Defensive Tactics: Escape the Horde",
     "level": 7,
     "prerequisites": [],
-    "desc": ["Opportunity attacks against you are made with disadvantage."],
+    "desc": [
+      "Opportunity attacks against you are made with disadvantage."
+    ],
     "parent": {
       "index": "defensive-tactics",
       "name": "Defensive Tactics",
@@ -4960,7 +4982,9 @@
     "name": "Defensive Tactics: Steel Will",
     "level": 7,
     "prerequisites": [],
-    "desc": ["You have advantage on saving throws against being frightened."],
+    "desc": [
+      "You have advantage on saving throws against being frightened."
+    ],
     "parent": {
       "index": "defensive-tactics",
       "name": "Defensive Tactics",
@@ -5028,12 +5052,12 @@
         "from": {
           "option_set_type": "options_array",
           "options": [
-            "arctic", 
-            "coast", 
-            "desert", 
-            "forest", 
-            "grassland", 
-            "mountain", 
+            "arctic",
+            "coast",
+            "desert",
+            "forest",
+            "grassland",
+            "mountain",
             "swamp"
           ]
         }
@@ -5211,18 +5235,18 @@
         "from": {
           "option_set_type": "options_array",
           "options": [
-            "aberrations", 
-            "beasts", 
-            "celestials", 
-            "constructs", 
-            "dragons", 
-            "elementals", 
-            "fey", 
-            "fiends", 
-            "giants", 
-            "monstrosities", 
-            "oozes", 
-            "plants", 
+            "aberrations",
+            "beasts",
+            "celestials",
+            "constructs",
+            "dragons",
+            "elementals",
+            "fey",
+            "fiends",
+            "giants",
+            "monstrosities",
+            "oozes",
+            "plants",
             "undead",
             "humanoids"
           ]
@@ -7802,7 +7826,9 @@
     "name": "Eldritch Invocation: Beguiling Influence",
     "level": 2,
     "prerequisites": [],
-    "desc": ["You gain proficiency in the Deception and Persuasion skills."],
+    "desc": [
+      "You gain proficiency in the Deception and Persuasion skills."
+    ],
     "parent": {
       "index": "eldritch-invocations",
       "name": "Eldritch Invocations",
@@ -7891,7 +7917,9 @@
         "spell": "/api/2014/spells/eldritch-blast"
       }
     ],
-    "desc": ["When you cast eldritch blast, its range is 300 feet."],
+    "desc": [
+      "When you cast eldritch blast, its range is 300 feet."
+    ],
     "parent": {
       "index": "eldritch-invocations",
       "name": "Eldritch Invocations",
@@ -7909,7 +7937,9 @@
     "name": "Eldritch Invocation: Eyes of the Rune Keeper",
     "level": 2,
     "prerequisites": [],
-    "desc": ["You can read all writing."],
+    "desc": [
+      "You can read all writing."
+    ],
     "parent": {
       "index": "eldritch-invocations",
       "name": "Eldritch Invocations",

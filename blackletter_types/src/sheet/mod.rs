@@ -423,25 +423,22 @@ impl Character {
         !self.modifiers().cant_take_actions
     }
 
-    /// Effective armor class: the best armor formula in effect
-    /// (unarmored 10 + Dex by default; armor/Mage Armor grants set bases
-    /// with Dex caps), plus the modifier of any scores granted via
-    /// `AbilityAcBonus` (Barbarian Con, Monk Wis), plus flat AC bonuses
-    /// (shields, rings). `armor_class.flat` overrides the formula outright
-    /// (monsters, house rules) but still receives the bonuses.
+    /// Effective armor class: the best armor formula in effect. WORN
+    /// armor supplies base + Dex (capped; heavy armor takes no Dex at
+    /// all). While not wearing armor, the best unarmored formula wins:
+    /// plain 10, a feature base like Mage Armor's 13, or Unarmored
+    /// Defense's 10 + Con/Wis (`AbilityAcBonus` folds into the plain-10
+    /// formula only — it never stacks onto Mage Armor or armor). Flat AC
+    /// bonuses (shields, rings) always stack; `armor_class.flat`
+    /// overrides the formula outright (monsters, house rules).
     #[must_use]
     pub fn armor_class_total(&self) -> i64 {
         let m = self.modifiers();
-        let ability_ac: i64 = m
-            .ability_ac_bonuses
-            .iter()
-            .map(|s| self.effective_modifier(*s, &m))
-            .sum();
+        let dex = self.effective_modifier(Score::Dex, &m);
         let base = match self.armor_class.flat {
             Some(flat) => flat,
-            None => {
+            None if m.wearing_armor => {
                 let (base, cap) = m.best_armor();
-                let dex = self.effective_modifier(Score::Dex, &m);
                 // Heavy armor (cap Some(0)) ignores the Dex modifier
                 // ENTIRELY — a negative Dex does not lower AC (PHB:
                 // "you take no bonus"; the modifier simply doesn't apply).
@@ -452,8 +449,17 @@ impl Character {
                 };
                 base + dex
             }
+            None => {
+                let ability_ac: i64 = m
+                    .ability_ac_bonuses
+                    .iter()
+                    .map(|s| self.effective_modifier(*s, &m))
+                    .sum();
+                let (feature_base, _) = m.best_armor();
+                feature_base.max(10 + ability_ac) + dex
+            }
         };
-        base + m.ac + ability_ac
+        base + m.ac
     }
 
     /// Walking speed including granted speed bonuses.
@@ -2620,6 +2626,56 @@ mod tests {
         assert_eq!(sheet.armor_class_total(), 15); // + Wis
         sheet.remove_grant("unarmored defense");
         assert_eq!(sheet.armor_class_total(), 13);
+    }
+
+    #[test]
+    fn test_unarmored_defense_suppressed_by_worn_armor() {
+        // Barbarian-style UD (10 + Dex + Con) applies only while NOT
+        // wearing armor; worn armor's formula wins outright.
+        let mut sheet = Character::default();
+        sheet.ability_scores.dex = AbilityScore::new(16, 0); // +3
+        sheet.ability_scores.con = AbilityScore::new(16, 0); // +3
+        sheet.add_feature(Feature {
+            name: "Unarmored Defense".to_string(),
+            effects: vec![Effect::AbilityAcBonus(Score::Con)],
+            ..Feature::default()
+        });
+        assert_eq!(sheet.armor_class_total(), 16); // 10 + 3 + 3
+        let mut chain = crate::Item::new("Chain Mail".to_string());
+        chain.equipped = true;
+        chain.feature = Some(Feature {
+            name: "Armor Class: Chain Mail".to_string(),
+            effects: vec![Effect::ArmorClassBase {
+                base: 16,
+                dex_cap: Some(0),
+            }],
+            ..Feature::default()
+        });
+        sheet.inventory.0.insert("chain-mail".to_string(), chain);
+        assert_eq!(sheet.armor_class_total(), 16); // plate formula, no Con
+    }
+
+    #[test]
+    fn test_mage_armor_and_unarmored_defense_do_not_stack() {
+        // Both are unarmored formulas; the better one wins, they never
+        // add together (monk with Mage Armor: max(13, 10+Wis) + Dex).
+        let mut sheet = Character::default();
+        sheet.ability_scores.dex = AbilityScore::new(16, 0); // +3
+        sheet.ability_scores.wis = AbilityScore::new(20, 0); // +5
+        sheet.add_feature(Feature {
+            name: "Mage Armor".to_string(),
+            effects: vec![Effect::ArmorClassBase {
+                base: 13,
+                dex_cap: None,
+            }],
+            ..Feature::default()
+        });
+        sheet.add_feature(Feature {
+            name: "Unarmored Defense".to_string(),
+            effects: vec![Effect::AbilityAcBonus(Score::Wis)],
+            ..Feature::default()
+        });
+        assert_eq!(sheet.armor_class_total(), 18); // max(13, 15) + 3
     }
 
     // ---- race ----

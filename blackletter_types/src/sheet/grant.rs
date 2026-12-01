@@ -31,6 +31,12 @@ pub trait Grant {
     fn grant_source(&self) -> Option<&Source>;
     /// The mechanical effects this grant contributes.
     fn effects(&self) -> Vec<Effect>;
+    /// True when this grant is EQUIPPED armor (sets an AC base by being
+    /// worn). Suppresses Unarmored Defense; Mage Armor-style feature
+    /// bases are not worn armor.
+    fn worn_armor(&self) -> bool {
+        false
+    }
 }
 
 impl Grant for Feature {
@@ -86,6 +92,11 @@ impl Grant for crate::Item {
     }
     fn effects(&self) -> Vec<Effect> {
         self.effects().to_vec()
+    }
+    fn worn_armor(&self) -> bool {
+        self.effects()
+            .iter()
+            .any(|e| matches!(e, Effect::ArmorClassBase { .. }))
     }
 }
 
@@ -163,6 +174,10 @@ pub struct Modifiers {
     /// `dex_cap: None` = Dex applies fully (unarmored/light);
     /// `Some(0)` = heavy armor (no Dex). Highest base wins.
     pub armor_bases: Vec<(i64, Option<i64>)>,
+    /// True when an EQUIPPED armor item set one of the armor bases.
+    /// Unarmored Defense (Con/Wis `AbilityAcBonus`) only applies while
+    /// this is false; Mage Armor-style feature bases are not "wearing".
+    pub wearing_armor: bool,
     /// Scores whose modifier adds to AC (Barbarian/Monk unarmored defense).
     pub ability_ac_bonuses: Vec<Score>,
     /// Summed `HealthBonusPerLevel` effects (Tough: +2/level). Applied to
@@ -173,6 +188,9 @@ pub struct Modifiers {
 impl Modifiers {
     /// Fold one grant's effects into the aggregate.
     pub fn absorb(&mut self, grant: &dyn Grant) {
+        if grant.worn_armor() {
+            self.wearing_armor = true;
+        }
         for effect in grant.effects() {
             match effect {
                 Effect::AcBonus(b) => self.ac += b,

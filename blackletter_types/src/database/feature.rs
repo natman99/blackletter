@@ -21,6 +21,12 @@ pub struct DatabaseFeature {
     pub features: Vec<Reference>,
     #[serde(default)]
     pub url: String,
+    /// Structured mechanics for the feature (Unarmored Defense's
+    /// `AbilityAcBonus`, Integrated Protection's `ArmorClassBase`, …).
+    /// SRD rows ship prose-only; rows that carry effects are legitimate
+    /// CC-BY corrections in the vendored dump.
+    #[serde(default)]
+    pub effects: Vec<crate::sheet::feature::Effect>,
 }
 
 /// `reference` is sometimes a `{index, name, url}` object and sometimes

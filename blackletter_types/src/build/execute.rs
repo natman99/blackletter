@@ -660,7 +660,7 @@ fn apply_named_features(
             continue;
         }
         let desc = row.desc.join("\n");
-        let mut effects = Vec::new();
+        let mut effects = row.effects.clone();
         if let Some(m) = crate::feature::charge_meter(&row.name, &desc) {
             c.meters.meters.insert(m.name.clone(), m.clone());
             effects.push(crate::feature::Effect::Meter(m));
@@ -1425,7 +1425,8 @@ mod tests {
             "spells: {:?}",
             c.spells.spells.keys()
         );
-        assert_eq!(c.level_grants.len(), 2);
+        // f2 + wizard entry (class L1, parked-then-levelled) + w2.
+        assert_eq!(c.level_grants.len(), 3);
     }
 
     #[test]
