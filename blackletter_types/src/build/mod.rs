@@ -622,6 +622,24 @@ pub struct SpellPicks {
     /// spells already in the spellbook; each gets a 1/long-rest meter.
     #[serde(default)]
     pub signature_spells: Vec<String>,
+    /// Expanded-list replacements: swap a spell granted by a subclass's
+    /// expanded table for another spell of the same level (Clockwork
+    /// Magic's replacement clause). Validated against the typed grant
+    /// table in `database::grants` — a subclass with no modeled
+    /// replacement rule is refused, never guessed.
+    #[serde(default)]
+    pub replacements: Vec<SpellReplacement>,
+}
+
+/// One expanded-table swap: `from` must be a table spell already on the
+/// sheet; `to` is validated against the subclass's grant rule (lists,
+/// schools, level cap) and must match `from`'s spell level.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SpellReplacement {
+    pub from: String,
+    pub to: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

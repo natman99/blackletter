@@ -21,6 +21,7 @@ pub mod subclass;
 
 #[cfg(feature = "serde")]
 pub mod generic;
+pub mod grants;
 
 #[cfg(feature = "serde")]
 pub mod race;

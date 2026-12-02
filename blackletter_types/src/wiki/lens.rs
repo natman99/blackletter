@@ -10,6 +10,7 @@ use super::{
 };
 use std::str::FromStr;
 
+use crate::database::grants::{SPELL_LIST_GRANTS, name_eq};
 use crate::sheet::{Character, condition::ConditionKind, skills::Skill};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,104 +32,9 @@ pub fn lens_matches(id: &WikiId, name: &str, facets: &FacetBag, lens: Lens, c: &
     }
 }
 
-/// Cross-class spell-list grants (wiki G4): features or subclasses that
-/// open another class's spell list — or a fixed spell table — to the
-/// character (Bard's Magical Secrets, Clockwork Soul's Clockwork Magic,
-/// Divine Soul's cleric list, EK/AT's restricted wizard list). Keyed by
-/// display name, matched against sheet grants and subclass names.
-/// Features whose grant is prose-only (Arcane Initiate's two chosen
-/// spells, Pact Magic's patron list) are deliberately absent — never
-/// fake a gate.
-struct SpellGrant {
-    /// Feature or subclass display names that carry the grant.
-    keys: &'static [&'static str],
-    /// Specific spells learned outright (wiki row names, case-insensitive).
-    fixed: &'static [&'static str],
-    /// Spell lists opened by the grant.
-    lists: &'static [&'static str],
-    /// If set, list access covers only these schools (spells-known
-    /// restriction; `None` = whole list).
-    schools: Option<&'static [&'static str]>,
-    /// Highest spell level the list access reaches (0 = uncapped). The
-    /// Clockwork replacement clause swaps "a spell of the same level"
-    /// as a table spell, and the table tops out at 5th — so 6th-level
-    /// abjuration/transmutation is never a legal pick even at 20th.
-    max_level: u8,
-}
-
-const ALL_CASTER_LISTS: &[&str] = &[
-    "artificer",
-    "bard",
-    "cleric",
-    "druid",
-    "ranger",
-    "sorcerer",
-    "warlock",
-    "wizard",
-];
-
-const EK_AT_SCHOOLS: &[&str] = &[
-    "abjuration",
-    "divination",
-    "enchantment",
-    "evocation",
-    "illusion",
-];
-
-const SPELL_LIST_GRANTS: &[SpellGrant] = &[
-    SpellGrant {
-        keys: &["Magical Secrets", "Additional Magical Secrets"],
-        fixed: &[],
-        lists: ALL_CASTER_LISTS,
-        schools: None,
-        max_level: 0,
-    },
-    SpellGrant {
-        // 2024 PHB Clockwork Soul: the fixed table is learned outright;
-        // replacements draw abjuration/transmutation from sorc/warlock/wiz.
-        keys: &["Clockwork Magic", "Clockwork Soul"],
-        fixed: &[
-            "Alarm",
-            "Protection from Evil and Good",
-            "Aid",
-            "Lesser Restoration",
-            "Dispel Magic",
-            "Protection from Energy",
-            "Freedom of Movement",
-            "Summon Construct",
-            "Greater Restoration",
-            "Wall of Force",
-        ],
-        lists: &["sorcerer", "warlock", "wizard"],
-        schools: Some(&["abjuration", "transmutation"]),
-        max_level: 5,
-    },
-    SpellGrant {
-        // XGE Divine Soul: the whole cleric list counts as sorcerer.
-        keys: &["Divine Soul"],
-        fixed: &[],
-        lists: &["cleric"],
-        schools: None,
-        max_level: 0,
-    },
-    SpellGrant {
-        keys: &["Eldritch Knight"],
-        fixed: &[],
-        lists: &["wizard"],
-        schools: Some(EK_AT_SCHOOLS),
-        max_level: 0,
-    },
-    SpellGrant {
-        keys: &["Arcane Trickster"],
-        fixed: &[],
-        lists: &["wizard"],
-        schools: Some(EK_AT_SCHOOLS),
-        max_level: 0,
-    },
-];
-
-/// Whether a spell-list grant on the sheet covers this spell. The caller
-/// has already applied the slot-budget gate.
+/// Whether a spell-list grant on the sheet covers this spell (table in
+/// `database::grants`, shared with the build executor). The caller has
+/// already applied the slot-budget gate.
 fn granted_spell_access(c: &Character, name: &str, s: &SpellFacets) -> bool {
     SPELL_LIST_GRANTS.iter().any(|g| {
         let have = g.keys.iter().any(|k| {
@@ -136,15 +42,10 @@ fn granted_spell_access(c: &Character, name: &str, s: &SpellFacets) -> bool {
                 || c.classes
                     .classes
                     .iter()
-                    .any(|cl| !cl.subclass.is_empty() && cl.subclass.eq_ignore_ascii_case(k))
+                    .any(|cl| !cl.subclass.is_empty() && name_eq(&cl.subclass, k))
         });
         have && (g.fixed.iter().any(|f| f.eq_ignore_ascii_case(name))
-            || (g.max_level == 0 || s.level <= g.max_level)
-            && (g.schools.is_none_or(|sch| {
-                sch.iter().any(|k| k.eq_ignore_ascii_case(&s.school))
-            }) && s.classes.iter().any(|cls| {
-                g.lists.iter().any(|l| l.eq_ignore_ascii_case(cls))
-            })))
+            || g.covers_spell(i64::from(s.level), &s.school, &s.classes))
     })
 }
 
@@ -166,7 +67,7 @@ fn owned(kind: WikiKind, name: &str, c: &Character) -> bool {
             .classes
             .classes
             .iter()
-            .any(|cl| !cl.subclass.is_empty() && cl.subclass.eq_ignore_ascii_case(name)),
+            .any(|cl| !cl.subclass.is_empty() && name_eq(&cl.subclass, name)),
         WikiKind::Condition => c.conditions.conditions.iter().any(|cond| {
             let n = match &cond.kind {
                 ConditionKind::Custom(s) => s.clone(),

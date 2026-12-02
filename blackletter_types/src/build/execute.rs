@@ -1002,6 +1002,91 @@ fn apply_named_features(
     Ok(())
 }
 
+/// Expanded-list replacements (Clockwork Magic's clause: "replace one
+/// spell you gained from this feature with another spell of the same
+/// level"). `from` must be a spell the subclass's expanded table
+/// granted; `to` is validated against the typed grant table in
+/// `database::grants` — same spell level, inside the rule's lists,
+/// schools, and level cap. Subclasses with no modeled replacement rule
+/// are refused rather than guessed at (never fake a gate).
+fn apply_spell_replacements(
+    corpus: &Corpus,
+    c: &mut Character,
+    spec: &BuildSpec,
+) -> anyhow::Result<()> {
+    for rep in &spec.spells.replacements {
+        let Some(key) = c
+            .spells
+            .spells
+            .keys()
+            .find(|k| crate::database::grants::name_eq(k, &rep.from))
+            .cloned()
+        else {
+            bail!("replacement source `{}` is not on the sheet", rep.from);
+        };
+        let (from_level, was_prepared) = {
+            let sp = &c.spells.spells[&key];
+            (sp.level, sp.prepared)
+        };
+        // Which subclass's expanded table granted this spell?
+        let owner = c
+            .classes
+            .classes
+            .iter()
+            .filter(|cl| !cl.subclass.is_empty())
+            .find_map(|cl| {
+                corpus.subclasses.iter().find(|s| {
+                    s.index == cl.subclass
+                        && s.spells.iter().any(|e| {
+                            crate::database::grants::name_eq(&e.spell.index, &key)
+                                || crate::database::grants::name_eq(&e.spell.name, &key)
+                        })
+                })
+            });
+        let Some(sub) = owner else {
+            bail!(
+                "`{key}` was not granted by a subclass expanded table; \
+                 replacements only swap table spells"
+            );
+        };
+        let Some(grant) = crate::database::grants::grant_for(&sub.name) else {
+            bail!(
+                "no modeled replacement rule for {}'s expanded table — refusing to guess",
+                sub.name
+            );
+        };
+        let to = find_row(&corpus.spells, "spell", &rep.to, |s| &s.index, |s| &s.name)?;
+        if to.level != from_level {
+            bail!(
+                "`{}` (level {}) is not the same spell level as `{}` (level {}) — \
+                 replacements swap same-level spells",
+                to.name,
+                to.level,
+                key,
+                from_level
+            );
+        }
+        let classes: Vec<String> = to.classes.iter().map(|r| r.index.clone()).collect();
+        if !grant.covers_spell(to.level, &to.school.index, &classes) {
+            bail!(
+                "`{}` is not a legal replacement for `{key}` under {}'s rule \
+                 (lists {:?}, schools {:?}, max level {})",
+                to.name,
+                sub.name,
+                grant.lists,
+                grant.schools.unwrap_or(&[]),
+                grant.max_level
+            );
+        }
+        let mut sp = crate::sheet::spells::Spell::try_from_database(to.clone(), c)
+            .map_err(|e| anyhow::anyhow!("replacement `{}`: {e}", to.name))?;
+        sp.prepared = was_prepared || to.level == 0;
+        c.spells.spells.remove(&key);
+        c.spells.spells.insert(sp.name.clone(), sp);
+    }
+    Ok(())
+}
+
 /// Resolve a class entry's level-1 subclass prompt (Warlock's
 /// Otherworldly Patron, Cleric's Divine Domain): the level-up plans
 /// start at level 2, so an L1 prompt must be resolved at entry or the
@@ -1398,6 +1483,7 @@ pub fn execute_build(
 
     grant_spell_gains(corpus, &mut c, spec)?;
     apply_special_spells(corpus, &mut c, spec)?;
+    apply_spell_replacements(corpus, &mut c, spec)?;
     apply_languages(corpus, &mut c, spec)?;
     c.sync_proficiency_bonus();
     c.sync_spell_slots();
@@ -1809,6 +1895,36 @@ mod tests {
         );
         // f2 + wizard entry (class L1, parked-then-levelled) + w2.
         assert_eq!(c.level_grants.len(), 3);
+    }
+
+    #[test]
+    fn replacements_refuse_subclasses_without_a_modeled_rule() {
+        // The Fiend's expanded table is real (SRD), but its "swap a
+        // table spell when you gain a level" prose has no grant entry —
+        // the executor must refuse rather than invent a legality rule.
+        let s = spec(
+            r#"{
+            "name": "Refuser",
+            "race": "human",
+            "background": "acolyte",
+            "classes": [{"class": "warlock", "levels": 2, "subclass": "fiend"}],
+            "scores": {"str": 8, "dex": 12, "con": 14, "int": 10, "wis": 11, "cha": 16},
+            "choices": {
+                "skills": ["arcana", "deception"],
+                "equipment": ["crossbow-light", "crossbow-bolt", "dagger", "component-pouch", "dungeoneers-pack"]
+            },
+            "spells": {
+                "cantrips": ["eldritch-blast", "minor-illusion"],
+                "known": ["charm-person", "unseen-servant", "expeditious-retreat"],
+                "replacements": [{"from": "burning-hands", "to": "command"}]
+            },
+            "progression": {"hp": "fixed", "levels": [{"level": 2, "features": ["eldritch invocation: agonizing blast"]}]}
+        }"#,
+        );
+        let e = execute_build(&test_corpus(), &s, None)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("no modeled replacement rule"), "{e}");
     }
 
     #[test]
