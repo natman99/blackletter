@@ -638,17 +638,20 @@ impl WikiView {
             out.extend([Levels, Classes]);
         }
         if show(&[WikiKind::Spell]) {
+            // Compact groups first: the 13-chip Damage row goes last so
+            // Saves/Attack/Range/Duration stay above the panel's scroll
+            // fold (user: "can we get filters for the saving throw type").
             out.extend([
                 Schools,
                 Casting,
                 Concentration,
                 Ritual,
                 Components,
-                Damage,
                 Saves,
                 Attack,
                 Range,
                 Duration,
+                Damage,
             ]);
         }
         if show(&[WikiKind::Feat]) {
@@ -1127,7 +1130,14 @@ impl WikiView {
         format!("{}…", cut.trim_end())
     }
 
-    fn row_button(name: String, summary: String, slot: usize, active: bool) -> Stateful<Div> {
+    fn row_button(
+        name: String,
+        summary: String,
+        save: Option<String>,
+        conc: bool,
+        slot: usize,
+        active: bool,
+    ) -> Stateful<Div> {
         // Uniform 2-line rows (design-language.md §5): name over muted
         // metadata. The virtualized list measures the first row and
         // assumes the rest match, so the meta line is always rendered
@@ -1161,9 +1171,23 @@ impl WikiView {
                             .gap(gpui::px(1.))
                             .child(
                                 div()
-                                    .truncate()
-                                    .text_color(theme::text())
-                                    .child(Self::clip(&name, 60)),
+                                    .flex()
+                                    .gap_1()
+                                    .items_center()
+                                    // Fixed line height keeps every row
+                                    // the same height whether or not it
+                                    // carries pills (uniform_list rule).
+                                    .h(px(18.))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_color(theme::text())
+                                            .child(Self::clip(&name, 60)),
+                                    )
+                                    .when_some(save, |d, s| {
+                                        d.child(pill(s, theme::arcane()))
+                                    })
+                                    .when(conc, |d| d.child(pill(SharedString::from("conc"), theme::warn()))),
                             )
                             .child(
                                 div()
@@ -1181,6 +1205,31 @@ impl WikiView {
                 window.dispatch_action(Box::new(RowSelected { ix: slot }), cx);
             })
     }
+}
+
+/// Semantic pill (design-language.md §4): 15% tint fill under
+/// semantic-color text; WCAG holds because the text sits on the
+/// underlying pane, the tint only tints it.
+fn pill(text: impl Into<SharedString>, color: gpui::Hsla) -> gpui::Div {
+    div()
+        .h(gpui::px(design::BADGE))
+        .px(gpui::px(design::SPACE_2))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .bg(theme::tint(color, 0.15))
+        .text_xs()
+        .text_color(color)
+        .child(text.into())
+}
+
+/// "dex" -> "Dex" for save pills.
+fn cap_save(s: &str) -> String {
+    let mut out = s.to_string();
+    if let Some(c) = out.get_mut(0..1) {
+        c.make_ascii_uppercase();
+    }
+    out
 }
 
 fn toggle_str(v: &mut Vec<String>, s: &str) {
@@ -1454,8 +1503,10 @@ impl Render for WikiView {
         let chip_panel = chip_panel.cached(StyleRefinement {
             size: SizeRefinement {
                 width: Some(Length::Definite(DefiniteLength::Fraction(1.0))),
+                // ~8 chip rows: enough that the spell group order
+                // (compact groups first) keeps `save` above the fold.
                 height: Some(Length::Definite(DefiniteLength::Absolute(
-                    AbsoluteLength::Pixels(px(150.)),
+                    AbsoluteLength::Pixels(px(190.)),
                 ))),
             },
             ..Default::default()
@@ -1684,9 +1735,23 @@ impl Render for WikiView {
                                         range
                                             .map(|slot| {
                                                 let r = index.row(hits[slot]);
+                                                let (save, conc) =
+                                                    r.facets.spell.as_ref().map_or(
+                                                        (None, false),
+                                                        |f| {
+                                                            (
+                                                                f.saves
+                                                                    .first()
+                                                                    .map(|s| cap_save(s)),
+                                                                f.concentration,
+                                                            )
+                                                        },
+                                                    );
                                                 Self::row_button(
                                                     r.name.clone(),
                                                     r.summary.clone(),
+                                                    save,
+                                                    conc,
                                                     slot,
                                                     slot == sel,
                                                 )
@@ -1841,20 +1906,8 @@ struct DetailPanel {
 }
 
 impl DetailPanel {
-    /// Semantic badge (design-language.md §4): pill, 15% tint fill under
-    /// semantic-color text; WCAG holds because the text sits on the
-    /// underlying pane, the tint only tints it.
     fn badge(text: impl Into<SharedString>, color: gpui::Hsla) -> gpui::Div {
-        div()
-            .h(gpui::px(design::BADGE))
-            .px(gpui::px(design::SPACE_2))
-            .flex()
-            .items_center()
-            .rounded_full()
-            .bg(theme::tint(color, 0.15))
-            .text_xs()
-            .text_color(color)
-            .child(text.into())
+        pill(text, color)
     }
 
     fn new() -> Self {
