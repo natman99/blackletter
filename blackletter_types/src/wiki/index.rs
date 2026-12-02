@@ -24,6 +24,9 @@ pub struct WikiRow<'a> {
     pub hay: String,
     pub facets: FacetBag,
     pub links_out: Vec<WikiRef>,
+    /// A house rule (roadmap item 3) touched this row's index — the
+    /// detail pane badges it and cites the ruling.
+    pub house_ruled: bool,
 }
 
 pub struct WikiIndex<'a> {
@@ -40,12 +43,13 @@ impl<'a> WikiIndex<'a> {
         macro_rules! push {
             ($entry:expr, $kind:expr, $index:expr, $layer:expr, $facets:expr, $links:expr) => {{
                 let entry = $entry;
+                let idx = $index.to_string();
                 let summary = entry.summary();
                 let detail = entry.detail();
                 let hay = format!(
                     "{} {} {} {}",
                     entry.name(),
-                    $index.replace('-', " "),
+                    idx.replace('-', " "),
                     summary,
                     detail.join(" ")
                 )
@@ -53,13 +57,14 @@ impl<'a> WikiIndex<'a> {
                 rows.push(WikiRow {
                     id: WikiId {
                         kind: $kind,
-                        index: $index.to_string(),
+                        index: idx.clone(),
                         layer: $layer,
                     },
                     entry,
                     hay,
                     facets: $facets,
                     links_out: $links,
+                    house_ruled: corpus.house_rules.contains_key(&idx),
                 });
             }};
         }
@@ -544,6 +549,7 @@ pub struct OwnedRow {
     pub hay: String,
     pub facets: FacetBag,
     pub links_out: Vec<WikiRef>,
+    pub house_ruled: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -592,6 +598,7 @@ impl WikiIndex<'_> {
                     hay: r.hay.clone(),
                     facets: r.facets.clone(),
                     links_out: r.links_out.clone(),
+                    house_ruled: r.house_ruled,
                 })
                 .collect(),
             by_ref: self.by_ref,

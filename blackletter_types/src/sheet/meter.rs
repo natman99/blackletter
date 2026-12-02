@@ -40,7 +40,7 @@ pub struct Meter {
     /// `"sorcerer"` for sorcery points: points equal to sorcerer level,
     /// multiclass-correct). Checked after `pb_scaled`; `slot_number` stays
     /// the base for sheets with no levels in that class.
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub level_scaled: Option<String>,
 }
 

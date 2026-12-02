@@ -54,7 +54,23 @@ pub struct Corpus {
     /// wiki stamps rows `Pack` from it. Indexes are globally unique
     /// across tables here — `build_indexes` already relies on that.
     pub pack_touched: std::collections::HashSet<String>,
+    /// Applied house rules (roadmap item 3): index -> the per-field
+    /// notes `Overrides::apply` recorded, citations included. The rows
+    /// themselves carry the ruled values; this map is the join that
+    /// answers "what did WE rule, and where does the ruling come from".
+    pub house_rules: std::collections::BTreeMap<String, Vec<HouseRuleNote>>,
     indexes: CorpusIndexes,
+}
+
+/// One applied house-rule note: which field changed on a corpus row,
+/// the ruled value as display text, and the citation (session, ruling
+/// date, or `Wiki/NN:line` reference) — the doc_id discipline the
+/// provenance work established, applied to house rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HouseRuleNote {
+    pub field: String,
+    pub value: String,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -159,6 +175,12 @@ impl Corpus {
     #[must_use]
     pub fn from_pack(&self, index: &str) -> bool {
         self.pack_touched.contains(index)
+    }
+
+    /// Does a house rule touch this index (after `Overrides::apply`)?
+    #[must_use]
+    pub fn is_house_ruled(&self, index: &str) -> bool {
+        self.house_rules.contains_key(index)
     }
 
     pub fn merge_dir(&mut self, dir: &Path) -> Result<()> {
