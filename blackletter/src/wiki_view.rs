@@ -113,10 +113,6 @@ const RAIL: &[WikiKind] = &[
     WikiKind::RuleSection,
 ];
 
-/// Render cap per frame; the status line says when it bites (the corpus
-/// is ~1.5k rows, so a single-kind view is usually under it).
-const LIST_CAP: usize = 100;
-
 /// One row of clickable filter chips. Every group maps straight onto a
 /// `WikiFilter` field — chips are the primary filter surface (user
 /// ruling: text filters are a convenience mirror, never the gate).
@@ -1311,7 +1307,6 @@ impl Render for WikiView {
             .dsl
             .get_or_insert_with(|| cx.new(|cx| DslField::new(weak.clone(), cx)));
         let dsl_error = dsl.read(cx).error.clone();
-        let shown = self.hits.len().min(LIST_CAP);
         let total = self.hits.len();
         let base = div()
             .track_focus(&self.focus_handle)
@@ -1467,40 +1462,28 @@ impl Render for WikiView {
                     // Hit list: virtualized — only visible rows are
                     // built, laid out, and painted per frame.
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .w(px(430.))
-                            .min_h_0()
-                            .child(
-                                uniform_list("wiki-rows", shown, {
-                                    let hits = self.hits.clone();
-                                    let index = std::sync::Arc::clone(&self.index);
-                                    let sel = self.sel;
-                                    move |range: std::ops::Range<usize>, _window, _cx| {
-                                        range
-                                            .map(|slot| {
-                                                let r = index.row(hits[slot]);
-                                                Self::row_button(
-                                                    r.name.clone(),
-                                                    r.summary.clone(),
-                                                    slot,
-                                                    slot == sel,
-                                                )
-                                            })
-                                            .collect()
-                                    }
-                                })
-                                .track_scroll(&self.list_scroll)
-                                .size_full(),
-                            )
-                            .when(total > shown, |d| {
-                                d.child(
-                                    div().text_xs().text_color(rgb(0x6c_70_86)).child(format!(
-                                        "first {shown} of {total} — refine to narrow"
-                                    )),
-                                )
-                            }),
+                        div().flex().flex_col().w(px(430.)).min_h_0().child(
+                            uniform_list("wiki-rows", total, {
+                                let hits = self.hits.clone();
+                                let index = std::sync::Arc::clone(&self.index);
+                                let sel = self.sel;
+                                move |range: std::ops::Range<usize>, _window, _cx| {
+                                    range
+                                        .map(|slot| {
+                                            let r = index.row(hits[slot]);
+                                            Self::row_button(
+                                                r.name.clone(),
+                                                r.summary.clone(),
+                                                slot,
+                                                slot == sel,
+                                            )
+                                        })
+                                        .collect()
+                                }
+                            })
+                            .track_scroll(&self.list_scroll)
+                            .size_full(),
+                        ),
                     )
                     // Detail pane: its own cached entity (see ChipPanel
                     // for the reasoning); repaints only when `sync_detail` pushes.
