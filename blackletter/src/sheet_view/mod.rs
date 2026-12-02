@@ -34,9 +34,11 @@ pub use doc::SheetDoc;
 
 use crate::asi_view::{ASI_CTX, AsiOutcome, AsiView};
 use crate::class_view::{CLASS_CTX, ClassInfoView, ClassNext, ClassPrev, CloseClassInfo};
+use crate::design;
 use crate::field::{Field, FieldElement, FieldOwner};
 use crate::picker::{PickKind, Picker, PickerOutcome};
 use crate::root::RootView;
+use crate::theme;
 
 pub const SHEET_CTX: &str = "Sheet";
 
@@ -422,18 +424,48 @@ impl SheetView {
         }
     }
 
-    fn on_wiki_lookup(&mut self, _: &WikiLookUp, window: &mut Window, cx: &mut Context<Self>) {
+    /// Character name for the root status bar.
+    pub fn character_name(&self) -> String {
+        self.doc.character.name.clone()
+    }
+
+    fn on_wiki_lookup(&mut self, _: &WikiLookUp, _window: &mut Window, cx: &mut Context<Self>) {
         let Some((kind, name)) = self.wiki_row_name() else {
             self.report("nothing to look up on this row", cx);
             return;
         };
         let root = self.root.clone();
-        let found = root
-            .update(cx, |root, cx| root.wiki_jump(kind, &name, window, cx))
-            .unwrap_or(false);
-        if !found {
-            self.report(format!("wiki has no entry matching {name}"), cx);
-        }
+        // build_wiki mutates root, but root is NOT on the update stack
+        // here (this handler runs inside the sheet's update), so it's safe.
+        let Ok(Some(wiki)) = root.update(cx, |root, cx| root.build_wiki(cx)) else {
+            return; // build_wiki reported why to the status bar
+        };
+        // open_by_name -> sync_detail reads root AND this sheet for the
+        // known-badge; both are on the stack right now (crash 2026-12-01:
+        // "cannot read RootView while it is already being updated").
+        // Defer the jump until the stack unwinds — same trick
+        // RootView::render uses for note_sheet.
+        let me = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let found = wiki.update(cx, |view, cx| view.open_by_name(kind, &name, cx));
+            if !found {
+                let _ = me.update(cx, |sheet, cx| {
+                    sheet.report(format!("wiki has no entry matching {name}"), cx);
+                });
+                return;
+            }
+            // active_window() is focus-based and None in headless tests;
+            // scan the window list for the RootView window instead.
+            let win = cx
+                .windows()
+                .into_iter()
+                .find_map(|w| w.downcast::<crate::root::RootView>());
+            if let Some(win) = win {
+                let _ = win.update(cx, |root, window, cx| {
+                    root.set_mode(crate::root::Mode::Wiki, window, cx);
+                });
+            }
+        });
     }
 
     fn on_next_section(&mut self, _: &NextSection, _: &mut Window, cx: &mut Context<Self>) {
@@ -2423,12 +2455,9 @@ impl SheetView {
             .flex()
             .flex_col()
             .gap_1()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(gpui::rgb(0x6c_70_86))
-                    .child("SECTIONS"),
-            )
+            .p_2()
+            .bg(theme::surface())
+            .child(div().text_sm().text_color(theme::dim()).child("SECTIONS"))
             .children(Section::ALL.iter().map(|s| {
                 div()
                     .id(s.label())
@@ -2436,12 +2465,12 @@ impl SheetView {
                     .py_1()
                     .rounded_md()
                     .cursor_pointer()
-                    .when(*s == active, |d| d.bg(gpui::rgb(0x45_47_66)))
-                    .text_color(gpui::rgb(if *s == active {
-                        0xcd_d6_f4
+                    .when(*s == active, |d| d.bg(theme::active()))
+                    .text_color(if *s == active {
+                        theme::text()
                     } else {
-                        0x9c_af_c9
-                    }))
+                        theme::muted()
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.section = *s;
                         this.sel = 0;
@@ -2458,12 +2487,7 @@ impl SheetView {
             div()
                 .flex()
                 .justify_between()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(gpui::rgb(0x9c_af_c9))
-                        .child(label),
-                )
+                .child(div().text_sm().text_color(theme::muted()).child(label))
                 .child(div().text_sm().child(value))
         };
         div()
@@ -2473,13 +2497,8 @@ impl SheetView {
             .gap_1()
             .p_2()
             .rounded_md()
-            .bg(gpui::rgb(0x2a_2a_3a))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(gpui::rgb(0x6c_70_86))
-                    .child("SUMMARY"),
-            )
+            .bg(theme::surface())
+            .child(div().text_sm().text_color(theme::dim()).child("SUMMARY"))
             .child(col("AC", c.armor_class_total().to_string()))
             .child(col(
                 "HP",
@@ -2501,15 +2520,15 @@ impl SheetView {
             .child(match &c.concentrating {
                 Some(k) => div()
                     .text_sm()
-                    .text_color(gpui::rgb(0xe0_af_68))
+                    .text_color(theme::warn())
                     .child(format!("Concentrating: {}", k.spell_name)),
-                None => div().text_sm().text_color(gpui::rgb(0x6c_70_86)).child("—"),
+                None => div().text_sm().text_color(theme::dim()).child("—"),
             })
             .when(self.doc.character.needs_spell_prep, |d| {
                 d.child(
                     div()
                         .text_sm()
-                        .text_color(gpui::rgb(0xf3_8b_a8))
+                        .text_color(theme::accent())
                         .child("Prepare spells (long rest)"),
                 )
             })
@@ -2616,7 +2635,7 @@ impl SheetView {
                     div()
                         .w(gpui::px(90.))
                         .text_sm()
-                        .text_color(gpui::rgb(0x9c_af_c9))
+                        .text_color(theme::muted())
                         .child(label),
                 )
                 .child(div().text_sm().child(value))
@@ -2633,7 +2652,7 @@ impl SheetView {
                     .px_2()
                     .py_1()
                     .rounded_md()
-                    .when(selected, |d| d.bg(gpui::rgb(0x35_35_48)))
+                    .when(selected, |d| d.bg(theme::raised()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.class_sel = i;
                         cx.notify();
@@ -2690,7 +2709,7 @@ impl SheetView {
                 div()
                     .mt_1()
                     .text_sm()
-                    .text_color(gpui::rgb(0x6c_70_86))
+                    .text_color(theme::dim())
                     .child("CLASSES (j/k select, +/- level, enter details, M remove class)"),
             )
             .children(classes)
@@ -2698,18 +2717,129 @@ impl SheetView {
     }
 
     fn row(&self, i: usize, text: String, cx: &mut Context<Self>) -> AnyElement {
+        self.row_gutter(i, None, text, Vec::new(), cx)
+    }
+
+    /// List row with the unified 28px status gutter
+    /// (design-language.md §5, catch-point 2): the marker — proficiency
+    /// ◆/◇, cast-mode letter, active dot — centers inside the gutter so
+    /// every row title in every section sits on the same vertical rail.
+    fn row_gutter(
+        &self,
+        i: usize,
+        gutter: Option<(&'static str, gpui::Hsla)>,
+        label: String,
+        trailing: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let selected = i == self.sel;
         div()
             .id(("row", i))
             .px_2()
             .py_1()
             .rounded_md()
-            .when(selected, |d| d.bg(gpui::rgb(0x35_35_48)))
+            .when(selected, |d| d.bg(theme::raised()))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.sel = i;
                 cx.notify();
             }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    // Cursor bar always occupies its slot; only the fill
+                    // toggles, so selecting never nudges the title right.
+                    .child(
+                        div()
+                            .w(gpui::px(2.))
+                            .h_full()
+                            .when(selected, |d| d.bg(theme::accent())),
+                    )
+                    .child(
+                        div()
+                            .w(gpui::px(design::GUTTER))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when_some(gutter, |d, (m, col)| {
+                                d.child(div().text_xs().text_color(col).child(m))
+                            }),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .children(trailing),
+            )
+            .into_any_element()
+    }
+
+    /// 18px semantic pill (design-language.md §4): tint fill, semantic text.
+    fn pill(text: String, color: gpui::Hsla) -> AnyElement {
+        div()
+            .h(gpui::px(design::BADGE))
+            .px(gpui::px(design::SPACE_1))
+            .flex()
+            .items_center()
+            .rounded_full()
+            .bg(theme::tint(color, 0.15))
+            .text_xs()
+            .text_color(color)
             .child(text)
+            .into_any_element()
+    }
+
+    /// Like `row`, but the pip string gets its own color: spell-slot
+    /// meters ride `arcane`, feature charge meters ride `accent`
+    /// (theme.rs semantic roles).
+    fn row_pips(
+        &self,
+        i: usize,
+        label: String,
+        pips: String,
+        left: String,
+        pip_color: gpui::Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let selected = i == self.sel;
+        div()
+            .id(("row", i))
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .when(selected, |d| d.bg(theme::raised()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.sel = i;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(gpui::px(2.))
+                            .h_full()
+                            .when(selected, |d| d.bg(theme::accent())),
+                    )
+                    .child(div().child(label))
+                    // Pip meter (design-language.md §4): 8px circles,
+                    // filled = semantic color, empty = border_strong ring.
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .items_center()
+                            .children(pips.chars().map(|c| {
+                                div()
+                                    .size(gpui::px(8.))
+                                    .rounded_full()
+                                    .when(c == '\u{25cf}', |d| d.bg(pip_color))
+                                    .when(c != '\u{25cf}', |d| {
+                                        d.border_1().border_color(theme::border_strong())
+                                    })
+                            })),
+                    )
+                    .child(div().text_color(theme::muted()).child(left)),
+            )
             .into_any_element()
     }
 
@@ -2762,15 +2892,28 @@ impl SheetView {
             .map(|(i, skill)| {
                 let prof = c.skills.proficiencies.contains(*skill);
                 let total = c.skills.check(skill, &c.ability_scores);
-                self.row(
+                self.row_gutter(
                     i,
-                    format!(
-                        "{} {:<16} {:>+4}  ({})",
-                        if prof { "*" } else { " " },
-                        skill.to_string(),
-                        total,
-                        c.skills.score_for(skill),
-                    ),
+                    Some((
+                        if prof { "\u{25c6}" } else { "\u{25c7}" },
+                        if prof {
+                            theme::accent()
+                        } else {
+                            theme::border_strong()
+                        },
+                    )),
+                    skill.to_string(),
+                    vec![
+                        div()
+                            .text_color(theme::text())
+                            .child(format!("{total:+}"))
+                            .into_any_element(),
+                        div()
+                            .text_xs()
+                            .text_color(theme::muted())
+                            .child(format!("({})", c.skills.score_for(skill)))
+                            .into_any_element(),
+                    ],
                     cx,
                 )
             })
@@ -2787,13 +2930,18 @@ impl SheetView {
                     Score::Wis => c.saving_throws.wis,
                     Score::Cha => c.saving_throws.cha,
                 };
-                self.row(
+                self.row_gutter(
                     18 + i,
-                    format!(
-                        "{} {:<16} save",
-                        if on { "*" } else { " " },
-                        format!("{score}")
-                    ),
+                    Some((
+                        if on { "\u{25c6}" } else { "\u{25c7}" },
+                        if on {
+                            theme::accent()
+                        } else {
+                            theme::border_strong()
+                        },
+                    )),
+                    format!("{score} save"),
+                    Vec::new(),
                     cx,
                 )
             })
@@ -2806,9 +2954,18 @@ impl SheetView {
                     ProfKind::Armor(a) => c.proficiencies.armor.contains(*a),
                     ProfKind::Weapon(w) => c.proficiencies.weapons.contains(*w),
                 };
-                self.row(
+                self.row_gutter(
                     24 + i,
-                    format!("{} {:<16}", if on { "*" } else { " " }, label),
+                    Some((
+                        if on { "\u{25c6}" } else { "\u{25c7}" },
+                        if on {
+                            theme::accent()
+                        } else {
+                            theme::border_strong()
+                        },
+                    )),
+                    label.to_string(),
+                    Vec::new(),
                     cx,
                 )
             })
@@ -2818,7 +2975,7 @@ impl SheetView {
             div()
                 .mt_2()
                 .text_sm()
-                .text_color(gpui::rgb(0x6c_70_86))
+                .text_color(theme::dim())
                 .child("SAVING THROWS")
                 .into_any_element(),
         );
@@ -2827,7 +2984,7 @@ impl SheetView {
             div()
                 .mt_2()
                 .text_sm()
-                .text_color(gpui::rgb(0x6c_70_86))
+                .text_color(theme::dim())
                 .child("PROFICIENCIES")
                 .into_any_element(),
         );
@@ -2840,7 +2997,7 @@ impl SheetView {
                     .px_2()
                     .pb_1()
                     .text_sm()
-                    .text_color(gpui::rgb(0x9c_af_c9))
+                    .text_color(theme::muted())
                     .child(if c.proficiencies.specific.is_empty() {
                         "specific: —".to_string()
                     } else {
@@ -3023,13 +3180,12 @@ impl SheetView {
                     .chars()
                     .chain("\u{25cb}".repeat(m.spent as usize).chars())
                     .collect();
-                self.row(
+                self.row_pips(
                     i,
-                    format!(
-                        "L{level} {} slots  {pips}  ({} left)",
-                        if *pact { "pact" } else { "classic" },
-                        m.slot_number - m.spent
-                    ),
+                    format!("L{level} {} slots", if *pact { "pact" } else { "classic" }),
+                    pips,
+                    format!("({} left)", m.slot_number - m.spent),
+                    theme::arcane(),
                     cx,
                 )
             })
@@ -3044,13 +3200,32 @@ impl SheetView {
             } else {
                 "k"
             };
-            rows.push(self.row(
+            let mut trailing = Vec::new();
+            // Saving-throw spells get their own pill (the corpus dc_type
+            // lands in SpellType::Saving on the sheet spell).
+            if let blackletter_types::sheet::spells::SpellType::Saving { dc_type, .. } =
+                s.spell_type
+            {
+                trailing.push(Self::pill(format!("{dc_type} save"), theme::arcane()));
+            }
+            if s.concentration {
+                trailing.push(Self::pill("conc".into(), theme::warn()));
+            }
+            if s.ritual {
+                trailing.push(Self::pill("ritual".into(), theme::arcane()));
+            }
+            rows.push(self.row_gutter(
                 nslots + j,
-                format!(
-                    "[{mark}] {name}  L{level}{}{}",
-                    if s.concentration { "  conc" } else { "" },
-                    if s.ritual { "  ritual" } else { "" },
-                ),
+                Some((
+                    mark,
+                    match mark {
+                        "P" => theme::good(),
+                        "c" => theme::arcane(),
+                        _ => theme::subtext(),
+                    },
+                )),
+                format!("{name}  L{level}"),
+                trailing,
                 cx,
             ));
             if self.expanded == Some((Section::Spells, nslots + j)) {
@@ -3062,7 +3237,7 @@ impl SheetView {
                         .px_4()
                         .py_1()
                         .text_sm()
-                        .text_color(gpui::rgb(0xba_b2_c8))
+                        .text_color(theme::subtext())
                         .child(s.desc.clone())
                         .into_any_element(),
                 );
@@ -3276,9 +3451,15 @@ impl SheetView {
             .filter(|cond| matches!(cond.kind, ConditionKind::Custom(_)))
             .enumerate()
         {
-            rows.push(self.row(
+            rows.push(self.row_gutter(
                 i,
-                format!("* {:<16}  duration {}", cond.kind, cond.duration),
+                Some(("\u{25cf}", theme::warn())),
+                cond.kind.to_string(),
+                vec![div()
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .child(format!("{} rd", cond.duration))
+                    .into_any_element()],
                 cx,
             ));
             if self.expanded == Some((Section::Conditions, i)) {
@@ -3290,7 +3471,7 @@ impl SheetView {
                         .px_4()
                         .py_1()
                         .text_sm()
-                        .text_color(gpui::rgb(0xba_b2_c8))
+                        .text_color(theme::subtext())
                         .child(self.condition_desc(&cond.kind))
                         .into_any_element(),
                 );
@@ -3315,9 +3496,21 @@ impl SheetView {
             } else {
                 String::new()
             };
-            rows.push(self.row(
+            rows.push(self.row_gutter(
                 i,
-                format!("{} {kind:<16}{detail}", if active { "*" } else { " " },),
+                active.then(|| ("\u{25cf}", theme::warn())),
+                kind.to_string(),
+                if detail.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![
+                        div()
+                            .text_xs()
+                            .text_color(theme::muted())
+                            .child(detail.trim_start().to_string())
+                            .into_any_element(),
+                    ]
+                },
                 cx,
             ));
             if self.expanded == Some((Section::Conditions, i)) {
@@ -3329,7 +3522,7 @@ impl SheetView {
                         .px_4()
                         .py_1()
                         .text_sm()
-                        .text_color(gpui::rgb(0xba_b2_c8))
+                        .text_color(theme::subtext())
                         .child(self.condition_desc(kind))
                         .into_any_element(),
                 );
@@ -3352,13 +3545,18 @@ impl SheetView {
     fn inventory_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut rows: Vec<_> = Vec::new();
         for (i, (name, qty, equipped)) in self.item_rows().into_iter().enumerate() {
-            let mark = if equipped { "[e]" } else { "[ ]" };
             let qty = if qty == 1 {
                 String::new()
             } else {
                 format!(" x{qty}")
             };
-            rows.push(self.row(i, format!("{mark} {name}{qty}"), cx));
+            rows.push(self.row_gutter(
+                i,
+                equipped.then(|| ("e", theme::good())),
+                format!("{name}{qty}"),
+                Vec::new(),
+                cx,
+            ));
             if self.expanded == Some((Section::Inventory, i)) {
                 let desc = self
                     .doc
@@ -3375,7 +3573,7 @@ impl SheetView {
                         .px_4()
                         .py_1()
                         .text_sm()
-                        .text_color(gpui::rgb(0xba_b2_c8))
+                        .text_color(theme::subtext())
                         .child(desc)
                         .into_any_element(),
                 );
@@ -3474,7 +3672,7 @@ impl SheetView {
         let grants = self.grant_rows().len();
         let mut rows: Vec<_> = Vec::new();
         for (i, (name, effects)) in self.grant_rows().into_iter().enumerate() {
-            let mut text = if effects.is_empty() {
+            let text = if effects.is_empty() {
                 name.clone()
             } else {
                 format!("{name} — {effects}")
@@ -3495,16 +3693,22 @@ impl SheetView {
                     .filter(|s| !s.starts_with("Meter "))
                     .collect::<Vec<_>>()
                     .join("; ");
-                text = if effects.is_empty() {
-                    format!("{name}  {pips}  ({} left)", m.slot_number - m.spent)
+                let label = if effects.is_empty() {
+                    name.clone()
                 } else {
-                    format!(
-                        "{name} — {effects}  {pips}  ({} left)",
-                        m.slot_number - m.spent
-                    )
+                    format!("{name} — {effects}")
                 };
+                rows.push(self.row_pips(
+                    i,
+                    label,
+                    pips,
+                    format!("({} left)", m.slot_number - m.spent),
+                    theme::accent(),
+                    cx,
+                ));
+            } else {
+                rows.push(self.row(i, text, cx));
             }
-            rows.push(self.row(i, text, cx));
             if self.expanded == Some((Section::Features, i)) {
                 rows.push(
                     div()
@@ -3514,7 +3718,7 @@ impl SheetView {
                         .px_4()
                         .py_1()
                         .text_sm()
-                        .text_color(gpui::rgb(0xba_b2_c8))
+                        .text_color(theme::subtext())
                         .child(self.grant_desc(&name))
                         .into_any_element(),
                 );
@@ -3918,7 +4122,7 @@ impl SheetView {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(gpui::rgb(0x8a_90_b0))
+                            .text_color(theme::faint())
                             .child(label.to_uppercase()),
                     )
                     .children(text.lines().map(|l| {
@@ -3935,7 +4139,7 @@ impl SheetView {
             out.push(
                 div()
                     .text_sm()
-                    .text_color(gpui::rgb(0x6c_70_86))
+                    .text_color(theme::dim())
                     .child("no lore recorded"),
             );
         }
@@ -3946,7 +4150,7 @@ impl SheetView {
             .child(
                 div()
                     .text_sm()
-                    .text_color(gpui::rgb(0x6c_70_86))
+                    .text_color(theme::dim())
                     .child("lore (read-only here — edit via the vault or a future editor)"),
             )
             .children(out)
@@ -3996,13 +4200,13 @@ impl SheetView {
             .map(|l| {
                 div()
                     .text_xs()
-                    .text_color(gpui::rgb(0xba_b2_c8))
+                    .text_color(theme::subtext())
                     .child(l.clone())
             })
             .collect();
         div()
             .border_t_1()
-            .border_color(gpui::rgb(0x31_32_44))
+            .border_color(theme::border())
             .px_2()
             .py_1()
             .flex()
@@ -4017,16 +4221,16 @@ impl SheetView {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(gpui::rgb(0x6c_70_86))
+                            .text_color(theme::dim())
                             .child("a attack   v save   c check   x roll damage   d apply damage   f heal   z restore slot/charge   r death save   s/S rest"),
                     )
                     .child(
                         div()
                             .text_xs()
-                            .text_color(gpui::rgb(0x6c_70_86))
+                            .text_color(theme::dim())
                             .child("[ ] section   ctrl-z undo   ctrl-s save   ctrl-,/. character   ctrl-p pick character"),
                     )
-                    .child(div().text_xs().text_color(gpui::rgb(0x9c_af_c9)).child(section_line)),
+                    .child(div().text_xs().text_color(theme::muted()).child(section_line)),
             )
             .child(
                 div()
@@ -4358,7 +4562,7 @@ impl Render for SheetView {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(gpui::hsla(0., 0., 0., 0.45))
+                        .bg(theme::scrim())
                         .flex()
                         .flex_col()
                         .items_center()
@@ -4372,7 +4576,7 @@ impl Render for SheetView {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(gpui::hsla(0., 0., 0., 0.45))
+                        .bg(theme::scrim())
                         .flex()
                         .flex_col()
                         .items_center()
@@ -4386,7 +4590,7 @@ impl Render for SheetView {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(gpui::hsla(0., 0., 0., 0.45))
+                        .bg(theme::scrim())
                         .flex()
                         .flex_col()
                         .items_center()
@@ -4400,7 +4604,7 @@ impl Render for SheetView {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(gpui::hsla(0., 0., 0., 0.45))
+                        .bg(theme::scrim())
                         .flex()
                         .flex_col()
                         .items_center()
@@ -4414,7 +4618,7 @@ impl Render for SheetView {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(gpui::hsla(0., 0., 0., 0.45))
+                        .bg(theme::scrim())
                         .flex()
                         .flex_col()
                         .items_center()

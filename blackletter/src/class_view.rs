@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use crate::theme;
 use gpui::{Context, Render, ScrollHandle, Window, actions, div, prelude::*};
 
 use blackletter_types::database::corpus::Corpus;
@@ -131,10 +132,9 @@ impl Render for ClassInfoView {
                     .px_2()
                     .rounded_sm()
                     .when(i == self.sel, |d| {
-                        d.bg(gpui::rgb(0x35_35_48))
-                            .text_color(gpui::rgb(0xe8_e8_f0))
+                        d.bg(theme::raised()).text_color(theme::text())
                     })
-                    .when(i != self.sel, |d| d.text_color(gpui::rgb(0x9c_af_c9)))
+                    .when(i != self.sel, |d| d.text_color(theme::muted()))
                     .child(name.clone())
             })
             .collect();
@@ -146,9 +146,9 @@ impl Render for ClassInfoView {
         div()
             .w(gpui::px(620.))
             .max_h(gpui::px(560.))
-            .bg(gpui::rgb(0x1c_1d_28))
+            .bg(theme::surface_alt())
             .border_1()
-            .border_color(gpui::rgb(0x4a_4c_66))
+            .border_color(theme::border_strong())
             .rounded_md()
             .p_3()
             .flex()
@@ -173,13 +173,13 @@ impl Render for ClassInfoView {
                     .max_h(gpui::px(180.))
                     .overflow_y_scroll()
                     .text_sm()
-                    .text_color(gpui::rgb(0xba_b2_c8))
+                    .text_color(theme::subtext())
                     .child(desc),
             )
             .child(
                 div()
                     .text_xs()
-                    .text_color(gpui::rgb(0x6c_70_86))
+                    .text_color(theme::dim())
                     .child("j/k feature   esc close"),
             )
             .into_any_element()

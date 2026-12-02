@@ -51,6 +51,9 @@ pub struct Session {
     /// Dungeon files inside the campaign, by path.
     pub dungeons: Vec<PathBuf>,
     pub mode: StoredMode,
+    /// Theme choice (theme.rs); `system` follows the OS appearance.
+    /// serde default keeps old session files loading unchanged.
+    pub theme: crate::theme::ThemeSetting,
     /// Last window size, restored on launch (position stays compositor-chosen).
     pub window_size: Option<(f32, f32)>,
 }
@@ -113,6 +116,7 @@ mod tests {
             sheets: vec![dir.join("a.json")],
             dungeons: vec![dir.join("d.json")],
             mode: StoredMode::Dungeon,
+            theme: crate::theme::ThemeSetting::Gold,
             window_size: Some((1200., 800.)),
         };
         save(&path, &s).unwrap();
@@ -122,6 +126,7 @@ mod tests {
         std::fs::write(&path, r#"{"mode": "dungeon"}"#).unwrap();
         let partial = load(&path);
         assert_eq!(partial.mode, StoredMode::Dungeon);
+        assert_eq!(partial.theme, crate::theme::ThemeSetting::System);
         assert!(partial.sheets.is_empty());
 
         // A pre-rename session file (capitalized mode) still loads.

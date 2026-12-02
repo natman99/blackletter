@@ -9,12 +9,15 @@ use gpui::{
     self, AbsoluteLength, App, Context, DefiniteLength, Div, Entity, FocusHandle, Focusable,
     KeyBinding, Length, Render, ScrollStrategy, SharedString, SizeRefinement, Stateful,
     StyleRefinement, UniformListScrollHandle, WeakEntity, Window, actions, div, prelude::*, px,
-    rgb, uniform_list,
+    uniform_list,
 };
 use std::sync::Arc;
 
 use blackletter_types::database::corpus::Corpus;
 use blackletter_types::library::Library;
+use blackletter_types::sheet::Score;
+use blackletter_types::sheet::spells::SpellType;
+use blackletter_types::wiki::entry::WikiEntry;
 use blackletter_types::wiki::facets::{
     AttackFilter, CastingBucket, DurationBucket, RangeBucket, Tri,
 };
@@ -23,8 +26,10 @@ use blackletter_types::wiki::{
     find_entry, parse_dsl, print_filter,
 };
 
+use crate::design;
 use crate::field::{Field, FieldElement, FieldOwner, field_keys};
 use crate::root::RootView;
+use crate::theme;
 
 pub const WIKI_CTX: &str = "Wiki";
 /// Applied only while a field has focus: printable keys (j/k included)
@@ -272,6 +277,9 @@ pub struct WikiView {
     rail_sig: Vec<WikiKind>,
     /// Signature of the filter's chip-relevant half; drives chip dirty.
     chip_sig: String,
+    /// Theme generation the cached panels were last painted under; a
+    /// bump re-syncs (and thereby cache-busts) chips, rail, and detail.
+    theme_gen: u64,
     has_sheet: bool,
     sheet_char: Option<blackletter_types::sheet::Character>,
     /// Session-scoped pinned entries, shown as jump chips above the list.
@@ -294,6 +302,9 @@ pub(crate) struct Detail {
     layer: &'static str,
     name: String,
     summary: String,
+    /// Spell header pills: saving-throw score ("Dex") and concentration.
+    save: Option<String>,
+    conc: bool,
     paragraphs: Vec<String>,
     links: Vec<(WikiKind, String, String)>,
     back: Vec<(WikiKind, String, String)>,
@@ -358,6 +369,7 @@ impl WikiView {
             rail_panel: None,
             rail_sig: Vec::new(),
             chip_sig: String::new(),
+            theme_gen: 0,
             has_sheet: false,
             sheet_char: None,
             pinned: Vec::new(),
@@ -421,6 +433,12 @@ impl WikiView {
                 self.has_sheet
             )
         );
+        if theme::generation() != self.theme_gen {
+            self.theme_gen = theme::generation();
+            self.sync_chips(cx);
+            self.sync_rail(cx);
+            self.sync_detail(cx);
+        }
         if sig != self.chip_sig {
             self.chip_sig = sig;
             self.sync_chips(cx);
@@ -620,17 +638,20 @@ impl WikiView {
             out.extend([Levels, Classes]);
         }
         if show(&[WikiKind::Spell]) {
+            // Compact groups first: the 13-chip Damage row goes last so
+            // Saves/Attack/Range/Duration stay above the panel's scroll
+            // fold (user: "can we get filters for the saving throw type").
             out.extend([
                 Schools,
                 Casting,
                 Concentration,
                 Ritual,
                 Components,
-                Damage,
                 Saves,
                 Attack,
                 Range,
                 Duration,
+                Damage,
             ]);
         }
         if show(&[WikiKind::Feat]) {
@@ -790,8 +811,22 @@ impl WikiView {
             .px_2()
             .py_0p5()
             .rounded_md()
-            .bg(rgb(if active { 0x45_47_66 } else { 0x24_24_30 }))
-            .text_color(rgb(if active { 0xcd_d6_f4 } else { 0x9c_af_c9 }))
+            .bg(if active {
+                theme::raised()
+            } else {
+                theme::surface_alt()
+            })
+            .border_1()
+            .border_color(if active {
+                theme::accent()
+            } else {
+                theme::border()
+            })
+            .text_color(if active {
+                theme::accent()
+            } else {
+                theme::subtext()
+            })
             .on_click(move |_, window, cx| {
                 window.dispatch_action(
                     Box::new(ChipToggled {
@@ -821,6 +856,11 @@ impl WikiView {
     /// Sheet -> wiki: find the row for `name` (optionally kind-gated), select
     /// it, and make the list show it. Name matching folds case and
     /// hyphens/underscores; exact name beats exact index beats substring.
+    /// Insert mode flag, for the root tray/status chrome.
+    pub fn insert_mode(&self) -> bool {
+        self.insert
+    }
+
     pub fn open_by_name(
         &mut self,
         kind: Option<WikiKind>,
@@ -944,6 +984,24 @@ impl WikiView {
         let summary = entry
             .as_ref()
             .map_or_else(|| row.summary.clone(), |e| e.summary());
+        // Spell header badges: the corpus dc_type index is a Score
+        // ("dex"), and sheet custom spells carry SpellType::Saving.
+        let (save, conc) = entry.as_ref().map_or((None, false), |e| match e {
+            WikiEntry::Spell(s) => (
+                s.dc.as_ref()
+                    .and_then(|dc| dc.dc_type.index.parse::<Score>().ok())
+                    .map(|sc| sc.to_string()),
+                s.concentration,
+            ),
+            WikiEntry::CustomSpell(s) => (
+                match s.spell_type {
+                    SpellType::Saving { dc_type, .. } => Some(dc_type.to_string()),
+                    _ => None,
+                },
+                s.concentration,
+            ),
+            _ => (None, false),
+        });
         let paragraphs = entry.map_or_else(Vec::new, |e| e.detail());
         let resolve = |refs: &[WikiRef]| -> Vec<(WikiKind, String, String)> {
             refs.iter()
@@ -1051,6 +1109,8 @@ impl WikiView {
                 SourceLayer::Custom => "custom",
             },
             name: row.name.clone(),
+            save,
+            conc,
             summary,
             paragraphs,
             links,
@@ -1070,41 +1130,106 @@ impl WikiView {
         format!("{}…", cut.trim_end())
     }
 
-    fn row_button(name: String, summary: String, slot: usize, active: bool) -> Stateful<Div> {
-        // One line, both halves truncated: the virtualized list measures
-        // the first row and assumes the rest match, so every row here is
-        // exactly one text line tall.
+    fn row_button(
+        name: String,
+        summary: String,
+        save: Option<String>,
+        conc: bool,
+        slot: usize,
+        active: bool,
+    ) -> Stateful<Div> {
+        // Uniform 2-line rows (design-language.md §5): name over muted
+        // metadata. The virtualized list measures the first row and
+        // assumes the rest match, so the meta line is always rendered
+        // (empty summaries get a space, never a collapsed line).
         div()
             .id(("wiki-row", slot))
             .cursor_pointer()
             .px_2()
             .py_1()
             .rounded_md()
-            .when(active, |d| d.bg(rgb(0x31_32_44)))
+            .when(active, |d| d.bg(theme::raised()))
             .child(
                 div()
                     .flex()
                     .gap_2()
+                    // Selection cursor (design-language.md §4): the 2px
+                    // bar always occupies its slot — only the fill toggles,
+                    // so selecting never nudges the title right.
+                    .child(
+                        div()
+                            .w(px(2.))
+                            .h_full()
+                            .when(active, |d| d.bg(theme::accent())),
+                    )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .child(Self::clip(&name, 60)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(0x6c_70_86))
-                            .max_w(px(320.))
-                            .truncate()
-                            .child(Self::clip(&summary, 80)),
+                            .flex()
+                            .flex_col()
+                            .gap(gpui::px(1.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_1()
+                                    .items_center()
+                                    // Fixed line height keeps every row
+                                    // the same height whether or not it
+                                    // carries pills (uniform_list rule).
+                                    .h(px(18.))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_color(theme::text())
+                                            .child(Self::clip(&name, 60)),
+                                    )
+                                    .when_some(save, |d, s| {
+                                        d.child(pill(s, theme::arcane()))
+                                    })
+                                    .when(conc, |d| d.child(pill(SharedString::from("conc"), theme::warn()))),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::muted())
+                                    .truncate()
+                                    .child({
+                                        let s = Self::clip(&summary, 90);
+                                        if s.is_empty() { " ".to_string() } else { s }
+                                    }),
+                            ),
                     ),
             )
             .on_click(move |_, window, cx| {
                 window.dispatch_action(Box::new(RowSelected { ix: slot }), cx);
             })
     }
+}
+
+/// Semantic pill (design-language.md §4): 15% tint fill under
+/// semantic-color text; WCAG holds because the text sits on the
+/// underlying pane, the tint only tints it.
+fn pill(text: impl Into<SharedString>, color: gpui::Hsla) -> gpui::Div {
+    div()
+        .h(gpui::px(design::BADGE))
+        .px(gpui::px(design::SPACE_2))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .bg(theme::tint(color, 0.15))
+        .text_xs()
+        .text_color(color)
+        .child(text.into())
+}
+
+/// "dex" -> "Dex" for save pills.
+fn cap_save(s: &str) -> String {
+    let mut out = s.to_string();
+    if let Some(c) = out.get_mut(0..1) {
+        c.make_ascii_uppercase();
+    }
+    out
 }
 
 fn toggle_str(v: &mut Vec<String>, s: &str) {
@@ -1315,9 +1440,9 @@ impl Render for WikiView {
                 .px_2()
                 .py_1()
                 .rounded_md()
-                .bg(rgb(0x2a_2b_3a))
+                .bg(theme::surface())
                 .text_xs()
-                .text_color(rgb(0xcd_d6_f4))
+                .text_color(theme::text())
                 .flex()
                 .items_center()
                 .gap_1()
@@ -1326,7 +1451,7 @@ impl Render for WikiView {
                     div()
                         .id(("wiki-pin-x", i))
                         .cursor_pointer()
-                        .text_color(rgb(0x8a_90_b0))
+                        .text_color(theme::faint())
                         .child("x")
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             this.unpin(i, cx);
@@ -1378,8 +1503,10 @@ impl Render for WikiView {
         let chip_panel = chip_panel.cached(StyleRefinement {
             size: SizeRefinement {
                 width: Some(Length::Definite(DefiniteLength::Fraction(1.0))),
+                // ~8 chip rows: enough that the spell group order
+                // (compact groups first) keeps `save` above the fold.
                 height: Some(Length::Definite(DefiniteLength::Absolute(
-                    AbsoluteLength::Pixels(px(150.)),
+                    AbsoluteLength::Pixels(px(190.)),
                 ))),
             },
             ..Default::default()
@@ -1425,8 +1552,6 @@ impl Render for WikiView {
             .size_full()
             .flex()
             .flex_col()
-            .gap_1()
-            .p_2()
             .on_action(cx.listener(|this, _: &WikiUp, _window, cx| {
                 this.move_sel(-1, cx);
             }))
@@ -1504,100 +1629,153 @@ impl Render for WikiView {
                     this.leave_insert(window, cx);
                 }),
             )
-            // Top: search field + match count.
+            // Top rows (search, DSL, chips, pins) keep padded margins;
+            // the pane row below docks edge-to-edge (§2 docked panes).
             .child(
                 div()
                     .flex()
-                    .gap_2()
-                    .items_center()
+                    .flex_col()
+                    .gap_1()
+                    .px_2()
+                    .pt_2()
+                    .pb_1()
+                    // Top: search field + match count.
                     .child(
                         div()
-                            .id("wiki-search-box")
-                            .w(px(360.))
-                            .on_click(cx.listener(|this, _, window, _cx| {
-                                this.insert = true;
-                                this.dsl_last = false;
-                                let fh = this.focus_handle.clone();
-                                window.focus(&fh, _cx);
-                            }))
-                            .child(FieldElement::new(cx.entity())),
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .id("wiki-search-box")
+                                    .w(px(360.))
+                                    .on_click(cx.listener(|this, _, window, _cx| {
+                                        this.insert = true;
+                                        this.dsl_last = false;
+                                        let fh = this.focus_handle.clone();
+                                        window.focus(&fh, _cx);
+                                    }))
+                                    .child(FieldElement::new(cx.entity())),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(if self.insert {
+                                        theme::good()
+                                    } else {
+                                        theme::faint()
+                                    })
+                                    .child(self.status.clone().unwrap_or_else(|| {
+                                        // Key hints live in the root hotkey tray
+                                        // (design-language.md §2); this line is
+                                        // count + transient status only.
+                                        if self.insert {
+                                            SharedString::default()
+                                        } else {
+                                            format!("{total} matches").into()
+                                        }
+                                    })),
+                            ),
                     )
-                    .child(div().text_sm().text_color(rgb(0x8a_90_b0)).child(
-                        self.status.clone().unwrap_or_else(|| {
-                            if self.insert {
-                                "esc done · tab switches bars".into()
-                            } else {
-                                format!("{total} matches · i search · j/k move · p pin · f2 add")
-                                    .into()
-                            }
-                        }),
-                    )),
-            )
-            // DSL bar: the text mirror. Optional — every filter it can
-            // express, the chips set too; errors never clobber the
-            // last good filter.
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(div().text_xs().text_color(rgb(0x6c_70_86)).child("filter:"))
-                    .child(dsl.clone())
-                    .when_some(dsl_error, |d, e| {
-                        d.child(div().text_xs().text_color(rgb(0xf3_8b_8b)).child(e))
+                    // DSL bar: the text mirror. Optional — every filter it can
+                    // express, the chips set too; errors never clobber the
+                    // last good filter.
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            // Same left edge + width as the search box above; the
+                            // label sits right of the field to mirror the hint line.
+                            .child(div().w(px(360.)).child(dsl.clone()))
+                            .child(div().text_xs().text_color(theme::dim()).child("filter"))
+                            .when_some(dsl_error, |d, e| {
+                                d.child(div().text_xs().text_color(theme::danger()).child(e))
+                            }),
+                    )
+                    // Facet chips: the primary filter surface.
+                    .child(chip_panel.into_any_element())
+                    // Pinned entries: jump chips with a sibling x to drop them.
+                    .when(!pin_chips.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_1()
+                                .items_center()
+                                .child(div().text_xs().text_color(theme::dim()).child("pinned:"))
+                                .children(pin_chips),
+                        )
                     }),
             )
-            // Facet chips: the primary filter surface.
-            .child(chip_panel.into_any_element())
-            // Pinned entries: jump chips with a sibling x to drop them.
-            .when(!pin_chips.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_1()
-                        .items_center()
-                        .child(div().text_xs().text_color(rgb(0x6c_70_86)).child("pinned:"))
-                        .children(pin_chips),
-                )
-            })
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .gap_2()
-                    // Rail.
-                    .child(rail_panel)
+                    // Rail | hairline | hit list | hairline | detail.
+                    .child(div().bg(theme::surface()).p_1().child(rail_panel))
+                    .child(div().w(px(1.)).bg(theme::border()))
                     // Hit list: virtualized — only visible rows are
                     // built, laid out, and painted per frame.
                     .child(
-                        div().flex().flex_col().w(px(430.)).min_h_0().child(
-                            uniform_list("wiki-rows", total, {
-                                let hits = self.hits.clone();
-                                let index = std::sync::Arc::clone(&self.index);
-                                let sel = self.sel;
-                                move |range: std::ops::Range<usize>, _window, _cx| {
-                                    range
-                                        .map(|slot| {
-                                            let r = index.row(hits[slot]);
-                                            Self::row_button(
-                                                r.name.clone(),
-                                                r.summary.clone(),
-                                                slot,
-                                                slot == sel,
-                                            )
-                                        })
-                                        .collect()
-                                }
-                            })
-                            .track_scroll(&self.list_scroll)
-                            .size_full(),
-                        ),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w(px(430.))
+                            .min_h_0()
+                            .bg(theme::surface())
+                            .p_1()
+                            .child(
+                                uniform_list("wiki-rows", total, {
+                                    let hits = self.hits.clone();
+                                    let index = std::sync::Arc::clone(&self.index);
+                                    let sel = self.sel;
+                                    move |range: std::ops::Range<usize>, _window, _cx| {
+                                        range
+                                            .map(|slot| {
+                                                let r = index.row(hits[slot]);
+                                                let (save, conc) =
+                                                    r.facets.spell.as_ref().map_or(
+                                                        (None, false),
+                                                        |f| {
+                                                            (
+                                                                f.saves
+                                                                    .first()
+                                                                    .map(|s| cap_save(s)),
+                                                                f.concentration,
+                                                            )
+                                                        },
+                                                    );
+                                                Self::row_button(
+                                                    r.name.clone(),
+                                                    r.summary.clone(),
+                                                    save,
+                                                    conc,
+                                                    slot,
+                                                    slot == sel,
+                                                )
+                                            })
+                                            .collect()
+                                    }
+                                })
+                                .track_scroll(&self.list_scroll)
+                                .size_full(),
+                            ),
                     )
+                    .child(div().w(px(1.)).bg(theme::border()))
                     // Detail pane: its own cached entity (see ChipPanel
-                    // for the reasoning); repaints only when `sync_detail` pushes.
-                    .child(detail_panel),
+                    // for the reasoning); repaints only when `sync_detail`
+                    // pushes. The elevated fill separates it from the list.
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .bg(theme::surface_alt())
+                            .p_2()
+                            .child(detail_panel),
+                    ),
             );
         crate::field_key_actions!(base, cx, after_wiki_change)
     }
@@ -1627,8 +1805,12 @@ impl Render for RailPanel {
                     .px_2()
                     .py_1()
                     .rounded_md()
-                    .when(active, |d| d.bg(rgb(0x45_47_66)))
-                    .text_color(rgb(if active { 0xcd_d6_f4 } else { 0x9c_af_c9 }))
+                    .when(active, |d| d.bg(theme::active()))
+                    .text_color(if active {
+                        theme::text()
+                    } else {
+                        theme::muted()
+                    })
                     .on_click(move |_, window, cx| {
                         window.dispatch_action(Box::new(RailPick { kind }), cx);
                     })
@@ -1690,8 +1872,10 @@ impl Render for ChipPanel {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(0x6c_70_86))
-                                .w(px(90.))
+                                .text_color(theme::muted())
+                                .w(px(design::LABEL_COL))
+                                .flex()
+                                .justify_end()
                                 .child(g.label()),
                         )
                         .child(div().flex().flex_wrap().gap_1().children(chips)),
@@ -1704,6 +1888,8 @@ impl Render for ChipPanel {
             .flex()
             .flex_col()
             .gap_px()
+            .bg(theme::surface())
+            .p_2()
             .overflow_y_scroll()
             .children(rows)
             .into_any()
@@ -1720,6 +1906,10 @@ struct DetailPanel {
 }
 
 impl DetailPanel {
+    fn badge(text: impl Into<SharedString>, color: gpui::Hsla) -> gpui::Div {
+        pill(text, color)
+    }
+
     fn new() -> Self {
         Self { detail: None }
     }
@@ -1732,8 +1922,8 @@ impl DetailPanel {
             .px_2()
             .py_0p5()
             .rounded_md()
-            .bg(rgb(0x31_32_44))
-            .text_color(rgb(0x9c_af_c9))
+            .bg(theme::surface_alt())
+            .text_color(theme::arcane())
             .on_click(move |_, window, cx| {
                 window.dispatch_action(
                     Box::new(OpenLink {
@@ -1761,7 +1951,7 @@ impl Render for DetailPanel {
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgb(0x9c_af_c9))
+                        .text_color(theme::muted())
                         .child("Pick a row to see the entry"),
                 )
                 .into_any();
@@ -1788,70 +1978,85 @@ impl Render for DetailPanel {
                 .gap_2()
                 .items_baseline()
                 .child(div().text_lg().child(d.name.clone()))
+                .when_some(d.save.clone(), |dd, s| {
+                    dd.child(Self::badge(format!("{s} save"), theme::arcane()))
+                })
+                .when(d.conc, |dd| dd.child(Self::badge("conc", theme::warn())))
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(0x8a_90_b0))
+                        .text_color(theme::faint())
                         .child(format!("{} · {}", d.kind_label, d.layer)),
                 ),
         )
         .child(
             div()
                 .text_sm()
-                .text_color(rgb(0x9c_af_c9))
+                .text_color(theme::muted())
                 .child(d.summary.clone()),
         )
         .when(d.addable, |dd| {
+            // flex row: a bare div in the detail column would stretch to
+            // full width and read as a gold bar, not a button.
             dd.child(
+                div().flex().child(
+                    div()
+                        .id("wiki-add")
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(theme::accent())
+                        .text_xs()
+                        .text_color(theme::accent_text())
+                        .child("add to sheet (f2)")
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(WikiAdd), cx)),
+                ),
+            )
+        })
+        // flex row (like the add button): a bare div in the detail
+        // column stretches full-width, and a surface_alt fill on the
+        // surface_alt pane reads as no button at all (user report).
+        .child(
+            div().flex().child(
                 div()
-                    .id("wiki-add")
+                    .id("wiki-pin-add")
                     .cursor_pointer()
                     .px_2()
                     .py_1()
                     .rounded_md()
-                    .bg(rgb(0x31_32_44))
+                    .border_1()
+                    .border_color(theme::border_strong())
                     .text_xs()
-                    .text_color(rgb(0x9c_af_c9))
-                    .child("add to sheet (f2)")
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(WikiAdd), cx)),
-            )
-        })
-        .child(
-            div()
-                .id("wiki-pin-add")
-                .cursor_pointer()
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .bg(rgb(0x31_32_44))
-                .text_xs()
-                .text_color(rgb(0x9c_af_c9))
-                .child(if d.pinned { "unpin" } else { "pin" })
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(WikiPin), cx)),
+                    .text_color(theme::subtext())
+                    .child(if d.pinned { "unpin" } else { "pin" })
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(WikiPin), cx)),
+            ),
         )
         .map(|dd| match d.on_sheet {
-            Some(true) => dd.child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(0x8a_90_b0))
-                    .child("on this character"),
-            ),
-            Some(false) => dd.child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(0x8a_90_b0))
-                    .child("not on this character"),
-            ),
+            Some(true) => dd.child(Self::badge("owned", theme::good())),
+            Some(false) => dd.child(Self::badge("not owned", theme::muted())),
             None => dd,
         })
         .when(!d.delta.is_empty(), |dd| {
             dd.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0x6c_70_86))
+                    .text_color(theme::dim())
                     .child("if added (preview, nothing changes)"),
             )
-            .children(d.delta.iter().map(|l| div().text_xs().child(l.clone())))
+            .children(d.delta.iter().map(|l| {
+                div()
+                    .text_xs()
+                    .text_color(if l.starts_with('+') {
+                        theme::good()
+                    } else if l.starts_with('-') {
+                        theme::danger()
+                    } else {
+                        theme::subtext()
+                    })
+                    .child(l.clone())
+            }))
         })
         .children(
             d.paragraphs
@@ -1862,7 +2067,7 @@ impl Render for DetailPanel {
             dd.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0x6c_70_86))
+                    .text_color(theme::dim())
                     .child("progression (pb = prof bonus)"),
             )
             .children(d.progression.iter().map(|p| {
@@ -1877,19 +2082,14 @@ impl Render for DetailPanel {
             }))
         })
         .when(links_n, |dd| {
-            dd.child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(0x6c_70_86))
-                    .child("links to"),
-            )
-            .child(div().flex().flex_wrap().gap_1().children(chips))
+            dd.child(div().text_xs().text_color(theme::dim()).child("links to"))
+                .child(div().flex().flex_wrap().gap_1().children(chips))
         })
         .when(back_n, |dd| {
             dd.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0x6c_70_86))
+                    .text_color(theme::dim())
                     .child("linked from"),
             )
             .child(div().flex().flex_wrap().gap_1().children(back_chips))
@@ -2130,6 +2330,27 @@ mod tests {
     fn corpus() -> Arc<Corpus> {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en");
         Arc::new(Corpus::load(&dir, Edition::Y2014).expect("vendored corpus loads"))
+    }
+
+    #[gpui::test]
+    fn spell_detail_carries_save_and_conc(cx: &mut TestAppContext) {
+        let view = cx.add_window(|_window, cx| {
+            let library = cx.new(|_| Library::default());
+            WikiView::new(corpus(), library, None, cx)
+        });
+        view.update(cx, |v, _window, cx| {
+            let fb = v.index.find(WikiKind::Spell, "fireball").unwrap();
+            v.sel = v.hits.iter().position(|&i| i == fb).unwrap();
+            let d = v.selected_detail(cx).unwrap();
+            assert_eq!(d.save.as_deref(), Some("Dex"), "fireball: Dex save");
+            assert!(!d.conc, "fireball: no concentration");
+            let hp = v.index.find(WikiKind::Spell, "hold-person").unwrap();
+            v.sel = v.hits.iter().position(|&i| i == hp).unwrap();
+            let d = v.selected_detail(cx).unwrap();
+            assert_eq!(d.save.as_deref(), Some("Wis"), "hold person: Wis save");
+            assert!(d.conc, "hold person: concentration");
+        })
+        .ok();
     }
 
     #[gpui::test]

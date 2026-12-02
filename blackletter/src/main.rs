@@ -4,6 +4,7 @@ mod asi_view;
 mod autosave;
 mod campaign;
 mod class_view;
+mod design;
 mod dungeon_view;
 mod field;
 mod files;
@@ -13,11 +14,55 @@ mod picker;
 mod root;
 mod session;
 mod sheet_view;
+mod theme;
 mod wiki_view;
 mod wizard;
 
-use gpui::{App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px};
+use gpui::{
+    App, AppContext as _, Bounds, SharedString, TitlebarOptions, WindowBounds, WindowOptions, px,
+};
 use root::RootView;
+use std::borrow::Cow;
+use std::path::PathBuf;
+
+/// Path-based `AssetSource` (design-language.md §2): serves the in-app
+/// nib mark from `assets/`. Resolution order: `BLACKLETTER_ASSETS` env,
+/// then `assets/` next to the executable's worktree root (target/debug
+/// lives two levels under it), then CWD.
+struct PathAssets(PathBuf);
+
+impl gpui::AssetSource for PathAssets {
+    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        let full = self.0.join(path);
+        match std::fs::read(&full) {
+            Ok(bytes) => Ok(Some(Cow::Owned(bytes))),
+            Err(_) => Ok(None),
+        }
+    }
+    fn list(&self, _path: &str) -> anyhow::Result<Vec<SharedString>> {
+        Ok(Vec::new())
+    }
+}
+
+fn assets_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("BLACKLETTER_ASSETS") {
+        return PathBuf::from(dir);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        // exe: <root>/target/{debug,release}/blackletter -> <root>/assets
+        for up in [3, 2, 1] {
+            let mut p = exe.clone();
+            for _ in 0..up {
+                p = p.parent().map(PathBuf::from).unwrap_or_default();
+            }
+            p.push("assets");
+            if p.is_dir() {
+                return p;
+            }
+        }
+    }
+    PathBuf::from("assets")
+}
 
 fn main() {
     let session_path = session::session_path();
@@ -27,7 +72,7 @@ fn main() {
         .unwrap_or_default();
     let (w, h) = session.window_size.unwrap_or((1100., 760.));
 
-    let app = gpui_platform::application();
+    let app = gpui_platform::application().with_assets(PathAssets(assets_dir()));
     app.run(move |cx: &mut App| {
         cx.bind_keys(root::keybindings());
         cx.bind_keys(dungeon_view::keybindings());
@@ -63,6 +108,9 @@ fn main() {
         let library = session::library_path()
             .and_then(|p| blackletter_types::library::Library::load(&p).ok())
             .unwrap_or_default();
+        // Resolve the theme before the first frame so the window never
+        // paints in the wrong palette (system-follow reads the portal).
+        theme::set_theme(session.theme, cx.window_appearance());
         let window = match cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -105,10 +153,13 @@ fn main() {
         // The root takes the keyboard the moment it exists, so the global
         // ctrl-1/ctrl-2 chords work before any click. A restored dungeon
         // mode also builds (and focuses) its view here.
-        let _ = window.update(cx, |view, window, cx| match view.mode() {
-            root::Mode::Dungeon => view.ensure_dungeon(window, cx),
-            root::Mode::Wiki => view.ensure_wiki(window, cx),
-            root::Mode::Sheet => view.ensure_sheet(window, cx),
+        let _ = window.update(cx, |view, window, cx| {
+            view.init_theme(window);
+            match view.mode() {
+                root::Mode::Dungeon => view.ensure_dungeon(window, cx),
+                root::Mode::Wiki => view.ensure_wiki(window, cx),
+                root::Mode::Sheet => view.ensure_sheet(window, cx),
+            }
         });
     });
 }
