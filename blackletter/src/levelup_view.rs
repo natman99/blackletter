@@ -313,7 +313,7 @@ impl Render for LevelUpView {
             .gap_1()
             .p_2()
             .rounded_lg()
-            .bg(theme::bg())
+            .bg(theme::surface_alt())
             .border_1()
             .border_color(theme::border_strong())
             .text_color(theme::text())

@@ -923,7 +923,7 @@ impl Render for RootView {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .bg(theme::surface())
+                    .bg(theme::bg())
                     .child(
                         match (
                             self.wizard.clone(),
@@ -984,6 +984,7 @@ impl Render for RootView {
                     .items_center()
                     .px_2()
                     .text_sm()
+                    .bg(theme::surface())
                     .text_color(theme::muted())
                     .child(self.status.clone().unwrap_or_default()),
             )

@@ -146,7 +146,7 @@ impl Render for ClassInfoView {
         div()
             .w(gpui::px(620.))
             .max_h(gpui::px(560.))
-            .bg(theme::bg())
+            .bg(theme::surface_alt())
             .border_1()
             .border_color(theme::border_strong())
             .rounded_md()

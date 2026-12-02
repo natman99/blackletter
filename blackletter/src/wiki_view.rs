@@ -802,7 +802,7 @@ impl WikiView {
             .py_0p5()
             .rounded_md()
             .bg(if active {
-                theme::active()
+                theme::raised()
             } else {
                 theme::surface()
             })
@@ -1099,7 +1099,7 @@ impl WikiView {
             .px_2()
             .py_1()
             .rounded_md()
-            .when(active, |d| d.bg(theme::surface_alt()))
+            .when(active, |d| d.bg(theme::raised()))
             .child(
                 div()
                     .flex()
@@ -1541,16 +1541,25 @@ impl Render for WikiView {
                             }))
                             .child(FieldElement::new(cx.entity())),
                     )
-                    .child(div().text_sm().text_color(theme::faint()).child(
-                        self.status.clone().unwrap_or_else(|| {
-                            if self.insert {
-                                "esc done · tab switches bars".into()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(if self.insert {
+                                theme::good()
                             } else {
-                                format!("{total} matches · i search · j/k move · p pin · f2 add")
+                                theme::faint()
+                            })
+                            .child(self.status.clone().unwrap_or_else(|| {
+                                if self.insert {
+                                    "esc done · tab switches bars".into()
+                                } else {
+                                    format!(
+                                        "{total} matches · i search · j/k move · p pin · f2 add"
+                                    )
                                     .into()
-                            }
-                        }),
-                    )),
+                                }
+                            })),
+                    ),
             )
             // DSL bar: the text mirror. Optional — every filter it can
             // express, the chips set too; errors never clobber the
@@ -1586,37 +1595,53 @@ impl Render for WikiView {
                     .min_h_0()
                     .flex()
                     .gap_2()
-                    // Rail.
-                    .child(rail_panel)
+                    // Rail: a surface panel floating on the canvas.
+                    .child(div().bg(theme::surface()).p_1().child(rail_panel))
                     // Hit list: virtualized — only visible rows are
                     // built, laid out, and painted per frame.
                     .child(
-                        div().flex().flex_col().w(px(430.)).min_h_0().child(
-                            uniform_list("wiki-rows", total, {
-                                let hits = self.hits.clone();
-                                let index = std::sync::Arc::clone(&self.index);
-                                let sel = self.sel;
-                                move |range: std::ops::Range<usize>, _window, _cx| {
-                                    range
-                                        .map(|slot| {
-                                            let r = index.row(hits[slot]);
-                                            Self::row_button(
-                                                r.name.clone(),
-                                                r.summary.clone(),
-                                                slot,
-                                                slot == sel,
-                                            )
-                                        })
-                                        .collect()
-                                }
-                            })
-                            .track_scroll(&self.list_scroll)
-                            .size_full(),
-                        ),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w(px(430.))
+                            .min_h_0()
+                            .bg(theme::surface())
+                            .p_1()
+                            .child(
+                                uniform_list("wiki-rows", total, {
+                                    let hits = self.hits.clone();
+                                    let index = std::sync::Arc::clone(&self.index);
+                                    let sel = self.sel;
+                                    move |range: std::ops::Range<usize>, _window, _cx| {
+                                        range
+                                            .map(|slot| {
+                                                let r = index.row(hits[slot]);
+                                                Self::row_button(
+                                                    r.name.clone(),
+                                                    r.summary.clone(),
+                                                    slot,
+                                                    slot == sel,
+                                                )
+                                            })
+                                            .collect()
+                                    }
+                                })
+                                .track_scroll(&self.list_scroll)
+                                .size_full(),
+                            ),
                     )
                     // Detail pane: its own cached entity (see ChipPanel
-                    // for the reasoning); repaints only when `sync_detail` pushes.
-                    .child(detail_panel),
+                    // for the reasoning); repaints only when `sync_detail`
+                    // pushes. The elevated fill separates it from the list.
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .bg(theme::surface_alt())
+                            .p_2()
+                            .child(detail_panel),
+                    ),
             );
         crate::field_key_actions!(base, cx, after_wiki_change)
     }
@@ -1756,7 +1781,7 @@ impl DetailPanel {
             .py_0p5()
             .rounded_md()
             .bg(theme::surface_alt())
-            .text_color(theme::muted())
+            .text_color(theme::arcane())
             .on_click(move |_, window, cx| {
                 window.dispatch_action(
                     Box::new(OpenLink {

@@ -2424,6 +2424,8 @@ impl SheetView {
             .flex()
             .flex_col()
             .gap_1()
+            .p_2()
+            .bg(theme::surface())
             .child(div().text_sm().text_color(theme::dim()).child("SECTIONS"))
             .children(Section::ALL.iter().map(|s| {
                 div()
@@ -2696,6 +2698,40 @@ impl SheetView {
                 cx.notify();
             }))
             .child(text)
+            .into_any_element()
+    }
+
+    /// Like `row`, but the pip string gets its own color: spell-slot
+    /// meters ride `arcane`, feature charge meters ride `accent`
+    /// (theme.rs semantic roles).
+    fn row_pips(
+        &self,
+        i: usize,
+        label: String,
+        pips: String,
+        left: String,
+        pip_color: gpui::Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let selected = i == self.sel;
+        div()
+            .id(("row", i))
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .when(selected, |d| d.bg(theme::raised()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.sel = i;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(div().child(label))
+                    .child(div().text_color(pip_color).child(pips))
+                    .child(div().text_color(theme::muted()).child(left)),
+            )
             .into_any_element()
     }
 
@@ -3009,13 +3045,12 @@ impl SheetView {
                     .chars()
                     .chain("\u{25cb}".repeat(m.spent as usize).chars())
                     .collect();
-                self.row(
+                self.row_pips(
                     i,
-                    format!(
-                        "L{level} {} slots  {pips}  ({} left)",
-                        if *pact { "pact" } else { "classic" },
-                        m.slot_number - m.spent
-                    ),
+                    format!("L{level} {} slots", if *pact { "pact" } else { "classic" }),
+                    pips,
+                    format!("({} left)", m.slot_number - m.spent),
+                    theme::arcane(),
                     cx,
                 )
             })
@@ -3460,7 +3495,7 @@ impl SheetView {
         let grants = self.grant_rows().len();
         let mut rows: Vec<_> = Vec::new();
         for (i, (name, effects)) in self.grant_rows().into_iter().enumerate() {
-            let mut text = if effects.is_empty() {
+            let text = if effects.is_empty() {
                 name.clone()
             } else {
                 format!("{name} — {effects}")
@@ -3481,16 +3516,22 @@ impl SheetView {
                     .filter(|s| !s.starts_with("Meter "))
                     .collect::<Vec<_>>()
                     .join("; ");
-                text = if effects.is_empty() {
-                    format!("{name}  {pips}  ({} left)", m.slot_number - m.spent)
+                let label = if effects.is_empty() {
+                    name.clone()
                 } else {
-                    format!(
-                        "{name} — {effects}  {pips}  ({} left)",
-                        m.slot_number - m.spent
-                    )
+                    format!("{name} — {effects}")
                 };
+                rows.push(self.row_pips(
+                    i,
+                    label,
+                    pips,
+                    format!("({} left)", m.slot_number - m.spent),
+                    theme::accent(),
+                    cx,
+                ));
+            } else {
+                rows.push(self.row(i, text, cx));
             }
-            rows.push(self.row(i, text, cx));
             if self.expanded == Some((Section::Features, i)) {
                 rows.push(
                     div()

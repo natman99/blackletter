@@ -36,9 +36,14 @@ pub struct Palette {
     pub disabled: Hsla,
     // Semantic accents.
     pub accent: Hsla,
+    pub accent_hover: Hsla,
+    /// Ink for text drawn ON a solid `accent` fill.
+    pub accent_text: Hsla,
     pub danger: Hsla,
     pub warn: Hsla,
     pub good: Hsla,
+    /// Spell-slot meters, `eligible` badges, arcane links.
+    pub arcane: Hsla,
     pub select: Hsla,
     pub scrim: Hsla,
     // Dungeon map roles.
@@ -67,11 +72,11 @@ impl Palette {
         }
         match kind {
             PaletteKind::Slate => Palette {
-                bg: gpui::rgb(0x1e_1e_2e).into(),
+                bg: gpui::rgb(0x1a_1a_27).into(),
                 surface: gpui::rgb(0x24_24_30).into(),
                 surface_alt: gpui::rgb(0x31_32_44).into(),
                 raised: gpui::rgb(0x35_35_48).into(),
-                active: gpui::rgb(0x45_47_66).into(),
+                active: gpui::rgb(0x38_3a_54).into(),
                 border: gpui::rgb(0x31_32_44).into(),
                 border_strong: gpui::rgb(0x58_5b_70).into(),
                 text: gpui::rgb(0xcd_d6_f4).into(),
@@ -81,62 +86,78 @@ impl Palette {
                 dim: gpui::rgb(0x6c_70_86).into(),
                 disabled: gpui::rgb(0x5a_5e_78).into(),
                 accent: gpui::rgb(0xf3_8b_a8).into(),
+                accent_hover: gpui::rgb(0xf5_c2_e7).into(),
+                accent_text: gpui::rgb(0x1e_1e_2e).into(),
                 danger: gpui::rgb(0xf3_8b_8b).into(),
                 warn: gpui::rgb(0xe0_af_68).into(),
                 good: gpui::rgb(0x8f_c8_6a).into(),
+                arcane: gpui::rgb(0x89_b4_fa).into(),
                 select: gpui::rgb(0x91_d1_d1).into(),
                 scrim: hsla(0., 0., 0., 0.45),
                 room_fill: hsla(0.63, 0.22, 0.20, 1.0),
                 room_border: hsla(0.62, 0.18, 0.38, 1.0),
                 party: hsla(0.33, 0.55, 0.60, 1.0),
             },
+            // Charcoal & Gold (user palette, AA-corrected): the icon's
+            // burnished gold on warm charcoal. `dim` and `danger` were
+            // bumped from the source table to clear WCAG floors (see
+            // the contrast test).
             PaletteKind::Gold => Palette {
-                bg: gpui::rgb(0x1b1916).into(),
-                surface: gpui::rgb(0x23_20_19).into(),
-                surface_alt: gpui::rgb(0x2b_27_1f).into(),
-                raised: gpui::rgb(0x36_30_24).into(),
-                active: gpui::rgb(0x45_3c_2a).into(),
-                border: gpui::rgb(0x3a_34_28).into(),
-                border_strong: gpui::rgb(0x54_4a_36).into(),
-                text: gpui::rgb(0xf1_e7_d0).into(),
-                subtext: gpui::rgb(0xd6_c7_a4).into(),
-                muted: gpui::rgb(0xb3_a5_83).into(),
-                faint: gpui::rgb(0x93_86_6a).into(),
-                dim: gpui::rgb(0x6e_64_50).into(),
-                disabled: gpui::rgb(0x56_50_40).into(),
-                accent: gpui::rgb(0xc9_a2_4b).into(),
-                danger: gpui::rgb(0xc9_57_3f).into(),
-                warn: gpui::rgb(0xd9_8d_41).into(),
-                good: gpui::rgb(0x8f_ae_6a).into(),
-                select: gpui::rgb(0xd8_b4_5a).into(),
-                scrim: hsla(0., 0., 0., 0.5),
-                room_fill: gpui::rgb(0x29_24_1b).into(),
-                room_border: gpui::rgb(0x57_49_2e).into(),
-                party: gpui::rgb(0x8f_ae_6a).into(),
+                bg: gpui::rgb(0x121216).into(),
+                surface: gpui::rgb(0x1e_1e_27).into(),
+                surface_alt: gpui::rgb(0x28_28_31).into(),
+                raised: gpui::rgb(0x2b_24_18).into(),
+                active: gpui::rgb(0x33_29_1b).into(),
+                border: gpui::rgb(0x2a_2a_34).into(),
+                border_strong: gpui::rgb(0x3e_3e_4c).into(),
+                text: gpui::rgb(0xec_e8_df).into(),
+                subtext: gpui::rgb(0xc6_c0_b5).into(),
+                muted: gpui::rgb(0xa3_9e_93).into(),
+                faint: gpui::rgb(0x97_91_87).into(),
+                dim: gpui::rgb(0x8a_84_7a).into(),
+                disabled: gpui::rgb(0x55_52_4b).into(),
+                accent: gpui::rgb(0xc8_9b_3c).into(),
+                accent_hover: gpui::rgb(0xe0_b8_5c).into(),
+                accent_text: gpui::rgb(0x121216).into(),
+                danger: gpui::rgb(0xda_66_66).into(),
+                warn: gpui::rgb(0xd9_8a_36).into(),
+                good: gpui::rgb(0x52_9e_77).into(),
+                arcane: gpui::rgb(0x6f_89_cc).into(),
+                select: gpui::rgb(0xe0_b8_5c).into(),
+                scrim: hsla(0., 0., 0., 0.55),
+                room_fill: gpui::rgb(0x1f_1f_26).into(),
+                room_border: gpui::rgb(0x3e_3e_4c).into(),
+                party: gpui::rgb(0x52_9e_77).into(),
             },
+            // Iron-Gall Ink & Vellum: warm paper light. `accent` sits a
+            // step below the table's #966D1B so gold-on-paper text holds
+            // AA on the active-tab fill; `warn` likewise.
             PaletteKind::Light => Palette {
-                bg: gpui::rgb(0xf4_ef_e3).into(),
-                surface: gpui::rgb(0xea_e3_d2).into(),
-                surface_alt: gpui::rgb(0xe1_d8_c2).into(),
-                raised: gpui::rgb(0xd7_cb_ab).into(),
-                active: gpui::rgb(0xca_bb_90).into(),
-                border: gpui::rgb(0xd2_c7_ad).into(),
-                border_strong: gpui::rgb(0xb4_a7_87).into(),
-                text: gpui::rgb(0x2a_24_18).into(),
-                subtext: gpui::rgb(0x49_41_30).into(),
-                muted: gpui::rgb(0x6a_61_47).into(),
-                faint: gpui::rgb(0x89_80_66).into(),
-                dim: gpui::rgb(0xa2_99_80).into(),
-                disabled: gpui::rgb(0xb4_ac_96).into(),
-                accent: gpui::rgb(0x8a_6a_1f).into(),
-                danger: gpui::rgb(0xa8_4a_2f).into(),
-                warn: gpui::rgb(0x96_69_0f).into(),
-                good: gpui::rgb(0x4f_7a_3a).into(),
-                select: gpui::rgb(0x6b_54_26).into(),
-                scrim: hsla(0., 0., 0., 0.3),
-                room_fill: gpui::rgb(0xe5_dc_c7).into(),
-                room_border: gpui::rgb(0xa8_98_78).into(),
-                party: gpui::rgb(0x4f_7a_3a).into(),
+                bg: gpui::rgb(0xf5_f2_eb).into(),
+                surface: gpui::rgb(0xe9_e3_d6).into(),
+                surface_alt: gpui::rgb(0xfa_f8_f4).into(),
+                raised: gpui::rgb(0xe8_de_c6).into(),
+                active: gpui::rgb(0xe1_d7_c4).into(),
+                border: gpui::rgb(0xd8_d1_c3).into(),
+                border_strong: gpui::rgb(0xb8_af_9e).into(),
+                text: gpui::rgb(0x1c_1a_17).into(),
+                subtext: gpui::rgb(0x3a_35_2e).into(),
+                muted: gpui::rgb(0x5c_56_4c).into(),
+                faint: gpui::rgb(0x6a_62_57).into(),
+                dim: gpui::rgb(0x83_7b_6e).into(),
+                disabled: gpui::rgb(0xa8_a0_93).into(),
+                accent: gpui::rgb(0x7a_56_12).into(),
+                accent_hover: gpui::rgb(0x63_43_0d).into(),
+                accent_text: gpui::rgb(0xfa_f8_f4).into(),
+                danger: gpui::rgb(0xb33232).into(),
+                warn: gpui::rgb(0x96_52_0a).into(),
+                good: gpui::rgb(0x27_6b_47).into(),
+                arcane: gpui::rgb(0x3e_59_9c).into(),
+                select: gpui::rgb(0x63_43_0d).into(),
+                scrim: hsla(0., 0., 0., 0.35),
+                room_fill: gpui::rgb(0xea_e4_d6).into(),
+                room_border: gpui::rgb(0xb8_af_9e).into(),
+                party: gpui::rgb(0x27_6b_47).into(),
             },
         }
     }
@@ -284,6 +305,12 @@ pub fn disabled() -> Hsla {
 pub fn accent() -> Hsla {
     token(|p| p.accent)
 }
+pub fn accent_hover() -> Hsla {
+    token(|p| p.accent_hover)
+}
+pub fn accent_text() -> Hsla {
+    token(|p| p.accent_text)
+}
 pub fn danger() -> Hsla {
     token(|p| p.danger)
 }
@@ -292,6 +319,9 @@ pub fn warn() -> Hsla {
 }
 pub fn good() -> Hsla {
     token(|p| p.good)
+}
+pub fn arcane() -> Hsla {
+    token(|p| p.arcane)
 }
 pub fn select() -> Hsla {
     token(|p| p.select)
@@ -380,9 +410,12 @@ mod tests {
                 p.dim,
                 p.disabled,
                 p.accent,
+                p.accent_hover,
+                p.accent_text,
                 p.danger,
                 p.warn,
                 p.good,
+                p.arcane,
                 p.select,
                 p.scrim,
                 p.room_fill,
@@ -390,6 +423,121 @@ mod tests {
                 p.party,
             ] {
                 assert!((0.0..=1.0).contains(&c.l) && (0.0..=1.0).contains(&c.a));
+            }
+        }
+    }
+
+    /// WCAG readability gate: every fg/bg pair the UI actually paints
+    /// must clear a contrast floor. 4.5 = AA normal text (all row/label
+    /// text, incl. text_xs legends); 3.0 = AA large text & UI graphics
+    /// (pips, selection); 1.5/1.2 = panel structure borders, which are
+    /// supportive (panels separate by surface step, not border
+    /// contrast) and exempt from WCAG 1.4.11.
+    fn lin(c: f32) -> f32 {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    fn hsl_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
+        if s == 0. {
+            return (l, l, l);
+        }
+        let q = if l < 0.5 { l * (1. + s) } else { l + s - l * s };
+        let pr = 2. * l - q;
+        let hue = |mut t: f32| {
+            if t < 0. {
+                t += 1.;
+            }
+            if t > 1. {
+                t -= 1.;
+            }
+            if t < 1. / 6. {
+                pr + (q - pr) * 6. * t
+            } else if t < 1. / 2. {
+                q
+            } else if t < 2. / 3. {
+                pr + (q - pr) * (2. / 3. - t) * 6.
+            } else {
+                pr
+            }
+        };
+        (hue(h + 1. / 3.), hue(h), hue(h - 1. / 3.))
+    }
+    fn lum(c: Hsla) -> f32 {
+        let (r, g, b) = hsl_rgb(c.h, c.s, c.l);
+        0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    }
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let (x, y) = (lum(a), lum(b));
+        let (hi, lo) = if x > y { (x, y) } else { (y, x) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn every_palette_holds_wcag_contrast_floors() {
+        type Tok = fn(&Palette) -> Hsla;
+        // (label, fg, bg, floor)
+        let pairs: [(&str, Tok, Tok, f32); 27] = [
+            ("text/bg", |p| p.text, |p| p.bg, 4.5),
+            ("text/surface", |p| p.text, |p| p.surface, 4.5),
+            ("text/elevated", |p| p.text, |p| p.surface_alt, 4.5),
+            ("text/raised", |p| p.text, |p| p.raised, 4.5),
+            ("text/active", |p| p.text, |p| p.active, 4.5),
+            ("subtext/bg", |p| p.subtext, |p| p.bg, 4.5),
+            ("subtext/surface", |p| p.subtext, |p| p.surface, 4.5),
+            ("subtext/elevated", |p| p.subtext, |p| p.surface_alt, 4.5),
+            ("muted/bg", |p| p.muted, |p| p.bg, 4.5),
+            ("muted/surface", |p| p.muted, |p| p.surface, 4.5),
+            ("faint/bg", |p| p.faint, |p| p.bg, 4.5),
+            ("faint/surface", |p| p.faint, |p| p.surface, 4.5),
+            ("dim/bg (hints)", |p| p.dim, |p| p.bg, 3.0),
+            ("dim/surface (hints)", |p| p.dim, |p| p.surface, 3.0),
+            ("accent/bg", |p| p.accent, |p| p.bg, 4.5),
+            ("accent/surface", |p| p.accent, |p| p.surface, 4.5),
+            ("accent/elevated", |p| p.accent, |p| p.surface_alt, 4.5),
+            ("accent/raised", |p| p.accent, |p| p.raised, 4.5),
+            ("accent/active", |p| p.accent, |p| p.active, 4.5),
+            ("danger/bg", |p| p.danger, |p| p.bg, 4.5),
+            ("danger/surface", |p| p.danger, |p| p.surface, 4.5),
+            ("warn/bg", |p| p.warn, |p| p.bg, 4.5),
+            ("warn/surface", |p| p.warn, |p| p.surface, 4.5),
+            ("good/bg", |p| p.good, |p| p.bg, 4.5),
+            ("good/surface", |p| p.good, |p| p.surface, 4.5),
+            ("arcane/surface", |p| p.arcane, |p| p.surface, 4.5),
+            ("accent_text/accent", |p| p.accent_text, |p| p.accent, 4.5),
+        ];
+        for kind in [PaletteKind::Slate, PaletteKind::Gold, PaletteKind::Light] {
+            let p = Palette::build(kind);
+            for (name, fg, bg, floor) in pairs {
+                let c = contrast(fg(&p), bg(&p));
+                assert!(c >= floor, "{kind:?} {name}: {c:.2} < {floor}");
+            }
+            // UI graphics (pips/selection) on every fill: 3.0.
+            for (bgname, bg) in [("bg", p.bg), ("surface", p.surface), ("raised", p.raised)] {
+                let c = contrast(p.arcane, bg);
+                assert!(c >= 3.0, "{kind:?} arcane pips on {bgname}: {c:.2}");
+                let c = contrast(p.select, bg);
+                assert!(c >= 3.0, "{kind:?} select on {bgname}: {c:.2}");
+            }
+            // Structure borders: supportive, low floor but present.
+            assert!(
+                contrast(p.border_strong, p.bg) >= 1.5,
+                "{kind:?} border_strong"
+            );
+            assert!(contrast(p.border, p.bg) >= 1.2, "{kind:?} border");
+            // Adjacent panel surfaces must step against each other so
+            // panels read as panels (the whole point of the ramp).
+            // Dark ramps compress near black; 1.10 is the practical
+            // floor — structure (canvas gutters + borders) carries the
+            // rest. `raised`/`active` are hue-tinted fills, exempt.
+            for (a, b, name) in [
+                (p.bg, p.surface, "bg->surface"),
+                (p.surface, p.surface_alt, "surface->elevated"),
+            ] {
+                let c = contrast(a, b);
+                assert!(c >= 1.10, "{kind:?} {name} step too flat: {c:.2}");
             }
         }
     }

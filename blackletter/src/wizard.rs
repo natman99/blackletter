@@ -973,7 +973,7 @@ impl Render for WizardView {
             .flex()
             .gap_3()
             .p_2()
-            .bg(theme::bg())
+            .bg(theme::surface())
             .text_color(theme::text())
             .on_action(
                 cx.listener(|this, _: &WizardNext, window, cx| match this.step() {
@@ -1131,7 +1131,7 @@ impl Render for WizardView {
                     .right_0()
                     .px_2()
                     .py_1()
-                    .bg(theme::bg())
+                    .bg(theme::surface_alt())
                     .text_xs()
                     .text_color(theme::faint())
                     .child(

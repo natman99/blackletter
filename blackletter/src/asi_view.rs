@@ -205,7 +205,7 @@ impl Render for AsiView {
                 this.finish(false, window, cx);
             }))
             .w(gpui::px(420.))
-            .bg(theme::bg())
+            .bg(theme::surface_alt())
             .border_1()
             .border_color(theme::border_strong())
             .rounded_md()
