@@ -34,6 +34,7 @@ pub use doc::SheetDoc;
 
 use crate::asi_view::{ASI_CTX, AsiOutcome, AsiView};
 use crate::class_view::{CLASS_CTX, ClassInfoView, ClassNext, ClassPrev, CloseClassInfo};
+use crate::design;
 use crate::field::{Field, FieldElement, FieldOwner};
 use crate::picker::{PickKind, Picker, PickerOutcome};
 use crate::root::RootView;
@@ -2716,6 +2717,21 @@ impl SheetView {
     }
 
     fn row(&self, i: usize, text: String, cx: &mut Context<Self>) -> AnyElement {
+        self.row_gutter(i, None, text, Vec::new(), cx)
+    }
+
+    /// List row with the unified 28px status gutter
+    /// (design-language.md §5, catch-point 2): the marker — proficiency
+    /// ◆/◇, cast-mode letter, active dot — centers inside the gutter so
+    /// every row title in every section sits on the same vertical rail.
+    fn row_gutter(
+        &self,
+        i: usize,
+        gutter: Option<(&'static str, gpui::Hsla)>,
+        label: String,
+        trailing: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let selected = i == self.sel;
         div()
             .id(("row", i))
@@ -2730,12 +2746,39 @@ impl SheetView {
             .child(
                 div()
                     .flex()
-                    .gap_1()
+                    .items_center()
+                    .gap_2()
                     .when(selected, |d| {
                         d.child(div().w(gpui::px(2.)).h_full().bg(theme::accent()))
                     })
-                    .child(text),
+                    .child(
+                        div()
+                            .w(gpui::px(design::GUTTER))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when_some(gutter, |d, (m, col)| {
+                                d.child(div().text_xs().text_color(col).child(m))
+                            }),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .children(trailing),
             )
+            .into_any_element()
+    }
+
+    /// 18px semantic pill (design-language.md §4): tint fill, semantic text.
+    fn pill(text: String, color: gpui::Hsla) -> AnyElement {
+        div()
+            .h(gpui::px(design::BADGE))
+            .px(gpui::px(design::SPACE_1))
+            .flex()
+            .items_center()
+            .rounded_full()
+            .bg(theme::tint(color, 0.15))
+            .text_xs()
+            .text_color(color)
+            .child(text)
             .into_any_element()
     }
 
@@ -2841,15 +2884,28 @@ impl SheetView {
             .map(|(i, skill)| {
                 let prof = c.skills.proficiencies.contains(*skill);
                 let total = c.skills.check(skill, &c.ability_scores);
-                self.row(
+                self.row_gutter(
                     i,
-                    format!(
-                        "{} {:<16} {:>+4}  ({})",
-                        if prof { "*" } else { " " },
-                        skill.to_string(),
-                        total,
-                        c.skills.score_for(skill),
-                    ),
+                    Some((
+                        if prof { "\u{25c6}" } else { "\u{25c7}" },
+                        if prof {
+                            theme::accent()
+                        } else {
+                            theme::border_strong()
+                        },
+                    )),
+                    skill.to_string(),
+                    vec![
+                        div()
+                            .text_color(theme::text())
+                            .child(format!("{total:+}"))
+                            .into_any_element(),
+                        div()
+                            .text_xs()
+                            .text_color(theme::muted())
+                            .child(format!("({})", c.skills.score_for(skill)))
+                            .into_any_element(),
+                    ],
                     cx,
                 )
             })
@@ -2866,13 +2922,18 @@ impl SheetView {
                     Score::Wis => c.saving_throws.wis,
                     Score::Cha => c.saving_throws.cha,
                 };
-                self.row(
+                self.row_gutter(
                     18 + i,
-                    format!(
-                        "{} {:<16} save",
-                        if on { "*" } else { " " },
-                        format!("{score}")
-                    ),
+                    Some((
+                        if on { "\u{25c6}" } else { "\u{25c7}" },
+                        if on {
+                            theme::accent()
+                        } else {
+                            theme::border_strong()
+                        },
+                    )),
+                    format!("{score} save"),
+                    Vec::new(),
                     cx,
                 )
             })
@@ -2885,9 +2946,18 @@ impl SheetView {
                     ProfKind::Armor(a) => c.proficiencies.armor.contains(*a),
                     ProfKind::Weapon(w) => c.proficiencies.weapons.contains(*w),
                 };
-                self.row(
+                self.row_gutter(
                     24 + i,
-                    format!("{} {:<16}", if on { "*" } else { " " }, label),
+                    Some((
+                        if on { "\u{25c6}" } else { "\u{25c7}" },
+                        if on {
+                            theme::accent()
+                        } else {
+                            theme::border_strong()
+                        },
+                    )),
+                    label.to_string(),
+                    Vec::new(),
                     cx,
                 )
             })
@@ -3122,13 +3192,25 @@ impl SheetView {
             } else {
                 "k"
             };
-            rows.push(self.row(
+            let mut trailing = Vec::new();
+            if s.concentration {
+                trailing.push(Self::pill("conc".into(), theme::warn()));
+            }
+            if s.ritual {
+                trailing.push(Self::pill("ritual".into(), theme::arcane()));
+            }
+            rows.push(self.row_gutter(
                 nslots + j,
-                format!(
-                    "[{mark}] {name}  L{level}{}{}",
-                    if s.concentration { "  conc" } else { "" },
-                    if s.ritual { "  ritual" } else { "" },
-                ),
+                Some((
+                    mark,
+                    match mark {
+                        "P" => theme::good(),
+                        "c" => theme::arcane(),
+                        _ => theme::subtext(),
+                    },
+                )),
+                format!("{name}  L{level}"),
+                trailing,
                 cx,
             ));
             if self.expanded == Some((Section::Spells, nslots + j)) {
@@ -3354,9 +3436,15 @@ impl SheetView {
             .filter(|cond| matches!(cond.kind, ConditionKind::Custom(_)))
             .enumerate()
         {
-            rows.push(self.row(
+            rows.push(self.row_gutter(
                 i,
-                format!("* {:<16}  duration {}", cond.kind, cond.duration),
+                Some(("\u{25cf}", theme::warn())),
+                cond.kind.to_string(),
+                vec![div()
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .child(format!("{} rd", cond.duration))
+                    .into_any_element()],
                 cx,
             ));
             if self.expanded == Some((Section::Conditions, i)) {
@@ -3393,9 +3481,21 @@ impl SheetView {
             } else {
                 String::new()
             };
-            rows.push(self.row(
+            rows.push(self.row_gutter(
                 i,
-                format!("{} {kind:<16}{detail}", if active { "*" } else { " " },),
+                active.then(|| ("\u{25cf}", theme::warn())),
+                kind.to_string(),
+                if detail.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![
+                        div()
+                            .text_xs()
+                            .text_color(theme::muted())
+                            .child(detail.trim_start().to_string())
+                            .into_any_element(),
+                    ]
+                },
                 cx,
             ));
             if self.expanded == Some((Section::Conditions, i)) {
@@ -3430,13 +3530,18 @@ impl SheetView {
     fn inventory_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut rows: Vec<_> = Vec::new();
         for (i, (name, qty, equipped)) in self.item_rows().into_iter().enumerate() {
-            let mark = if equipped { "[e]" } else { "[ ]" };
             let qty = if qty == 1 {
                 String::new()
             } else {
                 format!(" x{qty}")
             };
-            rows.push(self.row(i, format!("{mark} {name}{qty}"), cx));
+            rows.push(self.row_gutter(
+                i,
+                equipped.then(|| ("e", theme::good())),
+                format!("{name}{qty}"),
+                Vec::new(),
+                cx,
+            ));
             if self.expanded == Some((Section::Inventory, i)) {
                 let desc = self
                     .doc
