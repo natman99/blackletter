@@ -1102,9 +1102,10 @@ impl WikiView {
     }
 
     fn row_button(name: String, summary: String, slot: usize, active: bool) -> Stateful<Div> {
-        // One line, both halves truncated: the virtualized list measures
-        // the first row and assumes the rest match, so every row here is
-        // exactly one text line tall.
+        // Uniform 2-line rows (design-language.md §5): name over muted
+        // metadata. The virtualized list measures the first row and
+        // assumes the rest match, so the meta line is always rendered
+        // (empty summaries get a space, never a collapsed line).
         div()
             .id(("wiki-row", slot))
             .cursor_pointer()
@@ -1125,16 +1126,25 @@ impl WikiView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .child(Self::clip(&name, 60)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::dim())
-                            .max_w(px(320.))
-                            .truncate()
-                            .child(Self::clip(&summary, 80)),
+                            .flex()
+                            .flex_col()
+                            .gap(gpui::px(1.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(theme::text())
+                                    .child(Self::clip(&name, 60)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::muted())
+                                    .truncate()
+                                    .child({
+                                        let s = Self::clip(&summary, 90);
+                                        if s.is_empty() { " ".to_string() } else { s }
+                                    }),
+                            ),
                     ),
             )
             .on_click(move |_, window, cx| {
@@ -1767,8 +1777,10 @@ impl Render for ChipPanel {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(theme::subtext())
-                                .w(px(90.))
+                                .text_color(theme::muted())
+                                .w(px(design::LABEL_COL))
+                                .flex()
+                                .justify_end()
                                 .child(g.label()),
                         )
                         .child(div().flex().flex_wrap().gap_1().children(chips)),
