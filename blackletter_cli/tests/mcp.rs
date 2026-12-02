@@ -54,7 +54,18 @@ fn mcp_stdio_handshake() {
     send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
     send(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
     let list = wait_line(&rx);
-    for name in ["wiki_query", "wiki_show", "lookup", "spells", "skills"] {
+    for name in [
+        "wiki_query",
+        "wiki_show",
+        "lookup",
+        "spells",
+        "skills",
+        "slot_status",
+        "can_cast",
+        "concentration_check",
+        "cast_sequence",
+        "slot_table",
+    ] {
         assert!(list.contains(name), "tools/list missing {name}: {list}");
     }
 

@@ -122,6 +122,11 @@ enum Command {
         /// Extra corpus pack dirs, merged over the SRD in order.
         #[arg(long)]
         pack: Vec<PathBuf>,
+        /// Character sheet to attach for the state-shaped tools
+        /// (slot_status / can_cast). Re-read on every call, so GUI
+        /// autosaves show up immediately.
+        #[arg(long)]
+        sheet: Option<PathBuf>,
     },
     /// Print a human-readable dump of a character sheet JSON.
     Print {
@@ -195,7 +200,7 @@ fn main() -> anyhow::Result<()> {
             let corpus = suite::load_corpus(&pack)?;
             query::skills(&corpus, &class)
         }
-        Command::Mcp { pack } => mcp::run(&pack),
+        Command::Mcp { pack, sheet } => mcp::run(&pack, sheet),
         Command::Print { sheet, pack } => {
             let _pack = pack; // reserved: pack-aware names in a future dump refinement
             let c = read_sheet(&sheet)?;
@@ -205,7 +210,7 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-fn read_sheet(sheet: &PathBuf) -> anyhow::Result<blackletter_types::Character> {
+pub(crate) fn read_sheet(sheet: &PathBuf) -> anyhow::Result<blackletter_types::Character> {
     let text = std::fs::read_to_string(sheet).with_context(|| format!("reading {sheet:?}"))?;
     let de = &mut serde_json::Deserializer::from_str(&text);
     serde_path_to_error::deserialize(de)

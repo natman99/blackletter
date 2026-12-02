@@ -60,12 +60,16 @@ Headless CLI — the harness for humans and AI agents writing Blackletter types 
 - `lookup <term>` / `spells <class> [--level N] [--exclude a,b]` / `skills <class>`
   — substring search across every corpus table; a class's spell list; a class's
   proficiency prompts and candidates.
-- `mcp [--pack <dir>]...` — serve the corpus as an MCP (Model Context Protocol)
-  stdio server for agents: tools `wiki_query`, `wiki_show` (full entry + link
-  graph), `lookup`, `spells`, `skills` over newline-delimited JSON-RPC on
-  stdin/stdout. The corpus loads once at startup; point Hermes/Miko at
-  `blackletter_cli mcp --pack <corpus>` and the agent sees the same rules
-  surface, homebrew campaign rows included.
+- `mcp [--pack <dir>]... [--sheet <sheet.json>]` — serve the corpus as an MCP
+  (Model Context Protocol) stdio server for agents. Tools: `wiki_query`,
+  `wiki_show` (full entry + link graph), `lookup`, `spells`, `skills`, plus the
+  decidable-rules slice — `cast_sequence` (turn action-economy legality),
+  `concentration_check`, `slot_table`, and with `--sheet`, `slot_status` +
+  `can_cast` (known/prepared, slots left, concentration conflicts, condition
+  blockers — re-read per call, so GUI autosaves are live). Newline-delimited
+  JSON-RPC on stdin/stdout; point Hermes/Miko at
+  `blackletter_cli mcp --pack <corpus> --sheet <character>` and the agent sees
+  the same rules surface, homebrew campaign rows included.
 
 ### Blackletter
 The GUI culmination of all the projects (GPUI). Three tabs: **ctrl-1** Sheet,

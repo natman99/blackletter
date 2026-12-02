@@ -18,10 +18,16 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use blackletter_types::{
+    Character,
     build::execute::edit_distance,
     database::corpus::Corpus,
+    database::grants::name_eq,
+    database::spell::DatabaseSpell,
     library::Library,
+    sheet::class::{CastingMechanic, ClassType},
+    spell_slots::{CasterProgression, full_caster_slots, pact_magic},
     wiki::{OwnedIndex, WikiIndex, WikiKind, apply_owned, find_entry, parse_dsl},
+    wiki::facets::{CastingBucket, casting_bucket},
 };
 
 use crate::{query, suite};
@@ -73,10 +79,41 @@ pub struct ClassRequest {
     pub class: String,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SpellRequest {
+    #[schemars(description = "spell name or index, e.g. 'Fire Bolt' or 'fire-bolt'")]
+    pub spell: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ConcentrationRequest {
+    #[schemars(description = "the spell currently being concentrated on")]
+    pub current: String,
+    #[schemars(description = "the spell about to be cast")]
+    pub new: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct CastSequenceRequest {
+    #[schemars(description = "the spells cast this turn, in cast order")]
+    pub casts: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SlotTableRequest {
+    #[schemars(description = "class index, e.g. wizard, paladin, warlock")]
+    pub class: String,
+    #[schemars(description = "class level, 1-20")]
+    pub level: i64,
+}
+
 pub struct RulesTools {
     corpus: Arc<Corpus>,
     library: Library,
     index: OwnedIndex,
+    /// Optional sheet for the state-shaped tools (slot_status, can_cast).
+    /// Re-read on every call so GUI autosaves show up immediately.
+    sheet_path: Option<PathBuf>,
     // Required by the #[tool_router] macro convention; the generated
     // handlers rebuild via Self::tool_router(), so the field itself
     // reads as unused.
@@ -86,14 +123,20 @@ pub struct RulesTools {
 
 #[tool_router]
 impl RulesTools {
-    fn new(packs: &[PathBuf]) -> anyhow::Result<Self> {
+    fn new(packs: &[PathBuf], sheet: Option<PathBuf>) -> anyhow::Result<Self> {
         let corpus = Arc::new(suite::load_corpus(packs)?);
         let library = Library::default();
         let index = WikiIndex::build(&corpus, &library).into_owned();
+        if let Some(p) = &sheet {
+            // Fail fast at startup on an unreadable sheet; per-call reads
+            // then stay honest.
+            crate::read_sheet(p)?;
+        }
         Ok(Self {
             corpus,
             library,
             index,
+            sheet_path: sheet,
             tool_router: Self::tool_router(),
         })
     }
@@ -142,6 +185,59 @@ impl RulesTools {
         match query::skills_text(&self.corpus, &req.class) {
             Ok(t) => tool_text(t),
             Err(e) => tool_error(e.to_string()),
+        }
+    }
+
+    #[tool(
+        description = "Spell-slot state of the attached character sheet: remaining/total for each spell-slot and pact-slot meter, caster level, and what is currently concentrated on. Requires the server to run with --sheet."
+    )]
+    fn slot_status(&self) -> CallToolResult {
+        match self.slot_status_value() {
+            Ok(v) => tool_json(v),
+            Err(e) => tool_error(e),
+        }
+    }
+
+    #[tool(
+        description = "Decide whether the attached sheet can cast a spell RIGHT NOW: known/prepared, slot availability at each castable level, concentration conflict with whatever is active, condition blockers, material cost. Answers with reasons, not vibes. Requires --sheet."
+    )]
+    fn can_cast(&self, Parameters(req): Parameters<SpellRequest>) -> CallToolResult {
+        match self.can_cast_value(&req.spell) {
+            Ok(v) => tool_json(v),
+            Err(e) => tool_error(e),
+        }
+    }
+
+    #[tool(
+        description = "Does casting `new` break concentration on `current`? Pure SRD rule over corpus spell data: only a new spell that itself requires concentration ends the old one."
+    )]
+    fn concentration_check(
+        &self,
+        Parameters(req): Parameters<ConcentrationRequest>,
+    ) -> CallToolResult {
+        match self.concentration_check_value(&req.current, &req.new) {
+            Ok(v) => tool_json(v),
+            Err(e) => tool_error(e),
+        }
+    }
+
+    #[tool(
+        description = "Check a turn's worth of spell casts for legality (in cast order): one action / one bonus action / one reaction per turn, the bonus-action-spell cantrip rule, long casting times can't share a turn, and which concentration ends up active. Returns legal + problems + notes."
+    )]
+    fn cast_sequence(&self, Parameters(req): Parameters<CastSequenceRequest>) -> CallToolResult {
+        match self.cast_sequence_value(&req.casts) {
+            Ok(v) => tool_json(v),
+            Err(e) => tool_error(e),
+        }
+    }
+
+    #[tool(
+        description = "Spell slots for a single class at a level (multiclass caster-level math applied): slots by spell level for full/half/third casters, or warlock pact magic (slot count + level, short-rest restore)."
+    )]
+    fn slot_table(&self, Parameters(req): Parameters<SlotTableRequest>) -> CallToolResult {
+        match self.slot_table_value(&req.class, req.level) {
+            Ok(v) => tool_json(v),
+            Err(e) => tool_error(e),
         }
     }
 }
@@ -237,6 +333,306 @@ impl RulesTools {
             "backlinks": backlinks,
         }))
     }
+
+    /// Resolve a spell from the corpus: exact index, display name
+    /// (name_eq-tolerant), unique substring — else an error naming
+    /// edit-distance close candidates.
+    fn find_spell(&self, want: &str) -> Result<&DatabaseSpell, String> {
+        let lower = want.to_lowercase();
+        if let Some(s) = self.corpus.spells.iter().find(|s| s.index == lower) {
+            return Ok(s);
+        }
+        if let Some(s) = self.corpus.spells.iter().find(|s| name_eq(&s.name, want)) {
+            return Ok(s);
+        }
+        let subs: Vec<&DatabaseSpell> = self
+            .corpus
+            .spells
+            .iter()
+            .filter(|s| s.index.contains(&lower) || s.name.to_lowercase().contains(&lower))
+            .collect();
+        if subs.len() == 1 {
+            return Ok(subs[0]);
+        }
+        let mut near: Vec<(usize, &str)> = self
+            .corpus
+            .spells
+            .iter()
+            .map(|s| (edit_distance(&lower, &s.index), s.index.as_str()))
+            .collect();
+        near.sort();
+        near.truncate(5);
+        let list: Vec<&str> = near.into_iter().map(|(_, i)| i).collect();
+        Err(format!("no spell {want:?}; close candidates: {}", list.join(", ")))
+    }
+
+    /// Slots left at one level: the `spell_slot_N` plus `pact_slot_N`
+    /// meters (the engine's `spend_spell_slot` prefers pact, mirrors that
+    /// availability here).
+    fn slot_remaining(c: &Character, level: i64) -> u32 {
+        [format!("spell_slot_{level}"), format!("pact_slot_{level}")]
+            .iter()
+            .filter_map(|n| c.meters.meters.get(n))
+            .map(|m| m.slot_number.saturating_sub(m.spent))
+            .sum()
+    }
+
+    fn slot_total(c: &Character, level: i64) -> u32 {
+        [format!("spell_slot_{level}"), format!("pact_slot_{level}")]
+            .iter()
+            .filter_map(|n| c.meters.meters.get(n))
+            .map(|m| m.slot_number)
+            .sum()
+    }
+
+    /// The attached sheet, re-read per call so GUI autosaves are live.
+    fn sheet(&self) -> Result<Character, String> {
+        let path = self.sheet_path.as_ref().ok_or(
+            "no character sheet attached — start the server with `mcp --sheet <path>`",
+        )?;
+        crate::read_sheet(path).map_err(|e| e.to_string())
+    }
+
+    fn slot_status_value(&self) -> Result<Value, String> {
+        let c = self.sheet()?;
+        let mut names: Vec<&String> = c
+            .meters
+            .meters
+            .keys()
+            .filter(|n| n.starts_with("spell_slot_") || n.starts_with("pact_slot_"))
+            .collect();
+        names.sort();
+        let slots: Vec<Value> = names
+            .iter()
+            .map(|n| {
+                let m = &c.meters.meters[*n];
+                json!({
+                    "meter": n,
+                    "total": m.slot_number,
+                    "spent": m.spent,
+                    "remaining": m.slot_number.saturating_sub(m.spent),
+                    "restore": if m.restore.short_rest { "short or long rest" } else { "long rest" },
+                })
+            })
+            .collect();
+        Ok(json!({
+            "name": c.name,
+            "caster_level": c.caster_level(),
+            "slots": slots,
+            "concentrating": c.concentrating.as_ref().map(|k| json!({
+                "spell": k.spell_name, "save_dc": k.save_dc,
+            })),
+        }))
+    }
+
+    fn can_cast_value(&self, want: &str) -> Result<Value, String> {
+        let c = self.sheet()?;
+        let sp = c
+            .spells
+            .spells
+            .values()
+            .find(|s| s.name == want || name_eq(&s.name, want));
+        let Some(sp) = sp else {
+            let hint = match self.find_spell(want) {
+                Ok(cs) => format!(" (the corpus has {}, but it is not on this sheet)", cs.name),
+                Err(_) => String::new(),
+            };
+            return Ok(json!({
+                "can": false, "spell": want,
+                "reasons": [format!("{want:?} is not on the sheet's spellbook{hint}")],
+            }));
+        };
+        let mut reasons: Vec<String> = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
+        if !c.can_take_actions() {
+            reasons.push("a condition blocks your actions — you can't cast".to_string());
+        }
+        if !sp.prepared
+            && matches!(
+                c.casting_mechanic(),
+                Some(CastingMechanic::Prepared | CastingMechanic::PreparedWithSpellbook)
+            )
+        {
+            reasons.push(format!("{} is not prepared", sp.name));
+        }
+        let castable: Vec<i64> = if sp.level == 0 {
+            vec![0]
+        } else {
+            (sp.level..=9)
+                .filter(|l| Self::slot_remaining(&c, *l) > 0)
+                .collect()
+        };
+        if sp.level > 0 && castable.is_empty() {
+            reasons.push(format!("no slots left at level {} or above", sp.level));
+        }
+        if let Some(cur) = &c.concentrating
+            && sp.concentration
+        {
+            notes.push(format!(
+                "casting {} ends concentration on {}",
+                sp.name, cur.spell_name
+            ));
+        }
+        if sp.material.is_some() && !c.can_afford_material(sp) {
+            reasons.push(format!("cannot afford the material component (gold: {})", c.gold));
+        }
+        let slots: Vec<Value> = (1..=9)
+            .filter(|l| Self::slot_total(&c, *l) > 0)
+            .map(|l| json!({"level": l, "remaining": Self::slot_remaining(&c, l)}))
+            .collect();
+        Ok(json!({
+            "can": reasons.is_empty(),
+            "spell": sp.name,
+            "level": sp.level,
+            "casting_time": sp.cast_time,
+            "concentration": sp.concentration,
+            "components": sp.components.iter().map(|comp| comp.to_string()).collect::<Vec<_>>(),
+            "reasons": reasons,
+            "notes": notes,
+            "castable_levels": castable,
+            "slots": slots,
+            "save_dc": c.spell_save_dc(sp),
+            "attack_bonus": c.spell_attack_bonus(sp),
+        }))
+    }
+
+    fn concentration_check_value(&self, current: &str, new: &str) -> Result<Value, String> {
+        let cur = self.find_spell(current)?;
+        let nw = self.find_spell(new)?;
+        Ok(json!({
+            "current": {"name": cur.name, "concentration": cur.concentration},
+            "new": {"name": nw.name, "concentration": nw.concentration, "casting_time": nw.casting_time},
+            "breaks": nw.concentration,
+            "why": if nw.concentration {
+                format!("{} requires concentration — casting it ends concentration on {}", nw.name, cur.name)
+            } else {
+                format!("{} does not require concentration — concentration on {} continues", nw.name, cur.name)
+            },
+        }))
+    }
+
+    fn cast_sequence_value(&self, casts: &[String]) -> Result<Value, String> {
+        if casts.is_empty() {
+            return Err("casts must list at least one spell".to_string());
+        }
+        let spells: Vec<&DatabaseSpell> = casts
+            .iter()
+            .map(|c| self.find_spell(c))
+            .collect::<Result<_, _>>()?;
+        let bucket: Vec<CastingBucket> =
+            spells.iter().map(|s| casting_bucket(&s.casting_time)).collect();
+        use CastingBucket::*;
+        let mut problems: Vec<String> = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
+
+        let idx = |b: CastingBucket| -> Vec<usize> {
+            bucket
+                .iter()
+                .enumerate()
+                .filter(|(_, x)| **x == b)
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let actions = idx(Action);
+        let bonus = idx(BonusAction);
+        let reactions = idx(Reaction);
+
+        if actions.len() >= 2 {
+            problems.push(format!(
+                "{} one-action casts — one action per turn (barring Action Surge)",
+                actions.len()
+            ));
+        }
+        if bonus.len() >= 2 {
+            problems.push("two bonus-action casts — one bonus action per turn".to_string());
+        }
+        if bonus.len() == 1 {
+            for (i, s) in spells.iter().enumerate() {
+                if i == bonus[0] {
+                    continue;
+                }
+                if !(s.level == 0 && bucket[i] == Action) {
+                    problems.push(format!(
+                        "bonus-action spell rule: after {} (bonus action), the only other \
+                         spell this turn may be a cantrip with a 1-action casting time — {} breaks it",
+                        spells[bonus[0]].name, s.name
+                    ));
+                }
+            }
+        }
+        if reactions.len() >= 2 {
+            problems.push(
+                "two reaction casts — one reaction until the start of your next turn".to_string(),
+            );
+        } else if reactions.len() == 1 {
+            notes.push(format!(
+                "{} needs its trigger and spends your reaction",
+                spells[reactions[0]].name
+            ));
+        }
+        if casts.len() > 1 {
+            for (i, s) in spells.iter().enumerate() {
+                if bucket[i] == Longer {
+                    problems.push(format!(
+                        "{} has a casting time longer than an action — it cannot share a turn \
+                         with another cast (and casting it demands concentration until it's done)",
+                        s.name
+                    ));
+                }
+            }
+        }
+        let mut active: Option<&str> = None;
+        for s in &spells {
+            if s.concentration {
+                if let Some(prev) = active {
+                    notes.push(format!("casting {} ends concentration on {}", s.name, prev));
+                }
+                active = Some(s.name.as_str());
+            }
+        }
+        Ok(json!({
+            "legal": problems.is_empty(),
+            "casts": spells.iter().map(|s| json!({"name": s.name, "casting_time": s.casting_time, "level": s.level})).collect::<Vec<_>>(),
+            "problems": problems,
+            "notes": notes,
+            "concentration_after": active,
+        }))
+    }
+
+    fn slot_table_value(&self, class: &str, level: i64) -> Result<Value, String> {
+        if self.corpus.class(class).is_none() {
+            return Err(format!("corpus has no class {class:?}"));
+        }
+        let level = level.clamp(1, 20);
+        let ct = ClassType::from(class.to_lowercase());
+        use CasterProgression::*;
+        let slots_at = |caster_level: i64| -> Value {
+            json!(full_caster_slots(caster_level)
+                .iter()
+                .map(|(l, n)| json!({"slot_level": l, "count": n}))
+                .collect::<Vec<_>>())
+        };
+        Ok(match ct.caster_progression() {
+            None => json!({"class": class, "level": level, "progression": "none",
+                "note": "this class has no spellcasting"}),
+            Full => json!({"class": class, "level": level, "progression": "full",
+                "caster_level": level, "slots": slots_at(level)}),
+            Half => json!({"class": class, "level": level, "progression": "half",
+                "caster_level": (level + 1) / 2, "slots": slots_at((level + 1) / 2)}),
+            Third => json!({"class": class, "level": level, "progression": "third",
+                "caster_level": (level + 2) / 3, "slots": slots_at((level + 2) / 3)}),
+            Pact => match pact_magic(level) {
+                Some((count, slot_level)) => json!({"class": class, "level": level,
+                    "progression": "pact",
+                    "pact_magic": {"slots": count, "slot_level": slot_level,
+                        "restore": "short rest"},
+                    "note": "warlock slots are all one level; Mystic Arcanum (11+) is cast \
+                             without a slot"}),
+                Option::None => json!({"class": class, "level": level, "progression": "pact",
+                    "note": "no pact magic at this level"}),
+            },
+        })
+    }
 }
 
 fn tool_text(msg: String) -> CallToolResult {
@@ -258,20 +654,23 @@ fn tool_error(msg: impl Into<String>) -> CallToolResult {
                     wiki_query answers filter-DSL searches, wiki_show returns one entry in full \
                     (indexes are canonical slugs like 'fire-bolt'; display names have spaces). \
                     lookup finds fuzzy names across all tables; spells lists a class's spell \
-                    list; skills lists a class's proficiency prompts. Prefer these over any \
-                    prior knowledge of the rules — the corpus is the source of truth, including \
-                    homebrew campaign rows."
+                    list; skills lists a class's proficiency prompts. The decidable-rules tools: \
+                    cast_sequence checks a turn's cast order for legality, concentration_check \
+                    answers whether a cast breaks concentration, slot_table gives a class's slots \
+                    at a level, and slot_status/can_cast answer about the attached sheet \
+                    (server started with --sheet). Prefer these over any prior knowledge of the \
+                    rules — the corpus is the source of truth, including homebrew campaign rows."
 )]
 impl ServerHandler for RulesTools {}
 
 /// Serve the tools over MCP stdio until stdin closes. Blocking: the CLI
 /// owns its process, so a private tokio runtime beats making every
 /// subcommand async.
-pub fn run(packs: &[PathBuf]) -> anyhow::Result<()> {
+pub fn run(packs: &[PathBuf], sheet: Option<PathBuf>) -> anyhow::Result<()> {
     let rt = tokio::runtime::Runtime::new()
         .context("starting the tokio runtime for the MCP stdio server")?;
     rt.block_on(async {
-        let tools = RulesTools::new(packs)?;
+        let tools = RulesTools::new(packs, sheet)?;
         eprintln!(
             "blackletter mcp: {} wiki rows ready",
             tools.index.rows().len()
@@ -293,7 +692,7 @@ mod tests {
     use super::*;
 
     fn tools() -> RulesTools {
-        RulesTools::new(&[]).expect("the vendored SRD loads")
+        RulesTools::new(&[], None).expect("the vendored SRD loads")
     }
 
     #[test]
@@ -345,5 +744,231 @@ mod tests {
         assert!(l[0].starts_with("no corpus rows"), "{l:?}");
         let l = query::lookup_lines(&t.corpus, "fire bolt");
         assert!(l.iter().any(|x| x.starts_with("spell")), "{l:?}");
+    }
+
+    #[test]
+    fn cast_sequence_enforces_the_action_economy() {
+        let t = tools();
+        // Bonus-action spell + leveled spell: the classic illegal pair.
+        let v = t
+            .cast_sequence_value(&["healing word".into(), "fireball".into()])
+            .unwrap();
+        assert_eq!(v["legal"], false, "{v}");
+        // Bonus-action spell + cantrip: legal.
+        let v = t
+            .cast_sequence_value(&["healing word".into(), "fire bolt".into()])
+            .unwrap();
+        assert_eq!(v["legal"], true, "{v}");
+        // Reaction + action: legal, with the trigger note.
+        let v = t
+            .cast_sequence_value(&["shield".into(), "fireball".into()])
+            .unwrap();
+        assert_eq!(v["legal"], true, "{v}");
+        assert!(
+            v["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n.as_str().unwrap().contains("reaction")),
+            "{v}"
+        );
+        // Two reactions, two actions, and a long cast sharing the turn:
+        // all illegal.
+        for pair in [
+            ["feather fall".to_string(), "shield".to_string()],
+            ["fireball".to_string(), "fireball".to_string()],
+            ["identify".to_string(), "fire bolt".to_string()],
+        ] {
+            let v = t.cast_sequence_value(&pair).unwrap();
+            assert_eq!(v["legal"], false, "{pair:?} -> {v}");
+        }
+    }
+
+    #[test]
+    fn cast_sequence_tracks_the_concentration_chain() {
+        let t = tools();
+        let v = t
+            .cast_sequence_value(&["hypnotic pattern".into(), "web".into()])
+            .unwrap();
+        assert_eq!(v["concentration_after"], "Web");
+        assert!(
+            v["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n.as_str().unwrap().contains("ends concentration on Hypnotic Pattern")),
+            "{v}"
+        );
+        // A non-concentration cast never ends the chain.
+        let v = t
+            .cast_sequence_value(&["hypnotic pattern".into(), "shield".into()])
+            .unwrap();
+        assert_eq!(v["concentration_after"], "Hypnotic Pattern");
+    }
+
+    #[test]
+    fn concentration_check_is_pure_rule_over_corpus_data() {
+        let t = tools();
+        let v = t
+            .concentration_check_value("hypnotic pattern", "counterspell")
+            .unwrap();
+        assert_eq!(v["breaks"], false, "{v}");
+        let v = t.concentration_check_value("hypnotic pattern", "web").unwrap();
+        assert_eq!(v["breaks"], true, "{v}");
+        let e = t
+            .concentration_check_value("hypnotic patern", "web")
+            .unwrap_err();
+        assert!(e.contains("close candidates"), "{e}");
+    }
+
+    #[test]
+    fn slot_table_covers_every_progression() {
+        let t = tools();
+        let v = t.slot_table_value("wizard", 5).unwrap();
+        assert_eq!(v["progression"], "full");
+        assert_eq!(v["slots"][0]["count"], 4);
+        assert_eq!(v["slots"][2]["slot_level"], 3);
+        let v = t.slot_table_value("paladin", 5).unwrap();
+        assert_eq!(v["caster_level"], 3);
+        let v = t.slot_table_value("warlock", 3).unwrap();
+        assert_eq!(v["pact_magic"]["slots"], 2);
+        assert_eq!(v["pact_magic"]["slot_level"], 2);
+        let v = t.slot_table_value("barbarian", 3).unwrap();
+        assert_eq!(v["progression"], "none");
+        assert!(t.slot_table_value("bard", 0).is_ok()); // clamps to 1
+        assert!(t.slot_table_value("wizardd", 5).is_err());
+    }
+
+    /// A level-5 evoker built through the real executor, written to a
+    /// temp sheet for the state-shaped tools.
+    fn wizard_sheet(prepare: bool) -> tempfile::NamedTempFile {
+        let spec = serde_json::json!({
+            "name": "Test Wizard",
+            "race": "human",
+            "classes": [{"class": "wizard", "levels": 5, "subclass": "evocation"}],
+            "background": "acolyte",
+            "scores": {"str": 8, "dex": 14, "con": 14, "int": 16, "wis": 12, "cha": 10},
+            "choices": {
+                "skills": ["arcana", "history"],
+                "equipment": ["quarterstaff", "component-pouch", "scholars-pack"]
+            },
+            "progression": {"levels": [{"level": 4, "asi": {"int": 2}}]},
+            "spells": {
+                "cantrips": ["fire-bolt", "light", "mage-hand", "acid splash"],
+                "known": [
+                    "detect-magic", "mage-armor", "magic-missile", "shield", "sleep",
+                    "thunderwave", "hypnotic-pattern", "web", "fireball", "counterspell",
+                    "blight", "dimension-door", "cloudkill", "wall-of-force"
+                ]
+            }
+        });
+        let spec: blackletter_types::build::BuildSpec = serde_json::from_value(spec).unwrap();
+        let corpus = suite::load_corpus(&[]).unwrap();
+        let mut c = blackletter_types::build::execute::execute_build(&corpus, &spec, Some(42))
+            .expect("the wizard spec builds");
+        // A fresh wizard's book is unprepared (faithful SRD semantics —
+        // can_cast says so); the caller decides whether to simulate the
+        // day's preparation.
+        if prepare {
+            for sp in c.spells.spells.values_mut() {
+                sp.prepared = true;
+            }
+        }
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        std::io::Write::write_all(&mut f, &serde_json::to_vec(&c).unwrap()).unwrap();
+        f
+    }
+
+    #[test]
+    fn can_cast_refuses_an_unprepared_book_and_names_the_rule() {
+        let sheet = wizard_sheet(false);
+        let t = RulesTools::new(&[], Some(sheet.path().to_path_buf())).unwrap();
+        let v = t.can_cast_value("fireball").unwrap();
+        assert_eq!(v["can"], false, "{v}");
+        assert!(
+            v["reasons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r.as_str().unwrap().contains("not prepared")),
+            "{v}"
+        );
+    }
+
+    #[test]
+    fn can_cast_and_slot_status_answer_about_the_sheet() {
+        let sheet = wizard_sheet(true);
+        let t = RulesTools::new(&[], Some(sheet.path().to_path_buf())).unwrap();
+        let v = t.slot_status_value().unwrap();
+        assert_eq!(v["caster_level"], 5);
+        let l3 = v["slots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["meter"] == "spell_slot_3")
+            .unwrap();
+        assert_eq!(l3["remaining"], 2, "{v}");
+        let v = t.can_cast_value("fireball").unwrap();
+        assert_eq!(v["can"], true, "{v}");
+        assert_eq!(v["castable_levels"], serde_json::json!([3]));
+        let v = t.can_cast_value("Fire Bolt").unwrap();
+        assert_eq!(v["can"], true, "{v}");
+        assert_eq!(v["castable_levels"], serde_json::json!([0]));
+        let v = t.can_cast_value("wish").unwrap();
+        assert_eq!(v["can"], false);
+        assert!(
+            v["reasons"][0]
+                .as_str()
+                .unwrap()
+                .contains("not on the sheet"),
+            "{v}"
+        );
+    }
+
+    #[test]
+    fn can_cast_notices_spent_slots_and_active_concentration() {
+        let sheet = wizard_sheet(true);
+        // Spend both 3rd-level slots and start concentrating on Hypnotic
+        // Pattern — the sheet file is the state, exactly as the GUI leaves it.
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(sheet.path()).unwrap()).unwrap();
+        doc["meters"]["meters"]["spell_slot_3"]["spent"] = serde_json::json!(2);
+        doc["concentrating"] =
+            serde_json::json!({"spell_name": "Hypnotic Pattern", "save_dc": 14});
+        std::fs::write(sheet.path(), serde_json::to_string(&doc).unwrap()).unwrap();
+        let t = RulesTools::new(&[], Some(sheet.path().to_path_buf())).unwrap();
+        let v = t.can_cast_value("fireball").unwrap();
+        assert_eq!(v["can"], false, "{v}");
+        assert!(
+            v["reasons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r.as_str().unwrap().contains("no slots left")),
+            "{v}"
+        );
+        let v = t.can_cast_value("web").unwrap();
+        assert_eq!(v["can"], true, "{v}"); // 2nd-level slot is open
+        assert!(
+            v["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n.as_str().unwrap().contains("ends concentration on Hypnotic Pattern")),
+            "{v}"
+        );
+        // Counterspell is 3rd level — spent slots block it — but as a
+        // non-concentration cast it carries no concentration note.
+        let v = t.can_cast_value("counterspell").unwrap();
+        assert_eq!(v["can"], false, "{v}");
+        assert!(
+            v["reasons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r.as_str().unwrap().contains("no slots left")),
+            "{v}"
+        );
+        assert!(v["notes"].as_array().unwrap().is_empty(), "{v}");
     }
 }
