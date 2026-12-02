@@ -74,6 +74,18 @@ fn main() {
 
     let app = gpui_platform::application().with_assets(PathAssets(assets_dir()));
     app.run(move |cx: &mut App| {
+        // The app's face travels with the binary (OFL — license bundled
+        // at assets/fonts/Allo-OFL.txt): register the embedded Allo
+        // variable font into the text system so design::SANS resolves
+        // even on machines where the font isn't installed. A
+        // system-installed copy just duplicates the face — harmless.
+        const ALLO: &[u8] = include_bytes!("../assets/fonts/AlloVariable-400to900-Round62.ttf");
+        if let Err(e) = cx
+            .text_system()
+            .add_fonts(vec![std::borrow::Cow::Borrowed(ALLO)])
+        {
+            eprintln!("bundled Allo font not loaded: {e:#}");
+        }
         cx.bind_keys(root::keybindings());
         cx.bind_keys(dungeon_view::keybindings());
         cx.bind_keys(sheet_view::keybindings());
