@@ -223,7 +223,7 @@ impl RootView {
         cx.notify();
     }
 
-    fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         if self.mode == mode {
             return;
         }
@@ -276,27 +276,6 @@ impl RootView {
             let view = self.build_sheet(cx);
             window.focus(&view.read(cx).focus_handle(cx), cx);
         }
-    }
-
-    /// Jump the Wiki tab to the entry matching `name` (sheet `w` lookup).
-    /// Look first, switch only on a hit: a failed jump never leaves the
-    /// sheet, where the "no entry" report is actually visible.
-    pub fn wiki_jump(
-        &mut self,
-        kind: Option<blackletter_types::wiki::WikiKind>,
-        name: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(wiki) = self.build_wiki(cx) else {
-            return false;
-        };
-        let name = name.to_string();
-        let found = wiki.update(cx, |view, cx| view.open_by_name(kind, &name, cx));
-        if found {
-            self.set_mode(Mode::Wiki, window, cx);
-        }
-        found
     }
 
     /// Build the wiki if needed; never touch focus. The `w` lookup needs
@@ -860,6 +839,7 @@ impl RootView {
             .rounded_md()
             .when(active, |d| d.bg(theme::active()))
             .text_color(if active { theme::text() } else { theme::dim() })
+            .hover(|d| d.text_color(theme::accent_hover()))
             .on_click(cx.listener(move |this, _, window, cx| match label {
                 "Sheet" => this.set_mode(Mode::Sheet, window, cx),
                 "Wiki" => this.set_mode(Mode::Wiki, window, cx),
@@ -892,7 +872,6 @@ impl Render for RootView {
             .flex()
             .flex_col()
             .gap_1()
-            .p_1()
             .bg(theme::bg())
             .text_color(theme::text())
             .on_action(cx.listener(Self::on_mode_sheet))
@@ -910,6 +889,8 @@ impl Render for RootView {
                 div()
                     .flex()
                     .gap_1()
+                    .px_1()
+                    .pt_1()
                     .child(self.tab("Sheet", self.mode == Mode::Sheet, cx))
                     .child(self.tab("Dungeon", self.mode == Mode::Dungeon, cx))
                     .child(self.tab("Wiki", self.mode == Mode::Wiki, cx)),
@@ -923,6 +904,7 @@ impl Render for RootView {
                     .flex_1()
                     .min_h_0()
                     .flex()
+                    .px_1()
                     .bg(theme::bg())
                     .child(
                         match (

@@ -423,18 +423,43 @@ impl SheetView {
         }
     }
 
-    fn on_wiki_lookup(&mut self, _: &WikiLookUp, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_wiki_lookup(&mut self, _: &WikiLookUp, _window: &mut Window, cx: &mut Context<Self>) {
         let Some((kind, name)) = self.wiki_row_name() else {
             self.report("nothing to look up on this row", cx);
             return;
         };
         let root = self.root.clone();
-        let found = root
-            .update(cx, |root, cx| root.wiki_jump(kind, &name, window, cx))
-            .unwrap_or(false);
-        if !found {
-            self.report(format!("wiki has no entry matching {name}"), cx);
-        }
+        // build_wiki mutates root, but root is NOT on the update stack
+        // here (this handler runs inside the sheet's update), so it's safe.
+        let Ok(Some(wiki)) = root.update(cx, |root, cx| root.build_wiki(cx)) else {
+            return; // build_wiki reported why to the status bar
+        };
+        // open_by_name -> sync_detail reads root AND this sheet for the
+        // known-badge; both are on the stack right now (crash 2026-12-01:
+        // "cannot read RootView while it is already being updated").
+        // Defer the jump until the stack unwinds — same trick
+        // RootView::render uses for note_sheet.
+        let me = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let found = wiki.update(cx, |view, cx| view.open_by_name(kind, &name, cx));
+            if !found {
+                let _ = me.update(cx, |sheet, cx| {
+                    sheet.report(format!("wiki has no entry matching {name}"), cx);
+                });
+                return;
+            }
+            // active_window() is focus-based and None in headless tests;
+            // scan the window list for the RootView window instead.
+            let win = cx
+                .windows()
+                .into_iter()
+                .find_map(|w| w.downcast::<crate::root::RootView>());
+            if let Some(win) = win {
+                let _ = win.update(cx, |root, window, cx| {
+                    root.set_mode(crate::root::Mode::Wiki, window, cx);
+                });
+            }
+        });
     }
 
     fn on_next_section(&mut self, _: &NextSection, _: &mut Window, cx: &mut Context<Self>) {

@@ -804,12 +804,12 @@ impl WikiView {
             .bg(if active {
                 theme::raised()
             } else {
-                theme::surface()
+                theme::surface_alt()
             })
             .text_color(if active {
                 theme::text()
             } else {
-                theme::muted()
+                theme::subtext()
             })
             .on_click(move |_, window, cx| {
                 window.dispatch_action(
@@ -1569,8 +1569,10 @@ impl Render for WikiView {
                     .flex()
                     .gap_2()
                     .items_center()
-                    .child(div().text_xs().text_color(theme::dim()).child("filter:"))
-                    .child(dsl.clone())
+                    // Same left edge + width as the search box above; the
+                    // label sits right of the field to mirror the hint line.
+                    .child(div().w(px(360.)).child(dsl.clone()))
+                    .child(div().text_xs().text_color(theme::dim()).child("filter"))
                     .when_some(dsl_error, |d, e| {
                         d.child(div().text_xs().text_color(theme::danger()).child(e))
                     }),
@@ -1738,7 +1740,7 @@ impl Render for ChipPanel {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(theme::dim())
+                                .text_color(theme::subtext())
                                 .w(px(90.))
                                 .child(g.label()),
                         )
@@ -1752,6 +1754,9 @@ impl Render for ChipPanel {
             .flex()
             .flex_col()
             .gap_px()
+            .bg(theme::surface())
+            .p_2()
+            .rounded_lg()
             .overflow_y_scroll()
             .children(rows)
             .into_any()
@@ -1850,32 +1855,43 @@ impl Render for DetailPanel {
                 .child(d.summary.clone()),
         )
         .when(d.addable, |dd| {
+            // flex row: a bare div in the detail column would stretch to
+            // full width and read as a gold bar, not a button.
             dd.child(
+                div().flex().child(
+                    div()
+                        .id("wiki-add")
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(theme::accent())
+                        .text_xs()
+                        .text_color(theme::accent_text())
+                        .child("add to sheet (f2)")
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(WikiAdd), cx)),
+                ),
+            )
+        })
+        // flex row (like the add button): a bare div in the detail
+        // column stretches full-width, and a surface_alt fill on the
+        // surface_alt pane reads as no button at all (user report).
+        .child(
+            div().flex().child(
                 div()
-                    .id("wiki-add")
+                    .id("wiki-pin-add")
                     .cursor_pointer()
                     .px_2()
                     .py_1()
                     .rounded_md()
-                    .bg(theme::surface_alt())
+                    .bg(theme::surface())
+                    .border_1()
+                    .border_color(theme::border_strong())
                     .text_xs()
-                    .text_color(theme::muted())
-                    .child("add to sheet (f2)")
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(WikiAdd), cx)),
-            )
-        })
-        .child(
-            div()
-                .id("wiki-pin-add")
-                .cursor_pointer()
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .bg(theme::surface_alt())
-                .text_xs()
-                .text_color(theme::muted())
-                .child(if d.pinned { "unpin" } else { "pin" })
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(WikiPin), cx)),
+                    .text_color(theme::subtext())
+                    .child(if d.pinned { "unpin" } else { "pin" })
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(WikiPin), cx)),
+            ),
         )
         .map(|dd| match d.on_sheet {
             Some(true) => dd.child(
