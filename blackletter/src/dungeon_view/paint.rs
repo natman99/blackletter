@@ -11,7 +11,7 @@ use blackletter_dungeon::model::{
 use glam::Vec2;
 use gpui::{Bounds, Corners, Edges, Hsla, PathBuilder, Pixels, Point, Window, px};
 
-use crate::dungeon_view::Palette;
+use crate::theme;
 
 /// Grid cell size in logical px at zoom 1.0 before fit-scaling; rooms are
 /// drawn as squares of `cell` with a small gutter between them.
@@ -100,8 +100,8 @@ fn hsla(h: f32, s: f32, l: f32, a: f32) -> Hsla {
 
 /// Room fill/border for its state.
 pub fn room_colors(room: &Room, selected: bool, party: bool) -> (Hsla, Hsla, f32) {
-    let mut fill = Palette::room_fill();
-    let mut border = Palette::room_border();
+    let mut fill = theme::room_fill();
+    let mut border = theme::room_border();
     let mut bw: f32 = 1.0;
     if room.secret && !room.searched {
         border = hsla(0.58, 0.35, 0.55, 1.0); // muted violet
@@ -111,26 +111,26 @@ pub fn room_colors(room: &Room, selected: bool, party: bool) -> (Hsla, Hsla, f32
     }
     match room.enemies {
         EnemyState::Active => {
-            border = Palette::danger();
+            border = theme::danger();
             bw = 2.0;
         }
         EnemyState::Cleared => fill = hsla(0.36, 0.25, 0.18, 1.0),
         EnemyState::Unknown => {}
     }
     if room.trap == TrapState::Active {
-        border = Palette::warn();
+        border = theme::warn();
         bw = bw.max(2.0);
     }
     if room.is_exit {
-        border = Palette::accent();
+        border = theme::accent();
         bw = bw.max(2.0);
     }
     if party {
         bw = bw.max(3.0);
-        border = Palette::party();
+        border = theme::party();
     }
     if selected {
-        border = Palette::select();
+        border = theme::select();
         bw = bw.max(3.0);
     }
     (fill, border, bw)
@@ -180,7 +180,7 @@ pub fn paint(frame: &Frame, g: Geometry, window: &mut Window, cx: &mut gpui::App
             rect.origin.y + px(5.0),
             &label,
             11.0,
-            Palette::text(),
+            theme::text(),
         );
 
         // State glyphs (bottom strip): E nemies / T rap / L oot / X exit / S ecret.
@@ -219,7 +219,7 @@ pub fn paint(frame: &Frame, g: Geometry, window: &mut Window, cx: &mut gpui::App
                 rect.origin.y + rect.size.height - px(18.0),
                 &glyphs,
                 11.0,
-                Palette::muted(),
+                theme::muted(),
             );
         }
     }
@@ -285,7 +285,7 @@ pub fn paint(frame: &Frame, g: Geometry, window: &mut Window, cx: &mut gpui::App
                     let run = gpui::TextRun {
                         len: label.len(),
                         font: gpui::font("monospace"),
-                        color: Palette::text(),
+                        color: theme::text(),
                         background_color: None,
                         underline: None,
                         strikethrough: None,
@@ -323,18 +323,18 @@ pub fn paint(frame: &Frame, g: Geometry, window: &mut Window, cx: &mut gpui::App
                     true,
                 );
                 if let Ok(path) = tri.build() {
-                    window.paint_path(path, Palette::accent());
+                    window.paint_path(path, theme::accent());
                 }
             }
         }
     }
 
     for (pb, n, color) in [
-        (normal, normal_n, Palette::room_border()),
-        (locked, locked_n, Palette::warn()),
-        (trapped, trapped_n, Palette::danger()),
-        (secret, secret_n, Palette::muted()),
-        (sel, sel_n, Palette::select()),
+        (normal, normal_n, theme::room_border()),
+        (locked, locked_n, theme::warn()),
+        (trapped, trapped_n, theme::danger()),
+        (secret, secret_n, theme::muted()),
+        (sel, sel_n, theme::select()),
     ] {
         if n > 0
             && let Ok(path) = pb.build()
@@ -364,9 +364,9 @@ pub fn paint(frame: &Frame, g: Geometry, window: &mut Window, cx: &mut gpui::App
             window.paint_path(
                 p,
                 if frame.path_safe {
-                    Palette::party()
+                    theme::party()
                 } else {
-                    Palette::danger()
+                    theme::danger()
                 },
             );
         }
@@ -396,7 +396,7 @@ pub fn paint(frame: &Frame, g: Geometry, window: &mut Window, cx: &mut gpui::App
             gpui::point(px(-rad * 2.0), px(0.0)),
         );
         if let Ok(p) = circ.build() {
-            window.paint_path(p, Palette::party());
+            window.paint_path(p, theme::party());
         }
     }
 
@@ -408,9 +408,9 @@ pub fn paint(frame: &Frame, g: Geometry, window: &mut Window, cx: &mut gpui::App
         background: gpui::transparent_black().into(),
         border_widths: Edges::all(px(if frame.pending_door { 2.5 } else { 1.5 })),
         border_color: if frame.pending_door {
-            Palette::warn()
+            theme::warn()
         } else {
-            Palette::select()
+            theme::select()
         },
         border_style: gpui::BorderStyle::Dashed,
     });

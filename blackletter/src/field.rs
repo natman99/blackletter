@@ -25,7 +25,7 @@ use gpui::{
     font, point, px, relative,
 };
 
-use crate::dungeon_view::Palette;
+use crate::theme;
 
 /// Padding inside the field, in pixels. An `f32` because most of what the
 /// field does with it is hit-testing arithmetic against a character width.
@@ -660,7 +660,7 @@ impl<E: FieldOwner + EntityInputHandler + 'static> Element for FieldElement<E> {
         let run = gpui::TextRun {
             len: text.len(),
             font: font(family),
-            color: Palette::text(),
+            color: theme::text(),
             background_color: None,
             underline: None,
             strikethrough: None,
@@ -682,7 +682,7 @@ impl<E: FieldOwner + EntityInputHandler + 'static> Element for FieldElement<E> {
     ) {
         // A shaded box with an underline as its edge: accent while it holds the
         // keyboard, muted otherwise.
-        window.paint_quad(fill(bounds, Palette::room_fill()));
+        window.paint_quad(fill(bounds, theme::room_fill()));
         let focused =
             self.owner.read(cx).focus().is_focused(window) && self.owner.read(cx).field_active(cx);
         window.paint_quad(fill(
@@ -691,9 +691,9 @@ impl<E: FieldOwner + EntityInputHandler + 'static> Element for FieldElement<E> {
                 point(bounds.right(), bounds.bottom()),
             ),
             if focused {
-                Palette::accent()
+                theme::accent()
             } else {
-                Palette::room_border()
+                theme::room_border()
             },
         ));
 
@@ -711,7 +711,7 @@ impl<E: FieldOwner + EntityInputHandler + 'static> Element for FieldElement<E> {
                         bounds.bottom() - px(PAD),
                     ),
                 ),
-                Palette::select(),
+                theme::select(),
             ));
         }
         let size = self.owner.read(cx).size();
@@ -734,7 +734,7 @@ impl<E: FieldOwner + EntityInputHandler + 'static> Element for FieldElement<E> {
                     point(x, bounds.top() + px(PAD)),
                     point(x + px(1.5), bounds.bottom() - px(PAD)),
                 ),
-                Palette::text(),
+                theme::text(),
             ));
         }
 

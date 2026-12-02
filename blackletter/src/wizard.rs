@@ -23,6 +23,7 @@ use gpui::{
 
 use crate::field::{Field, FieldCancel, FieldElement, FieldOwner, FieldSubmit};
 use crate::picker::{PickKind, Picker, PickerOutcome};
+use crate::theme;
 use blackletter_types::build::{
     Draft, SpellPrompt, build_character, granted_indexes, spell_prompts,
 };
@@ -772,9 +773,9 @@ impl Render for WizardView {
                 div()
                     .text_sm()
                     .text_color(if i == self.idx {
-                        gpui::rgb(0xcd_d6_f4)
+                        theme::text()
                     } else {
-                        gpui::rgb(0x6c_70_90)
+                        theme::dim()
                     })
                     .child(format!("{mark} {}", s.label()))
             })
@@ -804,7 +805,7 @@ impl Render for WizardView {
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(gpui::rgb(0x8a_90_b0))
+                                .text_color(theme::faint())
                                 .child("enter reopens the picker"),
                         )
                 }
@@ -821,7 +822,7 @@ impl Render for WizardView {
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(gpui::rgb(0x8a_90_b0))
+                                .text_color(theme::faint())
                                 .child("enter reopens the picker"),
                         )
                 }
@@ -848,14 +849,14 @@ impl Render for WizardView {
                             .rounded_sm()
                             .flex()
                             .gap_3()
-                            .when(selected, |d| d.bg(gpui::rgb(0x35_35_48)))
+                            .when(selected, |d| d.bg(theme::raised()))
                             .on_click(cx.listener(move |this, _, _window, _cx| {
                                 this.sel = i;
                             }))
                             .child(
                                 div()
                                     .w(gpui::px(70.))
-                                    .text_color(gpui::rgb(0x8a_90_b0))
+                                    .text_color(theme::faint())
                                     .child(name.to_uppercase()),
                             )
                             .child(div().w(gpui::px(50.)).child(v))
@@ -871,7 +872,7 @@ impl Render for WizardView {
                     .child(
                         div()
                             .text_sm()
-                            .text_color(gpui::rgb(0x8a_90_b0))
+                            .text_color(theme::faint())
                             .child(format!("pool: {pool_s}")),
                     )
                     .child(self.scrollable(div()).children(rows))
@@ -893,8 +894,8 @@ impl Render for WizardView {
                             .id(("cand", j))
                             .px_2()
                             .rounded_sm()
-                            .when(cursor, |d| d.bg(gpui::rgb(0x35_35_48)))
-                            .when(have, |d| d.text_color(gpui::rgb(0x5a_5e_78)))
+                            .when(cursor, |d| d.bg(theme::raised()))
+                            .when(have, |d| d.text_color(theme::disabled()))
                             .on_click(cx.listener(move |this, _, _window, _cx| {
                                 this.sel = j;
                             }))
@@ -923,15 +924,10 @@ impl Render for WizardView {
                     .flex_col()
                     .gap_1()
                     .child(div().text_lg().child(opt.desc.clone()))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(gpui::rgb(0x8a_90_b0))
-                            .child(format!(
-                                "choose {} — j/k move · space toggles · enter confirms",
-                                opt.choose
-                            )),
-                    )
+                    .child(div().text_sm().text_color(theme::faint()).child(format!(
+                        "choose {} — j/k move · space toggles · enter confirms",
+                        opt.choose
+                    )))
                     .child(self.scrollable(div()).children(rows))
             }
             Step::Confirm => {
@@ -942,7 +938,7 @@ impl Render for WizardView {
                 } else {
                     div()
                         .text_sm()
-                        .text_color(gpui::rgb(0xf3_8b_a8))
+                        .text_color(theme::accent())
                         .child(format!("still needed: {}", missing.join(" · ")))
                 };
                 div()
@@ -977,8 +973,8 @@ impl Render for WizardView {
             .flex()
             .gap_3()
             .p_2()
-            .bg(gpui::rgb(0x1e_1e_2e))
-            .text_color(gpui::rgb(0xcd_d6_f4))
+            .bg(theme::bg())
+            .text_color(theme::text())
             .on_action(
                 cx.listener(|this, _: &WizardNext, window, cx| match this.step() {
                     Step::Name => {
@@ -1135,9 +1131,9 @@ impl Render for WizardView {
                     .right_0()
                     .px_2()
                     .py_1()
-                    .bg(gpui::rgb(0x18_18_24))
+                    .bg(theme::bg())
                     .text_xs()
-                    .text_color(gpui::rgb(0x8a_90_b0))
+                    .text_color(theme::faint())
                     .child(
                         self.status
                             .clone()
@@ -1150,7 +1146,7 @@ impl Render for WizardView {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(gpui::hsla(0., 0., 0., 0.45))
+                        .bg(theme::scrim())
                         .flex()
                         .flex_col()
                         .items_center()

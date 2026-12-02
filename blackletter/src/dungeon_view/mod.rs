@@ -25,6 +25,7 @@ use blackletter_dungeon::model::{
 
 use crate::field::{Field, FieldElement, FieldOwner};
 use crate::root::RootView;
+use crate::theme;
 pub use doc::DungeonDoc;
 use paint::Geometry;
 
@@ -48,25 +49,25 @@ fn room_panel(
         .w(px(240.0))
         .p_3()
         .rounded(px(6.0))
-        .bg(Palette::room_fill())
+        .bg(theme::room_fill())
         .border_1()
-        .border_color(Palette::room_border())
+        .border_color(theme::room_border())
         .text_xs()
-        .text_color(Palette::text());
+        .text_color(theme::text());
     match room {
         Some((name, flags, tags, notes)) => {
             this = this
-                .child(div().text_color(Palette::accent()).child(name))
-                .child(div().text_color(Palette::muted()).child(flags))
+                .child(div().text_color(theme::accent()).child(name))
+                .child(div().text_color(theme::muted()).child(flags))
                 .child(div().child(tags));
             if !notes.is_empty() && !field_open {
-                this = this.child(div().text_color(Palette::muted()).child(notes));
+                this = this.child(div().text_color(theme::muted()).child(notes));
             }
         }
         None => {
             this = this.child(
                 div()
-                    .text_color(Palette::muted())
+                    .text_color(theme::muted())
                     .child("no room under cursor"),
             )
         }
@@ -190,44 +191,6 @@ pub fn keybindings() -> Vec<KeyBinding> {
         "shift-o" => EditNotes,
     );
     kb
-}
-
-/// Dark palette shared with the root chrome.
-pub struct Palette;
-impl Palette {
-    fn hsla(h: f32, s: f32, l: f32) -> gpui::Hsla {
-        gpui::Hsla { h, s, l, a: 1.0 }
-    }
-    pub fn bg() -> gpui::Hsla {
-        Self::hsla(0.64, 0.24, 0.10)
-    }
-    pub fn room_fill() -> gpui::Hsla {
-        Self::hsla(0.63, 0.22, 0.20)
-    }
-    pub fn room_border() -> gpui::Hsla {
-        Self::hsla(0.62, 0.18, 0.38)
-    }
-    pub fn text() -> gpui::Hsla {
-        Self::hsla(0.60, 0.10, 0.85)
-    }
-    pub fn muted() -> gpui::Hsla {
-        Self::hsla(0.60, 0.10, 0.55)
-    }
-    pub fn accent() -> gpui::Hsla {
-        Self::hsla(0.60, 0.70, 0.65)
-    }
-    pub fn danger() -> gpui::Hsla {
-        Self::hsla(0.99, 0.65, 0.62)
-    }
-    pub fn warn() -> gpui::Hsla {
-        Self::hsla(0.10, 0.75, 0.62)
-    }
-    pub fn party() -> gpui::Hsla {
-        Self::hsla(0.33, 0.55, 0.60)
-    }
-    pub fn select() -> gpui::Hsla {
-        Self::hsla(0.50, 0.65, 0.65)
-    }
 }
 
 pub struct DungeonView {
@@ -1207,7 +1170,7 @@ impl Render for DungeonView {
             .track_focus(&self.focus_handle)
             .size_full()
             .relative()
-            .bg(Palette::bg())
+            .bg(theme::bg())
             .overflow_hidden()
             .id("dungeon-canvas")
             .on_click(click)
@@ -1294,15 +1257,11 @@ impl Render for DungeonView {
                     .py_1()
                     .rounded(px(4.0))
                     .bg(if *active {
-                        Palette::accent()
+                        theme::accent()
                     } else {
-                        Palette::room_fill()
+                        theme::room_fill()
                     })
-                    .text_color(if *active {
-                        Palette::bg()
-                    } else {
-                        Palette::muted()
-                    })
+                    .text_color(if *active { theme::bg() } else { theme::muted() })
                     .text_xs()
                     .child(name.clone())
             }))
@@ -1312,7 +1271,7 @@ impl Render for DungeonView {
                     .top_2()
                     .right_2()
                     .text_xs()
-                    .text_color(Palette::muted())
+                    .text_color(theme::muted())
                     .child(title),
             )
             .child(room_panel(panel_data, cx.entity()))
@@ -1360,11 +1319,11 @@ impl Render for DungeonView {
                         .w(px(360.0))
                         .p_3()
                         .rounded(px(6.0))
-                        .bg(Palette::room_fill())
+                        .bg(theme::room_fill())
                         .border_1()
-                        .border_color(Palette::room_border())
+                        .border_color(theme::room_border())
                         .text_xs()
-                        .text_color(Palette::text())
+                        .text_color(theme::text())
                         .child(HELP),
                 )
             })

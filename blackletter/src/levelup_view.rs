@@ -12,6 +12,7 @@
 //! owner paints it over a scrim. The owner applies the outcome through
 //! one undo snapshot.
 
+use crate::theme;
 use gpui::{
     App, Context, FocusHandle, Focusable, KeyBinding, Render, Window, actions, div, prelude::*,
 };
@@ -209,9 +210,9 @@ impl Render for LevelUpView {
             .map(|(i, s)| {
                 div()
                     .text_color(if i == self.step {
-                        gpui::rgb(0xcd_d6_f4)
+                        theme::text()
                     } else {
-                        gpui::rgb(0x58_5b_70)
+                        theme::border_strong()
                     })
                     .child(Self::step_name(*s).to_string())
             })
@@ -260,8 +261,8 @@ impl Render for LevelUpView {
                             .id(("sub-row", i))
                             .px_2()
                             .rounded_sm()
-                            .when(i == self.sub_sel, |d| d.bg(gpui::rgb(0x35_35_48)))
-                            .when(i != self.sub_sel, |d| d.text_color(gpui::rgb(0x8a_90_b0)))
+                            .when(i == self.sub_sel, |d| d.bg(theme::raised()))
+                            .when(i != self.sub_sel, |d| d.text_color(theme::faint()))
                             .child(text)
                     })
                     .collect();
@@ -312,20 +313,15 @@ impl Render for LevelUpView {
             .gap_1()
             .p_2()
             .rounded_lg()
-            .bg(gpui::rgb(0x1e_1e_2e))
+            .bg(theme::bg())
             .border_1()
-            .border_color(gpui::rgb(0x58_5b_70))
-            .text_color(gpui::rgb(0xcd_d6_f4))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(gpui::rgb(0x8a_90_b0))
-                    .child(format!(
-                        "LEVEL UP {} — {}",
-                        self.label,
-                        Self::step_name(here)
-                    )),
-            )
+            .border_color(theme::border_strong())
+            .text_color(theme::text())
+            .child(div().text_sm().text_color(theme::faint()).child(format!(
+                "LEVEL UP {} — {}",
+                self.label,
+                Self::step_name(here)
+            )))
             .child(div().flex().gap_2().text_xs().children(rail))
             .child(body)
             .on_action(cx.listener(|this, _: &LevelUpNext, window, cx| {

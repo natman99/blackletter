@@ -37,6 +37,7 @@ use crate::class_view::{CLASS_CTX, ClassInfoView, ClassNext, ClassPrev, CloseCla
 use crate::field::{Field, FieldElement, FieldOwner};
 use crate::picker::{PickKind, Picker, PickerOutcome};
 use crate::root::RootView;
+use crate::theme;
 
 pub const SHEET_CTX: &str = "Sheet";
 
@@ -2423,12 +2424,7 @@ impl SheetView {
             .flex()
             .flex_col()
             .gap_1()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(gpui::rgb(0x6c_70_86))
-                    .child("SECTIONS"),
-            )
+            .child(div().text_sm().text_color(theme::dim()).child("SECTIONS"))
             .children(Section::ALL.iter().map(|s| {
                 div()
                     .id(s.label())
@@ -2436,12 +2432,12 @@ impl SheetView {
                     .py_1()
                     .rounded_md()
                     .cursor_pointer()
-                    .when(*s == active, |d| d.bg(gpui::rgb(0x45_47_66)))
-                    .text_color(gpui::rgb(if *s == active {
-                        0xcd_d6_f4
+                    .when(*s == active, |d| d.bg(theme::active()))
+                    .text_color(if *s == active {
+                        theme::text()
                     } else {
-                        0x9c_af_c9
-                    }))
+                        theme::muted()
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.section = *s;
                         this.sel = 0;
@@ -2458,12 +2454,7 @@ impl SheetView {
             div()
                 .flex()
                 .justify_between()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(gpui::rgb(0x9c_af_c9))
-                        .child(label),
-                )
+                .child(div().text_sm().text_color(theme::muted()).child(label))
                 .child(div().text_sm().child(value))
         };
         div()
@@ -2473,13 +2464,8 @@ impl SheetView {
             .gap_1()
             .p_2()
             .rounded_md()
-            .bg(gpui::rgb(0x2a_2a_3a))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(gpui::rgb(0x6c_70_86))
-                    .child("SUMMARY"),
-            )
+            .bg(theme::surface())
+            .child(div().text_sm().text_color(theme::dim()).child("SUMMARY"))
             .child(col("AC", c.armor_class_total().to_string()))
             .child(col(
                 "HP",
@@ -2501,15 +2487,15 @@ impl SheetView {
             .child(match &c.concentrating {
                 Some(k) => div()
                     .text_sm()
-                    .text_color(gpui::rgb(0xe0_af_68))
+                    .text_color(theme::warn())
                     .child(format!("Concentrating: {}", k.spell_name)),
-                None => div().text_sm().text_color(gpui::rgb(0x6c_70_86)).child("—"),
+                None => div().text_sm().text_color(theme::dim()).child("—"),
             })
             .when(self.doc.character.needs_spell_prep, |d| {
                 d.child(
                     div()
                         .text_sm()
-                        .text_color(gpui::rgb(0xf3_8b_a8))
+                        .text_color(theme::accent())
                         .child("Prepare spells (long rest)"),
                 )
             })
@@ -2616,7 +2602,7 @@ impl SheetView {
                     div()
                         .w(gpui::px(90.))
                         .text_sm()
-                        .text_color(gpui::rgb(0x9c_af_c9))
+                        .text_color(theme::muted())
                         .child(label),
                 )
                 .child(div().text_sm().child(value))
@@ -2633,7 +2619,7 @@ impl SheetView {
                     .px_2()
                     .py_1()
                     .rounded_md()
-                    .when(selected, |d| d.bg(gpui::rgb(0x35_35_48)))
+                    .when(selected, |d| d.bg(theme::raised()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.class_sel = i;
                         cx.notify();
@@ -2690,7 +2676,7 @@ impl SheetView {
                 div()
                     .mt_1()
                     .text_sm()
-                    .text_color(gpui::rgb(0x6c_70_86))
+                    .text_color(theme::dim())
                     .child("CLASSES (j/k select, +/- level, enter details, M remove class)"),
             )
             .children(classes)
@@ -2704,7 +2690,7 @@ impl SheetView {
             .px_2()
             .py_1()
             .rounded_md()
-            .when(selected, |d| d.bg(gpui::rgb(0x35_35_48)))
+            .when(selected, |d| d.bg(theme::raised()))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.sel = i;
                 cx.notify();
@@ -2818,7 +2804,7 @@ impl SheetView {
             div()
                 .mt_2()
                 .text_sm()
-                .text_color(gpui::rgb(0x6c_70_86))
+                .text_color(theme::dim())
                 .child("SAVING THROWS")
                 .into_any_element(),
         );
@@ -2827,7 +2813,7 @@ impl SheetView {
             div()
                 .mt_2()
                 .text_sm()
-                .text_color(gpui::rgb(0x6c_70_86))
+                .text_color(theme::dim())
                 .child("PROFICIENCIES")
                 .into_any_element(),
         );
@@ -2840,7 +2826,7 @@ impl SheetView {
                     .px_2()
                     .pb_1()
                     .text_sm()
-                    .text_color(gpui::rgb(0x9c_af_c9))
+                    .text_color(theme::muted())
                     .child(if c.proficiencies.specific.is_empty() {
                         "specific: —".to_string()
                     } else {
@@ -3062,7 +3048,7 @@ impl SheetView {
                         .px_4()
                         .py_1()
                         .text_sm()
-                        .text_color(gpui::rgb(0xba_b2_c8))
+                        .text_color(theme::subtext())
                         .child(s.desc.clone())
                         .into_any_element(),
                 );
@@ -3290,7 +3276,7 @@ impl SheetView {
                         .px_4()
                         .py_1()
                         .text_sm()
-                        .text_color(gpui::rgb(0xba_b2_c8))
+                        .text_color(theme::subtext())
                         .child(self.condition_desc(&cond.kind))
                         .into_any_element(),
                 );
@@ -3329,7 +3315,7 @@ impl SheetView {
                         .px_4()
                         .py_1()
                         .text_sm()
-                        .text_color(gpui::rgb(0xba_b2_c8))
+                        .text_color(theme::subtext())
                         .child(self.condition_desc(kind))
                         .into_any_element(),
                 );
@@ -3375,7 +3361,7 @@ impl SheetView {
                         .px_4()
                         .py_1()
                         .text_sm()
-                        .text_color(gpui::rgb(0xba_b2_c8))
+                        .text_color(theme::subtext())
                         .child(desc)
                         .into_any_element(),
                 );
@@ -3514,7 +3500,7 @@ impl SheetView {
                         .px_4()
                         .py_1()
                         .text_sm()
-                        .text_color(gpui::rgb(0xba_b2_c8))
+                        .text_color(theme::subtext())
                         .child(self.grant_desc(&name))
                         .into_any_element(),
                 );
@@ -3918,7 +3904,7 @@ impl SheetView {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(gpui::rgb(0x8a_90_b0))
+                            .text_color(theme::faint())
                             .child(label.to_uppercase()),
                     )
                     .children(text.lines().map(|l| {
@@ -3935,7 +3921,7 @@ impl SheetView {
             out.push(
                 div()
                     .text_sm()
-                    .text_color(gpui::rgb(0x6c_70_86))
+                    .text_color(theme::dim())
                     .child("no lore recorded"),
             );
         }
@@ -3946,7 +3932,7 @@ impl SheetView {
             .child(
                 div()
                     .text_sm()
-                    .text_color(gpui::rgb(0x6c_70_86))
+                    .text_color(theme::dim())
                     .child("lore (read-only here — edit via the vault or a future editor)"),
             )
             .children(out)
@@ -3996,13 +3982,13 @@ impl SheetView {
             .map(|l| {
                 div()
                     .text_xs()
-                    .text_color(gpui::rgb(0xba_b2_c8))
+                    .text_color(theme::subtext())
                     .child(l.clone())
             })
             .collect();
         div()
             .border_t_1()
-            .border_color(gpui::rgb(0x31_32_44))
+            .border_color(theme::border())
             .px_2()
             .py_1()
             .flex()
@@ -4017,16 +4003,16 @@ impl SheetView {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(gpui::rgb(0x6c_70_86))
+                            .text_color(theme::dim())
                             .child("a attack   v save   c check   x roll damage   d apply damage   f heal   z restore slot/charge   r death save   s/S rest"),
                     )
                     .child(
                         div()
                             .text_xs()
-                            .text_color(gpui::rgb(0x6c_70_86))
+                            .text_color(theme::dim())
                             .child("[ ] section   ctrl-z undo   ctrl-s save   ctrl-,/. character   ctrl-p pick character"),
                     )
-                    .child(div().text_xs().text_color(gpui::rgb(0x9c_af_c9)).child(section_line)),
+                    .child(div().text_xs().text_color(theme::muted()).child(section_line)),
             )
             .child(
                 div()
@@ -4358,7 +4344,7 @@ impl Render for SheetView {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(gpui::hsla(0., 0., 0., 0.45))
+                        .bg(theme::scrim())
                         .flex()
                         .flex_col()
                         .items_center()
@@ -4372,7 +4358,7 @@ impl Render for SheetView {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(gpui::hsla(0., 0., 0., 0.45))
+                        .bg(theme::scrim())
                         .flex()
                         .flex_col()
                         .items_center()
@@ -4386,7 +4372,7 @@ impl Render for SheetView {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(gpui::hsla(0., 0., 0., 0.45))
+                        .bg(theme::scrim())
                         .flex()
                         .flex_col()
                         .items_center()
@@ -4400,7 +4386,7 @@ impl Render for SheetView {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(gpui::hsla(0., 0., 0., 0.45))
+                        .bg(theme::scrim())
                         .flex()
                         .flex_col()
                         .items_center()
@@ -4414,7 +4400,7 @@ impl Render for SheetView {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(gpui::hsla(0., 0., 0., 0.45))
+                        .bg(theme::scrim())
                         .flex()
                         .flex_col()
                         .items_center()

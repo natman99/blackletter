@@ -7,6 +7,7 @@
 //! point-buy should reuse later. `j`/`k` walk the scores, `h`/`l`
 //! decrease/increase the selected one (`+`/`-` alias).
 
+use crate::theme;
 use gpui::{App, Context, FocusHandle, Focusable, Render, Window, actions, div, prelude::*};
 
 use blackletter_types::sheet::{AbilityScores, Score};
@@ -145,7 +146,7 @@ impl Focusable for AsiView {
 
 impl Render for AsiView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let bumped = gpui::rgb(0x8f_c8_6a);
+        let bumped = theme::good();
         let rows: Vec<_> = Score::ALL
             .iter()
             .enumerate()
@@ -168,10 +169,9 @@ impl Render for AsiView {
                     .flex()
                     .justify_between()
                     .when(i == self.sel, |r| {
-                        r.bg(gpui::rgb(0x35_35_48))
-                            .text_color(gpui::rgb(0xe8_e8_f0))
+                        r.bg(theme::raised()).text_color(theme::text())
                     })
-                    .when(i != self.sel, |r| r.text_color(gpui::rgb(0x9c_af_c9)))
+                    .when(i != self.sel, |r| r.text_color(theme::muted()))
                     .child(label)
                     .child(value)
             })
@@ -205,9 +205,9 @@ impl Render for AsiView {
                 this.finish(false, window, cx);
             }))
             .w(gpui::px(420.))
-            .bg(gpui::rgb(0x1c_1d_28))
+            .bg(theme::bg())
             .border_1()
-            .border_color(gpui::rgb(0x4a_4c_66))
+            .border_color(theme::border_strong())
             .rounded_md()
             .p_3()
             .flex()
@@ -219,7 +219,7 @@ impl Render for AsiView {
                     .child(format!("ability score improvement — {} left", self.left())),
             )
             .child(div().flex().flex_col().gap_0().children(rows))
-            .child(div().text_xs().text_color(gpui::rgb(0x6c_70_86)).child(
+            .child(div().text_xs().text_color(theme::dim()).child(
                 "j/k score   h/l bump (max +2, cap 20)   r reset   enter apply   esc cancel",
             ))
             .into_any_element()

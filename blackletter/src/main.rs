@@ -13,6 +13,7 @@ mod picker;
 mod root;
 mod session;
 mod sheet_view;
+mod theme;
 mod wiki_view;
 mod wizard;
 
@@ -63,6 +64,9 @@ fn main() {
         let library = session::library_path()
             .and_then(|p| blackletter_types::library::Library::load(&p).ok())
             .unwrap_or_default();
+        // Resolve the theme before the first frame so the window never
+        // paints in the wrong palette (system-follow reads the portal).
+        theme::set_theme(session.theme, cx.window_appearance());
         let window = match cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -105,10 +109,13 @@ fn main() {
         // The root takes the keyboard the moment it exists, so the global
         // ctrl-1/ctrl-2 chords work before any click. A restored dungeon
         // mode also builds (and focuses) its view here.
-        let _ = window.update(cx, |view, window, cx| match view.mode() {
-            root::Mode::Dungeon => view.ensure_dungeon(window, cx),
-            root::Mode::Wiki => view.ensure_wiki(window, cx),
-            root::Mode::Sheet => view.ensure_sheet(window, cx),
+        let _ = window.update(cx, |view, window, cx| {
+            view.init_theme(window);
+            match view.mode() {
+                root::Mode::Dungeon => view.ensure_dungeon(window, cx),
+                root::Mode::Wiki => view.ensure_wiki(window, cx),
+                root::Mode::Sheet => view.ensure_sheet(window, cx),
+            }
         });
     });
 }

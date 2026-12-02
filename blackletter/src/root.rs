@@ -12,6 +12,7 @@ use crate::autosave::Autosave;
 use crate::dungeon_view::{self, DungeonDoc, DungeonView};
 use crate::session::{Session, StoredMode};
 use crate::sheet_view::{self, SheetDoc, SheetView};
+use crate::theme;
 use blackletter_types::{database::corpus::Corpus, library::Library};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -27,7 +28,8 @@ actions!(
         PrevDungeon,
         NextDungeon,
         NewCharacter,
-        SwitchCharacter
+        SwitchCharacter,
+        CycleTheme
     ]
 );
 
@@ -44,6 +46,7 @@ pub fn keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-,", PrevDungeon, None),
         KeyBinding::new("ctrl-.", NextDungeon, None),
         KeyBinding::new("ctrl-p", SwitchCharacter, None),
+        KeyBinding::new("ctrl-t", CycleTheme, None),
     ]
 }
 
@@ -82,6 +85,9 @@ pub struct RootView {
     wizard: Option<Entity<crate::wizard::WizardView>>,
     /// The character-switch picker (ctrl-p).
     picker: Option<Entity<crate::picker::Picker>>,
+    /// Live OS-appearance follower (system theme); installed once the
+    /// window exists (`init_theme`).
+    _appearance_sub: Option<gpui::Subscription>,
 }
 
 impl RootView {
@@ -110,6 +116,7 @@ impl RootView {
             wiki: None,
             wizard: None,
             picker: None,
+            _appearance_sub: None,
         };
         // The session's campaign may ship a `corpus/` pack; merge it on
         // top of the base so a reopened campaign restores its content.
@@ -178,6 +185,36 @@ impl RootView {
     #[cfg(test)]
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus_handle
+    }
+
+    /// Install the persisted theme and start following the OS appearance.
+    /// Called once the window exists (main.rs, before the first frame).
+    pub fn init_theme(&mut self, window: &mut Window) {
+        theme::set_theme(self.session.theme, window.appearance());
+        self._appearance_sub = Some(window.observe_window_appearance(|window, _cx| {
+            // Only the System setting tracks the OS; set_theme no-ops when
+            // the resolved palette is unchanged, so explicit themes stay put.
+            if theme::set_theme(theme::setting(), window.appearance()) {
+                window.refresh();
+            }
+        }));
+    }
+
+    fn on_cycle_theme(&mut self, _: &CycleTheme, window: &mut Window, cx: &mut Context<Self>) {
+        self.session.theme = self.session.theme.next();
+        theme::set_theme(self.session.theme, window.appearance());
+        self.save_session();
+        let resolved = match self.session.theme {
+            crate::theme::ThemeSetting::System => {
+                format!(
+                    "system ({})",
+                    if theme::is_dark() { "dark" } else { "light" }
+                )
+            }
+            s => s.label().to_string(),
+        };
+        self.set_status(format!("theme: {resolved}  (ctrl-t cycles)"), cx);
+        window.refresh();
     }
 
     /// Report a line in the status bar (chonk rule: success lines too).
@@ -821,8 +858,8 @@ impl RootView {
             .px_3()
             .py_1()
             .rounded_md()
-            .when(active, |d| d.bg(gpui::rgb(0x45_47_66)))
-            .text_color(gpui::rgb(if active { 0xcd_d6_f4 } else { 0x6c_70_86 }))
+            .when(active, |d| d.bg(theme::active()))
+            .text_color(if active { theme::text() } else { theme::dim() })
             .on_click(cx.listener(move |this, _, window, cx| match label {
                 "Sheet" => this.set_mode(Mode::Sheet, window, cx),
                 "Wiki" => this.set_mode(Mode::Wiki, window, cx),
@@ -856,8 +893,8 @@ impl Render for RootView {
             .flex_col()
             .gap_1()
             .p_1()
-            .bg(gpui::rgb(0x1e_1e_2e))
-            .text_color(gpui::rgb(0xcd_d6_f4))
+            .bg(theme::bg())
+            .text_color(theme::text())
             .on_action(cx.listener(Self::on_mode_sheet))
             .on_action(cx.listener(Self::on_mode_dungeon))
             .on_action(cx.listener(Self::on_mode_wiki))
@@ -867,6 +904,7 @@ impl Render for RootView {
             .on_action(cx.listener(Self::on_next_dungeon))
             .on_action(cx.listener(Self::on_new_character))
             .on_action(cx.listener(Self::on_switch_character))
+            .on_action(cx.listener(Self::on_cycle_theme))
             // Top bar: mode tabs.
             .child(
                 div()
@@ -885,7 +923,7 @@ impl Render for RootView {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .bg(gpui::rgb(0x24_24_30))
+                    .bg(theme::surface())
                     .child(
                         match (
                             self.wizard.clone(),
@@ -929,7 +967,7 @@ impl Render for RootView {
                             div()
                                 .absolute()
                                 .inset_0()
-                                .bg(gpui::hsla(0., 0., 0., 0.45))
+                                .bg(theme::scrim())
                                 .flex()
                                 .flex_col()
                                 .items_center()
@@ -946,7 +984,7 @@ impl Render for RootView {
                     .items_center()
                     .px_2()
                     .text_sm()
-                    .text_color(gpui::rgb(0x9c_af_c9))
+                    .text_color(theme::muted())
                     .child(self.status.clone().unwrap_or_default()),
             )
     }
@@ -974,6 +1012,25 @@ mod tests {
 
     fn mode(cx: &TestAppContext, root: &gpui::Entity<RootView>) -> Mode {
         cx.read(|cx| root.read(cx).mode())
+    }
+
+    #[gpui::test]
+    fn ctrl_t_cycles_theme_and_reports_it(cx: &mut TestAppContext) {
+        let (window, root) = open(cx);
+        // Theme state is a thread-local; don't assume the fresh default,
+        // just that one chord advances the cycle exactly one step.
+        let want = crate::theme::setting().next();
+        cx.simulate_keystrokes(window.into(), "ctrl-t");
+        cx.run_until_parked();
+        assert_eq!(crate::theme::setting(), want);
+        cx.read(|cx| {
+            let line = root.read(cx).status.clone().unwrap_or_default();
+            assert!(line.contains(want.label()), "status bar was: {line}");
+        });
+        let want2 = want.next();
+        cx.simulate_keystrokes(window.into(), "ctrl-t");
+        cx.run_until_parked();
+        assert_eq!(crate::theme::setting(), want2);
     }
 
     #[gpui::test]

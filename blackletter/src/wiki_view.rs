@@ -9,7 +9,7 @@ use gpui::{
     self, AbsoluteLength, App, Context, DefiniteLength, Div, Entity, FocusHandle, Focusable,
     KeyBinding, Length, Render, ScrollStrategy, SharedString, SizeRefinement, Stateful,
     StyleRefinement, UniformListScrollHandle, WeakEntity, Window, actions, div, prelude::*, px,
-    rgb, uniform_list,
+    uniform_list,
 };
 use std::sync::Arc;
 
@@ -25,6 +25,7 @@ use blackletter_types::wiki::{
 
 use crate::field::{Field, FieldElement, FieldOwner, field_keys};
 use crate::root::RootView;
+use crate::theme;
 
 pub const WIKI_CTX: &str = "Wiki";
 /// Applied only while a field has focus: printable keys (j/k included)
@@ -272,6 +273,9 @@ pub struct WikiView {
     rail_sig: Vec<WikiKind>,
     /// Signature of the filter's chip-relevant half; drives chip dirty.
     chip_sig: String,
+    /// Theme generation the cached panels were last painted under; a
+    /// bump re-syncs (and thereby cache-busts) chips, rail, and detail.
+    theme_gen: u64,
     has_sheet: bool,
     sheet_char: Option<blackletter_types::sheet::Character>,
     /// Session-scoped pinned entries, shown as jump chips above the list.
@@ -358,6 +362,7 @@ impl WikiView {
             rail_panel: None,
             rail_sig: Vec::new(),
             chip_sig: String::new(),
+            theme_gen: 0,
             has_sheet: false,
             sheet_char: None,
             pinned: Vec::new(),
@@ -421,6 +426,12 @@ impl WikiView {
                 self.has_sheet
             )
         );
+        if theme::generation() != self.theme_gen {
+            self.theme_gen = theme::generation();
+            self.sync_chips(cx);
+            self.sync_rail(cx);
+            self.sync_detail(cx);
+        }
         if sig != self.chip_sig {
             self.chip_sig = sig;
             self.sync_chips(cx);
@@ -790,8 +801,16 @@ impl WikiView {
             .px_2()
             .py_0p5()
             .rounded_md()
-            .bg(rgb(if active { 0x45_47_66 } else { 0x24_24_30 }))
-            .text_color(rgb(if active { 0xcd_d6_f4 } else { 0x9c_af_c9 }))
+            .bg(if active {
+                theme::active()
+            } else {
+                theme::surface()
+            })
+            .text_color(if active {
+                theme::text()
+            } else {
+                theme::muted()
+            })
             .on_click(move |_, window, cx| {
                 window.dispatch_action(
                     Box::new(ChipToggled {
@@ -1080,7 +1099,7 @@ impl WikiView {
             .px_2()
             .py_1()
             .rounded_md()
-            .when(active, |d| d.bg(rgb(0x31_32_44)))
+            .when(active, |d| d.bg(theme::surface_alt()))
             .child(
                 div()
                     .flex()
@@ -1095,7 +1114,7 @@ impl WikiView {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(0x6c_70_86))
+                            .text_color(theme::dim())
                             .max_w(px(320.))
                             .truncate()
                             .child(Self::clip(&summary, 80)),
@@ -1315,9 +1334,9 @@ impl Render for WikiView {
                 .px_2()
                 .py_1()
                 .rounded_md()
-                .bg(rgb(0x2a_2b_3a))
+                .bg(theme::surface())
                 .text_xs()
-                .text_color(rgb(0xcd_d6_f4))
+                .text_color(theme::text())
                 .flex()
                 .items_center()
                 .gap_1()
@@ -1326,7 +1345,7 @@ impl Render for WikiView {
                     div()
                         .id(("wiki-pin-x", i))
                         .cursor_pointer()
-                        .text_color(rgb(0x8a_90_b0))
+                        .text_color(theme::faint())
                         .child("x")
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             this.unpin(i, cx);
@@ -1522,7 +1541,7 @@ impl Render for WikiView {
                             }))
                             .child(FieldElement::new(cx.entity())),
                     )
-                    .child(div().text_sm().text_color(rgb(0x8a_90_b0)).child(
+                    .child(div().text_sm().text_color(theme::faint()).child(
                         self.status.clone().unwrap_or_else(|| {
                             if self.insert {
                                 "esc done · tab switches bars".into()
@@ -1541,10 +1560,10 @@ impl Render for WikiView {
                     .flex()
                     .gap_2()
                     .items_center()
-                    .child(div().text_xs().text_color(rgb(0x6c_70_86)).child("filter:"))
+                    .child(div().text_xs().text_color(theme::dim()).child("filter:"))
                     .child(dsl.clone())
                     .when_some(dsl_error, |d, e| {
-                        d.child(div().text_xs().text_color(rgb(0xf3_8b_8b)).child(e))
+                        d.child(div().text_xs().text_color(theme::danger()).child(e))
                     }),
             )
             // Facet chips: the primary filter surface.
@@ -1557,7 +1576,7 @@ impl Render for WikiView {
                         .flex_wrap()
                         .gap_1()
                         .items_center()
-                        .child(div().text_xs().text_color(rgb(0x6c_70_86)).child("pinned:"))
+                        .child(div().text_xs().text_color(theme::dim()).child("pinned:"))
                         .children(pin_chips),
                 )
             })
@@ -1627,8 +1646,12 @@ impl Render for RailPanel {
                     .px_2()
                     .py_1()
                     .rounded_md()
-                    .when(active, |d| d.bg(rgb(0x45_47_66)))
-                    .text_color(rgb(if active { 0xcd_d6_f4 } else { 0x9c_af_c9 }))
+                    .when(active, |d| d.bg(theme::active()))
+                    .text_color(if active {
+                        theme::text()
+                    } else {
+                        theme::muted()
+                    })
                     .on_click(move |_, window, cx| {
                         window.dispatch_action(Box::new(RailPick { kind }), cx);
                     })
@@ -1690,7 +1713,7 @@ impl Render for ChipPanel {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(0x6c_70_86))
+                                .text_color(theme::dim())
                                 .w(px(90.))
                                 .child(g.label()),
                         )
@@ -1732,8 +1755,8 @@ impl DetailPanel {
             .px_2()
             .py_0p5()
             .rounded_md()
-            .bg(rgb(0x31_32_44))
-            .text_color(rgb(0x9c_af_c9))
+            .bg(theme::surface_alt())
+            .text_color(theme::muted())
             .on_click(move |_, window, cx| {
                 window.dispatch_action(
                     Box::new(OpenLink {
@@ -1761,7 +1784,7 @@ impl Render for DetailPanel {
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgb(0x9c_af_c9))
+                        .text_color(theme::muted())
                         .child("Pick a row to see the entry"),
                 )
                 .into_any();
@@ -1791,14 +1814,14 @@ impl Render for DetailPanel {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(0x8a_90_b0))
+                        .text_color(theme::faint())
                         .child(format!("{} · {}", d.kind_label, d.layer)),
                 ),
         )
         .child(
             div()
                 .text_sm()
-                .text_color(rgb(0x9c_af_c9))
+                .text_color(theme::muted())
                 .child(d.summary.clone()),
         )
         .when(d.addable, |dd| {
@@ -1809,9 +1832,9 @@ impl Render for DetailPanel {
                     .px_2()
                     .py_1()
                     .rounded_md()
-                    .bg(rgb(0x31_32_44))
+                    .bg(theme::surface_alt())
                     .text_xs()
-                    .text_color(rgb(0x9c_af_c9))
+                    .text_color(theme::muted())
                     .child("add to sheet (f2)")
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(WikiAdd), cx)),
             )
@@ -1823,9 +1846,9 @@ impl Render for DetailPanel {
                 .px_2()
                 .py_1()
                 .rounded_md()
-                .bg(rgb(0x31_32_44))
+                .bg(theme::surface_alt())
                 .text_xs()
-                .text_color(rgb(0x9c_af_c9))
+                .text_color(theme::muted())
                 .child(if d.pinned { "unpin" } else { "pin" })
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(WikiPin), cx)),
         )
@@ -1833,13 +1856,13 @@ impl Render for DetailPanel {
             Some(true) => dd.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0x8a_90_b0))
+                    .text_color(theme::faint())
                     .child("on this character"),
             ),
             Some(false) => dd.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0x8a_90_b0))
+                    .text_color(theme::faint())
                     .child("not on this character"),
             ),
             None => dd,
@@ -1848,7 +1871,7 @@ impl Render for DetailPanel {
             dd.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0x6c_70_86))
+                    .text_color(theme::dim())
                     .child("if added (preview, nothing changes)"),
             )
             .children(d.delta.iter().map(|l| div().text_xs().child(l.clone())))
@@ -1862,7 +1885,7 @@ impl Render for DetailPanel {
             dd.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0x6c_70_86))
+                    .text_color(theme::dim())
                     .child("progression (pb = prof bonus)"),
             )
             .children(d.progression.iter().map(|p| {
@@ -1877,19 +1900,14 @@ impl Render for DetailPanel {
             }))
         })
         .when(links_n, |dd| {
-            dd.child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(0x6c_70_86))
-                    .child("links to"),
-            )
-            .child(div().flex().flex_wrap().gap_1().children(chips))
+            dd.child(div().text_xs().text_color(theme::dim()).child("links to"))
+                .child(div().flex().flex_wrap().gap_1().children(chips))
         })
         .when(back_n, |dd| {
             dd.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0x6c_70_86))
+                    .text_color(theme::dim())
                     .child("linked from"),
             )
             .child(div().flex().flex_wrap().gap_1().children(back_chips))

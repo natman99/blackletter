@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use crate::field::{Field, FieldCancel, FieldElement, FieldOwner, FieldSubmit, field_keys};
+use crate::theme;
 
 pub const FORM_CTX: &str = "Form";
 
@@ -243,7 +244,7 @@ impl Render for Form {
                     .flex()
                     .gap_2()
                     .rounded_sm()
-                    .when(selected, |d| d.bg(gpui::rgb(0x35_35_48)))
+                    .when(selected, |d| d.bg(theme::raised()))
                     .on_click(cx.listener(move |this, _, _window, _cx| {
                         this.commit_edit();
                         this.sel = i;
@@ -251,7 +252,7 @@ impl Render for Form {
                     .child(
                         div()
                             .w(gpui::px(110.))
-                            .text_color(gpui::rgb(0x8a_90_b0))
+                            .text_color(theme::faint())
                             .child(r.label.to_string()),
                     );
                 if self.editing == Some(i) {
@@ -267,7 +268,7 @@ impl Render for Form {
                             .text_ellipsis()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .text_color(gpui::rgb(0xba_c2_d9))
+                            .text_color(theme::subtext())
                             .child(if r.value.is_empty() {
                                 "—".to_string()
                             } else {
@@ -286,20 +287,15 @@ impl Render for Form {
             .gap_1()
             .p_2()
             .rounded_lg()
-            .bg(gpui::rgb(0x1e_1e_2e))
+            .bg(theme::bg())
             .border_1()
-            .border_color(gpui::rgb(0x58_5b_70))
-            .text_color(gpui::rgb(0xcd_d6_f4))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(gpui::rgb(0x8a_90_b0))
-                    .child(format!(
-                        "{} — ↑/↓ rows · enter edits, enter commits · ctrl-s saves · esc {}",
-                        self.title,
-                        if editing { "leaves the row" } else { "cancels" }
-                    )),
-            )
+            .border_color(theme::border_strong())
+            .text_color(theme::text())
+            .child(div().text_sm().text_color(theme::faint()).child(format!(
+                "{} — ↑/↓ rows · enter edits, enter commits · ctrl-s saves · esc {}",
+                self.title,
+                if editing { "leaves the row" } else { "cancels" }
+            )))
             .child(div().flex().flex_col().children(rows))
             .on_action(cx.listener(|this, _: &FormUp, _window, cx| {
                 this.move_sel(-1);

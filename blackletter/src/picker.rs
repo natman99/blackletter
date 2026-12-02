@@ -16,6 +16,7 @@ use gpui::{
 };
 
 use crate::field::{Field, FieldElement, FieldOwner, field_keys};
+use crate::theme;
 
 pub const PICKER_CTX: &str = "Picker";
 
@@ -715,7 +716,7 @@ impl Render for Picker {
                     .text_ellipsis()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .when(selected, |d| d.bg(gpui::rgb(0x35_35_48)))
+                    .when(selected, |d| d.bg(theme::raised()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.sel = i;
                         this.confirm(window, cx);
@@ -741,7 +742,7 @@ impl Render for Picker {
                     .max_h(gpui::px(200.))
                     .overflow_hidden()
                     .text_xs()
-                    .text_color(gpui::rgb(0x9c_af_c9))
+                    .text_color(theme::muted())
                     .child(clipped.to_string())
             })
             .unwrap_or_else(|| div().text_xs().child("no matches"));
@@ -754,22 +755,21 @@ impl Render for Picker {
             .gap_1()
             .p_2()
             .rounded_lg()
-            .bg(gpui::rgb(0x1e_1e_2e))
+            .bg(theme::bg())
             .border_1()
-            .border_color(gpui::rgb(0x58_5b_70))
-            .text_color(gpui::rgb(0xcd_d6_f4))
+            .border_color(theme::border_strong())
+            .text_color(theme::text())
+            .child(div().text_sm().text_color(theme::faint()).child(format!(
+                "SRD {} ({}) — {} matches · type to filter · ↑/↓ move · enter picks · esc closes",
+                self.kind.label(),
+                self.corpus.edition,
+                self.rows.len()
+            )))
             .child(
                 div()
-                    .text_sm()
-                    .text_color(gpui::rgb(0x8a_90_b0))
-                    .child(format!(
-                        "SRD {} ({}) — {} matches · type to filter · ↑/↓ move · enter picks · esc closes",
-                        self.kind.label(),
-                        self.corpus.edition,
-                        self.rows.len()
-                    )),
+                    .w(gpui::px(360.))
+                    .child(FieldElement::new(cx.entity())),
             )
-            .child(div().w(gpui::px(360.)).child(FieldElement::new(cx.entity())))
             .children(visible)
             .child(detail)
             .on_action(cx.listener(|this, _: &PickerUp, _, cx| {
@@ -780,27 +780,35 @@ impl Render for Picker {
                 this.move_sel(1);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &crate::field::FieldSubmit, window, cx| {
-                this.confirm(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::field::FieldCancel, window, cx| {
-                this.cancel(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::field::FieldBackspace, _, cx| {
-                this.field_mut().backspace();
-                this.refilter();
-                cx.notify();
-            }))
+            .on_action(
+                cx.listener(|this, _: &crate::field::FieldSubmit, window, cx| {
+                    this.confirm(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::field::FieldCancel, window, cx| {
+                    this.cancel(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::field::FieldBackspace, _, cx| {
+                    this.field_mut().backspace();
+                    this.refilter();
+                    cx.notify();
+                }),
+            )
             .on_action(cx.listener(|this, _: &crate::field::FieldDelete, _, cx| {
                 this.field_mut().delete_forward();
                 this.refilter();
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &crate::field::FieldDeleteWordBack, _, cx| {
-                this.field_mut().delete_word_back();
-                this.refilter();
-                cx.notify();
-            }))
+            .on_action(
+                cx.listener(|this, _: &crate::field::FieldDeleteWordBack, _, cx| {
+                    this.field_mut().delete_word_back();
+                    this.refilter();
+                    cx.notify();
+                }),
+            )
             .on_action(cx.listener(|this, _: &crate::field::FieldLeft, _, cx| {
                 this.field_mut().step_caret(-1);
                 cx.notify();
