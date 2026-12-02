@@ -782,6 +782,64 @@ mod tests {
     }
 
     #[test]
+    fn lenses_gate_on_the_open_character() {
+        use super::super::filter::apply;
+        // eligible:me on a 5th-level wizard: wizard-list spells through
+        // 3rd slots in; cleric-only and 9th-level out. owned:me: only
+        // what's actually in the spellbook.
+        let (c, l) = fixture();
+        let ix = WikiIndex::build(&c, &l);
+        let mut wiz = crate::sheet::Character::default();
+        wiz.classes.classes.push(crate::sheet::class::Class::new(
+            crate::sheet::class::Level(5),
+            "wizard",
+        ));
+        for n in 1..=3 {
+            wiz.meters.meters.insert(
+                format!("spell_slot_{n}"),
+                crate::sheet::meter::Meter::new(
+                    format!("spell_slot_{n}"),
+                    4,
+                    crate::sheet::meter::RestoreTime::default(),
+                ),
+            );
+        }
+        wiz.spells.spells.insert(
+            "Acid Arrow".into(),
+            crate::sheet::spells::Spell {
+                name: "Acid Arrow".into(),
+                level: 2,
+                ..Default::default()
+            },
+        );
+        let name_of = |i: usize| ix.row(i).entry.name().to_string();
+        let mut f = super::super::filter::WikiFilter {
+            kinds: vec![WikiKind::Spell],
+            lens: Some(super::super::lens::Lens::Eligible),
+            ..Default::default()
+        };
+        let hits: Vec<String> = apply(&ix, &f, Some(&wiz))
+            .iter()
+            .map(|&i| name_of(i))
+            .collect();
+        assert!(
+            hits.contains(&"Fireball".to_string()),
+            "3rd-level wizard spell"
+        );
+        assert!(!hits.contains(&"Cure Wounds".to_string()), "cleric list");
+        assert!(!hits.contains(&"Wish".to_string()), "9th level, no slots");
+        f.lens = Some(super::super::lens::Lens::Owned);
+        let hits: Vec<String> = apply(&ix, &f, Some(&wiz))
+            .iter()
+            .map(|&i| name_of(i))
+            .collect();
+        assert_eq!(hits, vec!["Acid Arrow".to_string()]);
+        // A lens with no character in hand matches nothing (the caller
+        // explains why; the filter never guesses).
+        assert!(apply(&ix, &f, None).is_empty());
+    }
+
+    #[test]
     fn pack_rows_are_tagged_pack() {
         // A merged pack row must not wear the SRD badge; the SRD rows
         // around it must not wear the pack badge.
@@ -846,7 +904,7 @@ mod tests {
         let f = WikiFilter::default();
         let t = Instant::now();
         for _ in 0..50 {
-            let hits = apply_owned(&owned, &f);
+            let hits = apply_owned(&owned, &f, None);
             std::hint::black_box(hits.len());
         }
         eprintln!("apply default x50: {:?}", t.elapsed());
@@ -854,7 +912,7 @@ mod tests {
         f2.text = vec!["fire".into(), "ba".into()];
         let t = Instant::now();
         for _ in 0..50 {
-            let hits = apply_owned(&owned, &f2);
+            let hits = apply_owned(&owned, &f2, None);
             std::hint::black_box(hits.len());
         }
         eprintln!("apply text x50: {:?}", t.elapsed());

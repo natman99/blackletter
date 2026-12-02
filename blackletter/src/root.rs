@@ -834,6 +834,21 @@ impl RootView {
 
 impl Render for RootView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Push the open sheet's character into the wiki (lens chips,
+        // owned/eligible hits). Deferred via App::defer — not
+        // Context::defer_in, which re-updates root to hand the closure
+        // &mut root, and the wiki's refilter reads root for the
+        // known-badge. When the deferred closure runs, root is off the
+        // stack.
+        if let Some(wiki) = self.wiki.clone() {
+            let snap = self.sheet_view().map(|s| s.read(cx).character_snapshot());
+            let wiki = wiki.downgrade();
+            cx.defer(move |cx| {
+                if let Some(wiki) = wiki.upgrade() {
+                    wiki.update(cx, |v, cx| v.note_sheet(snap, cx));
+                }
+            });
+        }
         div()
             .track_focus(&self.focus_handle)
             .size_full()

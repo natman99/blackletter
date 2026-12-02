@@ -8,9 +8,11 @@ pub mod entry;
 pub mod facets;
 pub mod filter;
 pub mod index;
+pub mod lens;
 
 pub use dsl::{DslError, parse_dsl, print_filter};
 pub use entry::{SourceLayer, WikiEntry, WikiId, WikiKind, WikiRef};
 pub use facets::FacetBag;
 pub use filter::{FacetQuery, WikiFilter, apply, apply_owned};
 pub use index::{OwnedIndex, OwnedRow, WikiIndex, WikiRow, find_entry};
+pub use lens::Lens;

@@ -9,7 +9,9 @@ use super::{
     entry::WikiKind,
     facets::{AttackFilter, CastingBucket, DurationBucket, FacetBag, RangeBucket, Tri},
     index::{OwnedIndex, WikiIndex},
+    lens::Lens,
 };
+use crate::sheet::Character;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FacetQuery {
@@ -61,6 +63,10 @@ pub struct WikiFilter {
     /// Lowercase tokens, AND-combined (picker recipe).
     pub text: Vec<String>,
     pub facets: FacetQuery,
+    /// Sheet-aware lens (`owned:yes` / `eligible:me`). Evaluated at
+    /// query time against a borrowed `Character`; with no sheet in
+    /// hand the filter matches nothing (the caller says why).
+    pub lens: Option<Lens>,
 }
 
 impl WikiFilter {
@@ -70,14 +76,24 @@ impl WikiFilter {
     }
 }
 
-/// Rows matching `f`, best-rank first (stable within rank).
+/// Rows matching `f`, best-rank first (stable within rank). `sheet`
+/// answers the sheet-aware lenses; a lens with no sheet = no hits.
 #[must_use]
-pub fn apply(index: &WikiIndex<'_>, f: &WikiFilter) -> Vec<usize> {
+pub fn apply(index: &WikiIndex<'_>, f: &WikiFilter, sheet: Option<&Character>) -> Vec<usize> {
     let mut hits: Vec<usize> = Vec::new();
     for (i, row) in index.rows().iter().enumerate() {
-        if matches_parts(row.id.kind, &row.hay, &row.facets, f) {
-            hits.push(i);
+        if !matches_parts(row.id.kind, &row.hay, &row.facets, f) {
+            continue;
         }
+        if let Some(lens) = f.lens {
+            let Some(c) = sheet else {
+                return Vec::new();
+            };
+            if !super::lens::lens_matches(&row.id, row.entry.name(), &row.facets, lens, c) {
+                continue;
+            }
+        }
+        hits.push(i);
     }
     hits.sort_by_key(|i| {
         let r = index.row(*i);
@@ -88,12 +104,21 @@ pub fn apply(index: &WikiIndex<'_>, f: &WikiFilter) -> Vec<usize> {
 
 /// [`apply`] over the owned index (the GUI's copy).
 #[must_use]
-pub fn apply_owned(index: &OwnedIndex, f: &WikiFilter) -> Vec<usize> {
+pub fn apply_owned(index: &OwnedIndex, f: &WikiFilter, sheet: Option<&Character>) -> Vec<usize> {
     let mut hits: Vec<usize> = Vec::new();
     for (i, row) in index.rows().iter().enumerate() {
-        if matches_parts(row.id.kind, &row.hay, &row.facets, f) {
-            hits.push(i);
+        if !matches_parts(row.id.kind, &row.hay, &row.facets, f) {
+            continue;
         }
+        if let Some(lens) = f.lens {
+            let Some(c) = sheet else {
+                return Vec::new();
+            };
+            if !super::lens::lens_matches(&row.id, &row.name, &row.facets, lens, c) {
+                continue;
+            }
+        }
+        hits.push(i);
     }
     hits.sort_by_key(|i| {
         let r = index.row(*i);
@@ -338,7 +363,7 @@ mod tests {
             text: vec!["fire".into()],
             ..Default::default()
         };
-        let hits = apply(&ix, &f);
+        let hits = apply(&ix, &f, None);
         assert!(names(&ix, &hits).iter().any(|n| n == "Fireball"));
         // Ranked: "fire..." name-prefix beats mid-name matches.
         let first = ix.row(hits[0]).entry.name().to_ascii_lowercase();
@@ -359,7 +384,7 @@ mod tests {
             },
             ..Default::default()
         };
-        let hits = names(&ix, &apply(&ix, &f));
+        let hits = names(&ix, &apply(&ix, &f, None));
         assert!(hits.contains(&"Fireball".to_string()));
         assert!(!hits.contains(&"Cone of Cold".to_string())); // wizard-only evoker? verify: cone of cold IS wizard evo lvl 6 — excluded by level
         assert!(!hits.contains(&"Shield".to_string())); // level 1 abjuration
@@ -382,7 +407,7 @@ mod tests {
             },
             ..Default::default()
         };
-        let hits = apply(&ix, &f);
+        let hits = apply(&ix, &f, None);
         let kinds: Vec<WikiKind> = hits.iter().map(|i| ix.row(*i).id.kind).collect();
         assert!(kinds.contains(&WikiKind::Spell));
         assert!(kinds.contains(&WikiKind::Feature));
@@ -406,7 +431,7 @@ mod tests {
             },
             ..Default::default()
         };
-        let hits = names(&ix, &apply(&ix, &f));
+        let hits = names(&ix, &apply(&ix, &f, None));
         assert!(hits.contains(&"Plate Armor".to_string()));
         assert!(!hits.contains(&"Leather Armor".to_string()));
 
@@ -419,7 +444,7 @@ mod tests {
             },
             ..Default::default()
         };
-        let hits2 = apply(&ix, &f2);
+        let hits2 = apply(&ix, &f2, None);
         assert!(!hits2.is_empty());
         assert!(hits2.iter().all(|i| {
             let r = ix.row(*i);
@@ -441,7 +466,7 @@ mod tests {
             },
             ..Default::default()
         };
-        let hits = names(&ix, &apply(&ix, &f));
+        let hits = names(&ix, &apply(&ix, &f, None));
         assert!(hits.contains(&"Grappler".to_string()));
         let f2 = WikiFilter {
             kinds: vec![WikiKind::Feat],
@@ -451,6 +476,6 @@ mod tests {
             },
             ..Default::default()
         };
-        assert!(!names(&ix, &apply(&ix, &f2)).contains(&"Grappler".to_string()));
+        assert!(!names(&ix, &apply(&ix, &f2, None)).contains(&"Grappler".to_string()));
     }
 }

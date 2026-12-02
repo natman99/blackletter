@@ -9,6 +9,7 @@ use super::{
     entry::WikiKind,
     facets::{AttackFilter, CastingBucket, DurationBucket, RangeBucket, Tri},
     filter::WikiFilter,
+    lens::Lens,
 };
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -73,6 +74,31 @@ pub fn parse_dsl(s: &str) -> Result<WikiFilter, DslError> {
             }
             continue;
         };
+        // Sheet lenses live on the filter itself, not the facet query;
+        // handled before the facets borrow. `me` and `yes` are the
+        // same switch (the GUI prints `owned:yes` / `eligible:me`).
+        match lower(key).as_str() {
+            "owned" | "eligible" => {
+                let on = matches!(lower(val).as_str(), "yes" | "me" | "true" | "1");
+                let off = matches!(lower(val).as_str(), "no" | "false" | "0");
+                if !on && !off {
+                    return Err(DslError::new(format!(
+                        "`{key}` takes yes/me or no; got `{val}`"
+                    )));
+                }
+                f.lens = if on {
+                    Some(if key.eq_ignore_ascii_case("owned") {
+                        Lens::Owned
+                    } else {
+                        Lens::Eligible
+                    })
+                } else {
+                    None
+                };
+                continue;
+            }
+            _ => {}
+        }
         let q = &mut f.facets;
         match lower(key).as_str() {
             "kind" => {
@@ -194,6 +220,15 @@ pub fn print_filter(f: &WikiFilter) -> String {
     let mut parts: Vec<String> = Vec::new();
     for k in &f.kinds {
         parts.push(format!("kind:{}", k.label()));
+    }
+    if let Some(lens) = f.lens {
+        parts.push(
+            match lens {
+                Lens::Owned => "owned:yes",
+                Lens::Eligible => "eligible:me",
+            }
+            .to_string(),
+        );
     }
     let q = &f.facets;
     for l in &q.levels {
@@ -434,6 +469,18 @@ mod tests {
         assert_eq!(f.facets.levels, vec![0, 1, 2, 3]);
         assert_eq!(f.facets.concentration, Tri::No);
         assert_eq!(f.text, vec!["fire ball"]);
+    }
+
+    #[test]
+    fn lens_tokens_round_trip() {
+        let f = parse_dsl("kind:spell eligible:me").unwrap();
+        assert_eq!(f.lens, Some(Lens::Eligible));
+        assert_eq!(print_filter(&f), "kind:spell eligible:me");
+        let f = parse_dsl("owned:yes level:1").unwrap();
+        assert_eq!(f.lens, Some(Lens::Owned));
+        assert_eq!(print_filter(&f), "owned:yes level:1");
+        assert_eq!(parse_dsl("owned:no").unwrap().lens, None);
+        assert!(parse_dsl("eligible:maybe").is_err());
     }
 
     #[test]

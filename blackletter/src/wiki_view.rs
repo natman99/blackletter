@@ -19,8 +19,8 @@ use blackletter_types::wiki::facets::{
     AttackFilter, CastingBucket, DurationBucket, RangeBucket, Tri,
 };
 use blackletter_types::wiki::{
-    OwnedIndex, SourceLayer, WikiFilter, WikiIndex, WikiKind, WikiRef, apply_owned, find_entry,
-    parse_dsl, print_filter,
+    Lens, OwnedIndex, SourceLayer, WikiFilter, WikiIndex, WikiKind, WikiRef, apply_owned,
+    find_entry, parse_dsl, print_filter,
 };
 
 use crate::field::{Field, FieldElement, FieldOwner, field_keys};
@@ -147,6 +147,8 @@ pub enum Group {
     Attunement,
     Sizes,
     HitDice,
+    /// Sheet-aware lenses: `owned` / `eligible` against the open sheet.
+    Sheet,
 }
 
 impl Group {
@@ -175,6 +177,7 @@ impl Group {
             Group::Attunement => "attunement",
             Group::Sizes => "size",
             Group::HitDice => "hit die",
+            Group::Sheet => "sheet",
         }
     }
 
@@ -229,6 +232,7 @@ impl Group {
             ]),
             Group::Sizes => s(&["tiny", "small", "medium", "large", "huge"]),
             Group::HitDice => s(&["6", "8", "10", "12"]),
+            Group::Sheet => s(&["owned", "eligible"]),
             Group::Schools | Group::Classes | Group::Properties => return None,
         })
     }
@@ -268,6 +272,8 @@ pub struct WikiView {
     rail_sig: Vec<WikiKind>,
     /// Signature of the filter's chip-relevant half; drives chip dirty.
     chip_sig: String,
+    has_sheet: bool,
+    sheet_char: Option<blackletter_types::sheet::Character>,
     /// Session-scoped pinned entries, shown as jump chips above the list.
     pinned: Vec<WikiRef>,
     /// One-shot feedback line shown in place of the match-count line.
@@ -352,6 +358,8 @@ impl WikiView {
             rail_panel: None,
             rail_sig: Vec::new(),
             chip_sig: String::new(),
+            has_sheet: false,
+            sheet_char: None,
             pinned: Vec::new(),
             root,
             status: None,
@@ -386,17 +394,33 @@ impl WikiView {
         ];
         // Land on spells: an unfiltered 1.5k-row list is noise.
         me.filter.kinds = vec![WikiKind::Spell];
-        me.hits = apply_owned(&me.index, &me.filter);
+        me.hits = apply_owned(&me.index, &me.filter, None);
         me
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
-        self.hits = apply_owned(&self.index, &self.filter);
+        // A lens query borrows the open sheet's character at query time
+        // (cloned once per refilter — refilters are keystroke-cheap).
+        let sheet_char = self.filter.lens.and_then(|_| self.sheet_char.clone());
+        if self.filter.lens.is_some() && sheet_char.is_none() {
+            self.status = Some("owned:/eligible: needs an open character sheet".into());
+        }
+        self.hits = apply_owned(&self.index, &self.filter, sheet_char.as_ref());
         self.sel = self.sel.min(self.hits.len().saturating_sub(1));
         // The chip panel only repaints when its inputs actually change:
         // ~50 chips cost ~14ms per frame in debug, and typing must not
         // pay that.
-        let sig = format!("{:?}", (&self.filter.kinds, &self.filter.facets));
+        // has_sheet rides the signature: a sheet restored (or closed)
+        // after the first sync must add/remove the lens row.
+        let sig = format!(
+            "{:?}",
+            (
+                &self.filter.kinds,
+                &self.filter.facets,
+                self.filter.lens,
+                self.has_sheet
+            )
+        );
         if sig != self.chip_sig {
             self.chip_sig = sig;
             self.sync_chips(cx);
@@ -406,6 +430,24 @@ impl WikiView {
             self.sync_rail(cx);
         }
         self.sync_detail(cx);
+    }
+
+    /// Record the open sheet's character (None = no sheet). Pushed by
+    /// the root on every render: the wiki must never read root
+    /// mid-update (refilter can run inside `root.update` from the
+    /// w-jump and f2 paths). The equality guard keeps this from
+    /// dirtying the wiki — and re-rendering root — every frame.
+    pub fn note_sheet(
+        &mut self,
+        snap: Option<blackletter_types::sheet::Character>,
+        cx: &mut Context<Self>,
+    ) {
+        if snap.as_ref().is_some() == self.has_sheet && snap.as_ref() == self.sheet_char.as_ref() {
+            return;
+        }
+        self.has_sheet = snap.is_some();
+        self.sheet_char = snap;
+        self.refilter(cx);
     }
 
     /// Push the kind-gate state into the rail entity.
@@ -439,7 +481,7 @@ impl WikiView {
         };
         let mut rows: Vec<(Group, Vec<SharedString>)> = Vec::new();
         let mut active: Vec<(Group, SharedString)> = Vec::new();
-        for g in self.visible_groups() {
+        for g in self.visible_groups(self.has_sheet) {
             let vals: Vec<SharedString> = self.values_for(g).into_iter().map(Into::into).collect();
             for v in &vals {
                 if self.active(g, v) {
@@ -561,11 +603,16 @@ impl WikiView {
     /// panel stays short (shared groups only) — wall-to-wall chips are
     /// noise; the rail is the kind decision, the panel is the detail.
     #[must_use]
-    fn visible_groups(&self) -> Vec<Group> {
+    fn visible_groups(&self, has_sheet: bool) -> Vec<Group> {
         use Group::*;
         let kinds = &self.filter.kinds;
         if kinds.is_empty() {
-            return vec![Levels, Classes];
+            // All kinds: still no dead lens chips without a sheet.
+            let mut out = vec![Levels, Classes];
+            if has_sheet {
+                out.push(Sheet);
+            }
+            return out;
         }
         let show = |ks: &[WikiKind]| kinds.iter().any(|k| ks.contains(k));
         let mut out = Vec::new();
@@ -607,6 +654,10 @@ impl WikiView {
         if show(&[WikiKind::Class]) {
             out.push(HitDice);
         }
+        // The lens chips only exist with a sheet in hand (no dead chips).
+        if has_sheet {
+            out.push(Sheet);
+        }
         out
     }
 
@@ -642,6 +693,10 @@ impl WikiView {
             Group::Rarities => q.rarities.iter().any(|v| v == value),
             Group::Sizes => q.sizes.iter().any(|v| v == value),
             Group::HitDice => q.hit_dice.iter().any(|d| d.to_string() == value),
+            Group::Sheet => matches!(
+                (self.filter.lens, value),
+                (Some(Lens::Owned), "owned") | (Some(Lens::Eligible), "eligible")
+            ),
         }
     }
 
@@ -698,6 +753,19 @@ impl WikiView {
             Group::Rarities => toggle_str(&mut q.rarities, value),
             Group::Sizes => toggle_str(&mut q.sizes, value),
             Group::HitDice => toggle_num(&mut q.hit_dice, value),
+            Group::Sheet => {
+                // One lens at a time; clicking the active one clears.
+                let want = if value == "owned" {
+                    Lens::Owned
+                } else {
+                    Lens::Eligible
+                };
+                self.filter.lens = if self.filter.lens == Some(want) {
+                    None
+                } else {
+                    Some(want)
+                };
+            }
         }
         self.sel = 0;
         self.refilter(cx);
@@ -2259,7 +2327,7 @@ mod tests {
         let _ = view.update(cx, |v, _w, cx| {
             let t = Instant::now();
             for _ in 0..200 {
-                let hits = apply_owned(&v.index, &v.filter);
+                let hits = apply_owned(&v.index, &v.filter, None);
                 std::hint::black_box(hits.len());
             }
             eprintln!("apply_owned x200 (spell gate): {:?}", t.elapsed());
@@ -2335,6 +2403,77 @@ mod tests {
         let _ = view.update(cx, |v, _window, _cx| {
             assert!(!v.pinned.is_empty(), "p pins the selection");
         });
+    }
+
+    #[gpui::test]
+    fn sheet_lens_chip_toggles_the_lens_and_the_mirror(cx: &mut TestAppContext) {
+        let view = cx.add_window(|_window, cx| {
+            let library = cx.new(|_| Library::default());
+            WikiView::new(corpus(), library, None, cx)
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, window, cx| {
+            let _ = v.render(window, cx); // builds the DSL bar
+            // The lens chips only exist with a sheet in hand.
+            assert!(!v.visible_groups(false).contains(&Group::Sheet));
+            assert!(v.visible_groups(true).contains(&Group::Sheet));
+            v.toggle(Group::Sheet, "owned", cx);
+            assert_eq!(v.filter.lens, Some(Lens::Owned));
+            assert!(v.hits.is_empty(), "lens with no sheet matches nothing");
+            let dsl = v.dsl.clone().expect("dsl built on first render");
+            assert!(dsl.read(cx).field.text().contains("owned:yes"));
+            v.toggle(Group::Sheet, "owned", cx);
+            assert_eq!(v.filter.lens, None);
+            v.toggle(Group::Sheet, "eligible", cx);
+            assert_eq!(v.filter.lens, Some(Lens::Eligible));
+            v.toggle(Group::Sheet, "owned", cx);
+            assert_eq!(v.filter.lens, Some(Lens::Owned), "one lens at a time");
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn note_sheet_lights_the_lens_row_and_owned_hits(cx: &mut TestAppContext) {
+        let view = cx.add_window(|_window, cx| {
+            let library = cx.new(|_| Library::default());
+            WikiView::new(corpus(), library, None, cx)
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, window, cx| {
+            let _ = v.render(window, cx); // builds the chip panel, as live
+            // The root pushes the open sheet's character; that alone
+            // must light the sheet chip row and feed the lens hits.
+            let mut c = blackletter_types::sheet::Character::default();
+            c.inventory
+                .0
+                .insert("Bag of Holding".into(), Default::default());
+            v.note_sheet(Some(c), cx);
+            assert!(v.has_sheet, "the push records the sheet");
+            // The pushed state must reach the cached chip panel too.
+            let panel = v.chips.clone().expect("chips built by first render");
+            let has_row = panel.read(cx).rows.iter().any(|(g, _)| *g == Group::Sheet);
+            assert!(has_row, "chip panel gained the sheet row");
+            // The DSL path leaves kinds empty (no kind: token); the
+            // lens row must survive that gate too.
+            v.filter.kinds = Vec::new();
+            v.refilter(cx);
+            let has_row = panel.read(cx).rows.iter().any(|(g, _)| *g == Group::Sheet);
+            assert!(has_row, "ungated kinds keep the sheet row");
+            v.filter.kinds = vec![WikiKind::MagicItem];
+            v.toggle(Group::Sheet, "owned", cx);
+            let names: Vec<String> = v
+                .hits
+                .iter()
+                .map(|h| v.index.row(*h).name.clone())
+                .collect();
+            assert!(
+                names.iter().any(|n| n == "Bag of Holding"),
+                "owned sees the inventory: {names:?}"
+            );
+            v.note_sheet(None, cx);
+            assert!(v.hits.is_empty(), "closing the sheet empties the lens list");
+        })
+        .unwrap();
     }
 
     #[gpui::test]

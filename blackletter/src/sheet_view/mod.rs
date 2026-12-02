@@ -2060,6 +2060,13 @@ impl SheetView {
     }
 
     /// Wiki badge: is this entry already on the loaded character?
+    /// Clone for the wiki's sheet-aware lenses (`owned:` / `eligible:`):
+    /// query-time snapshot, no live coupling.
+    #[must_use]
+    pub fn character_snapshot(&self) -> blackletter_types::sheet::Character {
+        self.doc.character.clone()
+    }
+
     pub fn knows_entry(&self, kind: PickKind, name: &str) -> bool {
         let c = &self.doc.character;
         match kind {

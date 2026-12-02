@@ -16,7 +16,10 @@ pub fn wiki(c: &Corpus, text: &str, json: bool) -> anyhow::Result<()> {
     let lib = Library::default();
     let index = WikiIndex::build(c, &lib);
     let filter = parse_dsl(text).map_err(|e| anyhow::anyhow!("query: {}", e.message))?;
-    let hits = apply(&index, &filter);
+    if filter.lens.is_some() {
+        anyhow::bail!("owned:/eligible: need an open character sheet — GUI-only lens");
+    }
+    let hits = apply(&index, &filter, None);
     if json {
         let rows: Vec<_> = hits
             .iter()
@@ -34,7 +37,12 @@ pub fn wiki(c: &Corpus, text: &str, json: bool) -> anyhow::Result<()> {
     } else {
         for &i in &hits {
             let r = index.row(i);
-            println!("{:<10} {:<30} {}", r.id.kind.label(), r.id.index, r.entry.summary());
+            println!(
+                "{:<10} {:<30} {}",
+                r.id.kind.label(),
+                r.id.index,
+                r.entry.summary()
+            );
         }
         eprintln!("{} matches", hits.len());
     }
