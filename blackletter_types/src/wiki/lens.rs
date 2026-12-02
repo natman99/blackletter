@@ -49,6 +49,11 @@ struct SpellGrant {
     /// If set, list access covers only these schools (spells-known
     /// restriction; `None` = whole list).
     schools: Option<&'static [&'static str]>,
+    /// Highest spell level the list access reaches (0 = uncapped). The
+    /// Clockwork replacement clause swaps "a spell of the same level"
+    /// as a table spell, and the table tops out at 5th — so 6th-level
+    /// abjuration/transmutation is never a legal pick even at 20th.
+    max_level: u8,
 }
 
 const ALL_CASTER_LISTS: &[&str] = &[
@@ -76,6 +81,7 @@ const SPELL_LIST_GRANTS: &[SpellGrant] = &[
         fixed: &[],
         lists: ALL_CASTER_LISTS,
         schools: None,
+        max_level: 0,
     },
     SpellGrant {
         // 2024 PHB Clockwork Soul: the fixed table is learned outright;
@@ -95,6 +101,7 @@ const SPELL_LIST_GRANTS: &[SpellGrant] = &[
         ],
         lists: &["sorcerer", "warlock", "wizard"],
         schools: Some(&["abjuration", "transmutation"]),
+        max_level: 5,
     },
     SpellGrant {
         // XGE Divine Soul: the whole cleric list counts as sorcerer.
@@ -102,18 +109,21 @@ const SPELL_LIST_GRANTS: &[SpellGrant] = &[
         fixed: &[],
         lists: &["cleric"],
         schools: None,
+        max_level: 0,
     },
     SpellGrant {
         keys: &["Eldritch Knight"],
         fixed: &[],
         lists: &["wizard"],
         schools: Some(EK_AT_SCHOOLS),
+        max_level: 0,
     },
     SpellGrant {
         keys: &["Arcane Trickster"],
         fixed: &[],
         lists: &["wizard"],
         schools: Some(EK_AT_SCHOOLS),
+        max_level: 0,
     },
 ];
 
@@ -129,7 +139,8 @@ fn granted_spell_access(c: &Character, name: &str, s: &SpellFacets) -> bool {
                     .any(|cl| !cl.subclass.is_empty() && cl.subclass.eq_ignore_ascii_case(k))
         });
         have && (g.fixed.iter().any(|f| f.eq_ignore_ascii_case(name))
-            || (g.schools.is_none_or(|sch| {
+            || (g.max_level == 0 || s.level <= g.max_level)
+            && (g.schools.is_none_or(|sch| {
                 sch.iter().any(|k| k.eq_ignore_ascii_case(&s.school))
             }) && s.classes.iter().any(|cls| {
                 g.lists.iter().any(|l| l.eq_ignore_ascii_case(cls))
@@ -377,6 +388,73 @@ mod tests {
                 &sorc
             ),
             "the cleric list is not part of the replacement clause"
+        );
+    }
+
+    #[test]
+    fn clockwork_table_spells_are_never_slot_blocked() {
+        // The 2024 table grants each spell at exactly the level the
+        // slot budget reaches it — the gate must never eat a grant.
+        // (gain level, spell level, table spell, its real class lists, school)
+        let table = [
+            (1u8, 1u8, "Alarm", &["ranger", "wizard"][..], "abjuration"),
+            (3, 2, "Aid", &["cleric", "paladin"], "abjuration"),
+            (5, 3, "Dispel Magic", &["cleric", "druid", "sorcerer", "wizard"], "abjuration"),
+            (7, 4, "Freedom of Movement", &["cleric", "druid", "ranger"], "abjuration"),
+            (9, 5, "Wall of Force", &["sorcerer", "wizard"], "evocation"),
+        ];
+        for (gain, spell_level, name, classes, school) in table {
+            let mut sorc = Character::default();
+            sorc.classes
+                .classes
+                .push(Class::new(Level(i64::from(gain)), "sorcerer"));
+            sorc.classes.classes[0].subclass = "Clockwork Soul".into();
+            for n in 1..=((gain + 1) / 2) {
+                sorc.meters.meters.insert(
+                    format!("spell_slot_{n}"),
+                    Meter::new(format!("spell_slot_{n}"), 1, RestoreTime::default()),
+                );
+            }
+            assert!(
+                eligible(
+                    WikiKind::Spell,
+                    name,
+                    &spell_facets(spell_level, classes, school),
+                    &sorc
+                ),
+                "{name} eligible at sorcerer {gain}"
+            );
+        }
+        // Swap clause caps at the table's top level (5th): a 6th-level
+        // transmutation is not a legal replacement at 13th.
+        let mut high = Character::default();
+        high.classes
+            .classes
+            .push(Class::new(Level(13), "sorcerer"));
+        high.classes.classes[0].subclass = "Clockwork Soul".into();
+        for n in 1..=7 {
+            high.meters.meters.insert(
+                format!("spell_slot_{n}"),
+                Meter::new(format!("spell_slot_{n}"), 1, RestoreTime::default()),
+            );
+        }
+        assert!(
+            eligible(
+                WikiKind::Spell,
+                "Wall of Force",
+                &spell_facets(5, &["sorcerer", "wizard"], "evocation"),
+                &high
+            ),
+            "5th-level table spell still eligible at 13th"
+        );
+        assert!(
+            !eligible(
+                WikiKind::Spell,
+                "Create Golem",
+                &spell_facets(6, &["wizard"], "transmutation"),
+                &high
+            ),
+            "no 6th-level table spell to swap, so 6th-level swaps are out"
         );
     }
 
