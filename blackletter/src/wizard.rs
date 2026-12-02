@@ -1242,6 +1242,7 @@ mod tests {
                 Some(test_corpus()),
                 Library::default(),
                 None,
+                None,
             )
         });
         window
@@ -1406,6 +1407,7 @@ mod tests {
                 Some(test_corpus()),
                 Library::default(),
                 None,
+                None,
             )
         });
         window
@@ -1461,6 +1463,7 @@ mod tests {
                 None,
                 Some(test_corpus()),
                 Library::default(),
+                None,
                 None,
             )
         });

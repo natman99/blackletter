@@ -1377,6 +1377,7 @@ mod tests {
                 None,
                 blackletter_types::library::Library::default(),
                 None,
+                None,
             )
         });
         window

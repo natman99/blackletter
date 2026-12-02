@@ -133,6 +133,7 @@ fn main() {
                         corpus,
                         library,
                         session::library_path(),
+                        session::overrides_path(),
                     )
                 });
                 // Warm the wiki index at startup, not on the first

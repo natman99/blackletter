@@ -76,6 +76,19 @@ pub fn user_corpus_dir() -> Option<PathBuf> {
     ProjectDirs::from("", "", "blackletter").map(|p| p.config_dir().join("corpus"))
 }
 
+/// Where the SYSTEM house-rules file lives (roadmap item 3): typed
+/// overrides folded over the corpus at startup, system layer first.
+pub fn overrides_path() -> Option<PathBuf> {
+    ProjectDirs::from("", "", "blackletter").map(|p| p.config_dir().join("house-rules.json"))
+}
+
+/// Where a campaign's own house-rules file lives: shipped inside the
+/// campaign folder beside its `corpus/` pack, applied AFTER the system
+/// file so campaign rulings win on the same field.
+pub fn campaign_overrides_path(campaign_root: &Path) -> PathBuf {
+    campaign_root.join("house-rules.json")
+}
+
 /// Where a campaign's own content pack lives: a `corpus/` folder in
 /// the campaign root, shipped with the campaign folder so a copied or
 /// synced campaign carries its non-SRD content. Merged AFTER the

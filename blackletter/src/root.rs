@@ -125,6 +125,10 @@ pub struct RootView {
     /// The corpus before the campaign layer, kept so switching
     /// campaigns rebuilds the effective corpus instead of stacking.
     corpus_base: Option<Corpus>,
+    /// SYSTEM house-rules file (roadmap item 3); the campaign's own
+    /// `house-rules.json` layers on top at refresh time. `None` in
+    /// tests keeps the GUI off real config files.
+    overrides_path: Option<PathBuf>,
     /// The custom-content library (plan Task 4.3), loaded at startup and
     /// saved on every change; every sheet view shares this one entity.
     library: Entity<Library>,
@@ -155,6 +159,7 @@ impl RootView {
         corpus: Option<Arc<Corpus>>,
         library: Library,
         library_path: Option<PathBuf>,
+        overrides_path: Option<PathBuf>,
     ) -> Self {
         let library = cx.new(|_| library);
         let mode = session.mode.into();
@@ -168,6 +173,7 @@ impl RootView {
             corpus,
             library,
             library_path,
+            overrides_path,
             dungeon: None,
             sheet: None,
             wiki: None,
@@ -195,25 +201,73 @@ impl RootView {
         // The wiki indexes the effective corpus; force a rebuild.
         self.wiki = None;
         let Some(root) = self.session.campaign.clone() else {
-            self.corpus = self.corpus_base.clone().map(Arc::new);
-            return Ok(());
+            let Some(base) = self.corpus_base.clone() else {
+                self.corpus = None;
+                return Ok(());
+            };
+            let mut corpus = base;
+            let report = self.apply_house_rules(&mut corpus);
+            self.corpus = Some(Arc::new(corpus));
+            return report;
         };
         let dir = crate::session::campaign_corpus_dir(&root);
         if !dir.is_dir() {
-            self.corpus = self.corpus_base.clone().map(Arc::new);
-            return Ok(());
+            let Some(base) = self.corpus_base.clone() else {
+                self.corpus = None;
+                return Ok(());
+            };
+            let mut corpus = base;
+            let report = self.apply_house_rules(&mut corpus);
+            self.corpus = Some(Arc::new(corpus));
+            return report;
         }
         // With no vendored SRD the campaign pack still loads on its own.
         let mut corpus = self.corpus_base.clone().unwrap_or_default();
         match corpus.merge_dir(&dir) {
             Ok(()) => {
+                // House rules fold over EVERY content layer, re-applied
+                // on each refresh: a campaign row can shadow a
+                // house-ruled index, and a bad rules file must not
+                // cost the campaign its pack — the corpus stays
+                // unruled and the problems are reported.
+                let report = self.apply_house_rules(&mut corpus);
                 self.corpus = Some(Arc::new(corpus));
-                Ok(())
+                report
             }
             Err(e) => {
                 self.corpus = self.corpus_base.clone().map(Arc::new);
                 Err(format!("{e:#}"))
             }
+        }
+    }
+
+    /// Fold the house-rules files (system first, campaign last — same
+    /// precedence as the corpus packs) into the effective corpus.
+    /// Returns every problem found, joined; the corpus keeps whatever
+    /// rules applied cleanly before the first failure.
+    fn apply_house_rules(&self, corpus: &mut Corpus) -> Result<(), String> {
+        let mut paths: Vec<PathBuf> = Vec::new();
+        if let Some(p) = &self.overrides_path {
+            paths.push(p.clone());
+        }
+        if let Some(root) = &self.session.campaign {
+            paths.push(crate::session::campaign_overrides_path(root));
+        }
+        let mut problems: Vec<String> = Vec::new();
+        for p in &paths {
+            match blackletter_types::overrides::Overrides::load(p) {
+                Ok(ov) => {
+                    if let Err(e) = ov.apply(corpus) {
+                        problems.extend(e);
+                    }
+                }
+                Err(e) => problems.push(format!("house rules {p:?}: {e:#}")),
+            }
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("\n"))
         }
     }
 
@@ -1263,7 +1317,15 @@ mod tests {
             crate::autosave::Autosave::init(cx);
         });
         let window = cx.add_window(|_, cx| {
-            RootView::new(cx, Session::default(), None, None, Library::default(), None)
+            RootView::new(
+                cx,
+                Session::default(),
+                None,
+                None,
+                Library::default(),
+                None,
+                None,
+            )
         });
         window
             .update(cx, |view, window, cx| window.focus(&view.focus_handle, cx))
@@ -1286,6 +1348,46 @@ mod tests {
         cx.simulate_keystrokes(window.into(), "esc");
         cx.run_until_parked();
         assert!(!cx.read(|cx| root.read(cx).help));
+    }
+
+    #[gpui::test]
+    fn startup_folds_house_rules_into_the_corpus(cx: &mut TestAppContext) {
+        let dir =
+            std::env::temp_dir().join(format!("blackletter_root_overrides_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let rules = dir.join("house-rules.json");
+        std::fs::write(
+            &rules,
+            r#"[{"kind":"spell","index":"fireball","field":"level","value":4,"source":"GM ruling"}]"#,
+        )
+        .unwrap();
+        let srd = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en");
+        let corpus = Arc::new(
+            Corpus::load(&srd, blackletter_types::database::reference::Edition::Y2014).unwrap(),
+        );
+        let root = cx.add_window(|_window, cx| {
+            RootView::new(
+                cx,
+                Session::default(),
+                None,
+                Some(corpus),
+                Library::default(),
+                None,
+                Some(rules.clone()),
+            )
+        });
+        // The effective corpus carries the ruled value AND the citation;
+        // the wiki index stamps the row for the detail badge.
+        let root = root.root(cx).unwrap();
+        cx.read(|cx| {
+            let root = root.read(cx);
+            let c = root.corpus().expect("corpus");
+            assert_eq!(c.spell("fireball").unwrap().level, 4);
+            assert!(c.is_house_ruled("fireball"));
+            assert_eq!(c.house_rules["fireball"][0].source, "GM ruling");
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[gpui::test]
@@ -1335,6 +1437,7 @@ mod tests {
                 Some(path.clone()),
                 None,
                 Library::default(),
+                None,
                 None,
             )
         });

@@ -4887,6 +4887,7 @@ mod tests {
                     corpus.clone(),
                     Library::default(),
                     None,
+                    None,
                 )
             }),
             None => cx.add_window(|_, cx| {
@@ -4896,6 +4897,7 @@ mod tests {
                     None,
                     corpus,
                     Library::default(),
+                    None,
                     None,
                 )
             }),
@@ -6318,6 +6320,7 @@ mod tests {
                 Some(test_corpus()),
                 Library::default(),
                 Some(path.clone()),
+                None,
             )
         });
         window

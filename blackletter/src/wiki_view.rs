@@ -309,6 +309,10 @@ pub(crate) struct Detail {
     links: Vec<(WikiKind, String, String)>,
     back: Vec<(WikiKind, String, String)>,
     progression: Vec<ProgressRow>,
+    /// House rules touching this row (roadmap item 3): field, ruled
+    /// value, citation - the "what did WE rule" badge in the detail
+    /// header. Empty when the row follows the SRD/pack as written.
+    house_rules: Vec<(String, String, String)>,
 }
 
 /// One row of a class/subclass 1-20 progression table.
@@ -1096,6 +1100,16 @@ impl WikiView {
                             (known, d)
                         })
                 });
+        let house_rules =
+            self.corpus
+                .house_rules
+                .get(&row.id.index)
+                .map_or_else(Vec::new, |notes| {
+                    notes
+                        .iter()
+                        .map(|n| (n.field.clone(), n.value.clone(), n.source.clone()))
+                        .collect()
+                });
         Some(Detail {
             pinned: self.pinned.contains(&(row.id.kind, row.id.index.clone())),
             on_sheet,
@@ -1115,6 +1129,7 @@ impl WikiView {
             paragraphs,
             links,
             back,
+            house_rules,
         })
     }
 
@@ -1184,10 +1199,10 @@ impl WikiView {
                                             .text_color(theme::text())
                                             .child(Self::clip(&name, 60)),
                                     )
-                                    .when_some(save, |d, s| {
-                                        d.child(pill(s, theme::arcane()))
-                                    })
-                                    .when(conc, |d| d.child(pill(SharedString::from("conc"), theme::warn()))),
+                                    .when_some(save, |d, s| d.child(pill(s, theme::arcane())))
+                                    .when(conc, |d| {
+                                        d.child(pill(SharedString::from("conc"), theme::warn()))
+                                    }),
                             )
                             .child(
                                 div()
@@ -1735,18 +1750,15 @@ impl Render for WikiView {
                                         range
                                             .map(|slot| {
                                                 let r = index.row(hits[slot]);
-                                                let (save, conc) =
-                                                    r.facets.spell.as_ref().map_or(
-                                                        (None, false),
-                                                        |f| {
-                                                            (
-                                                                f.saves
-                                                                    .first()
-                                                                    .map(|s| cap_save(s)),
-                                                                f.concentration,
-                                                            )
-                                                        },
-                                                    );
+                                                let (save, conc) = r.facets.spell.as_ref().map_or(
+                                                    (None, false),
+                                                    |f| {
+                                                        (
+                                                            f.saves.first().map(|s| cap_save(s)),
+                                                            f.concentration,
+                                                        )
+                                                    },
+                                                );
                                                 Self::row_button(
                                                     r.name.clone(),
                                                     r.summary.clone(),
@@ -1995,6 +2007,17 @@ impl Render for DetailPanel {
                 .text_color(theme::muted())
                 .child(d.summary.clone()),
         )
+        .when(!d.house_rules.is_empty(), |dd| {
+            // The house-rule join: ruled fields above the SRD prose,
+            // each with its citation (roadmap item 3).
+            dd.child(Self::badge("HOUSE RULE", theme::warn()))
+                .children(d.house_rules.iter().map(|(field, value, source)| {
+                    div()
+                        .text_xs()
+                        .text_color(theme::subtext())
+                        .child(format!("{field} = {value}  —  {source}"))
+                }))
+        })
         .when(d.addable, |dd| {
             // flex row: a bare div in the detail column would stretch to
             // full width and read as a gold bar, not a button.
@@ -2349,6 +2372,42 @@ mod tests {
             let d = v.selected_detail(cx).unwrap();
             assert_eq!(d.save.as_deref(), Some("Wis"), "hold person: Wis save");
             assert!(d.conc, "hold person: concentration");
+        })
+        .ok();
+    }
+
+    #[gpui::test]
+    fn detail_badges_house_rules_with_citation(cx: &mut TestAppContext) {
+        let corpus = {
+            let mut c = (*corpus()).clone();
+            let ov: blackletter_types::overrides::Overrides = serde_json::from_str(
+                r#"[{"kind":"spell","index":"fireball","field":"level","value":4,"source":"Endara GM ruling"}]"#,
+            )
+            .unwrap();
+            ov.apply(&mut c).unwrap();
+            Arc::new(c)
+        };
+        let view = cx.add_window(|_window, cx| {
+            let library = cx.new(|_| Library::default());
+            WikiView::new(corpus, library, None, cx)
+        });
+        view.update(cx, |v, _window, cx| {
+            let fb = v.index.find(WikiKind::Spell, "fireball").unwrap();
+            v.sel = v.hits.iter().position(|&i| i == fb).unwrap();
+            let d = v.selected_detail(cx).unwrap();
+            assert_eq!(
+                d.house_rules,
+                vec![(
+                    "level".to_string(),
+                    "4".to_string(),
+                    "Endara GM ruling".to_string()
+                )]
+            );
+            // Untouched rows carry no badge data.
+            let hp = v.index.find(WikiKind::Spell, "hold-person").unwrap();
+            v.sel = v.hits.iter().position(|&i| i == hp).unwrap();
+            let d = v.selected_detail(cx).unwrap();
+            assert!(d.house_rules.is_empty());
         })
         .ok();
     }
