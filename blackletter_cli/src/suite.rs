@@ -13,7 +13,7 @@ use blackletter_types::database::corpus::Corpus;
 
 use crate::{ledger, print};
 
-pub fn load_corpus(packs: &[PathBuf]) -> anyhow::Result<Corpus> {
+pub fn load_corpus(packs: &[PathBuf], overrides: &[PathBuf]) -> anyhow::Result<Corpus> {
     let mut corpus = Corpus::load_vendored()
         .context("loading the vendored SRD (set BLACKLETTER_SRD_DIR to override)")?;
     for p in packs {
@@ -21,7 +21,27 @@ pub fn load_corpus(packs: &[PathBuf]) -> anyhow::Result<Corpus> {
             .merge_dir(p)
             .with_context(|| format!("merging corpus pack {p:?}"))?;
     }
+    apply_overrides(&mut corpus, overrides)?;
     Ok(corpus)
+}
+
+/// Fold house-rules files (roadmap item 3) into the corpus, in order
+/// (system layer first, campaign last — same precedence as packs).
+/// Returns the applied-change report for callers that display it.
+pub fn apply_overrides(
+    corpus: &mut Corpus,
+    overrides: &[PathBuf],
+) -> anyhow::Result<Vec<blackletter_types::overrides::Applied>> {
+    let mut report = Vec::new();
+    for p in overrides {
+        let ov = blackletter_types::overrides::Overrides::load(p)
+            .with_context(|| format!("reading house-rules file {p:?}"))?;
+        report.extend(
+            ov.apply(corpus)
+                .map_err(|problems| anyhow::anyhow!(problems.join("\n")))?,
+        );
+    }
+    Ok(report)
 }
 
 pub fn parse_spec(path: &Path) -> anyhow::Result<BuildSpec> {
@@ -32,7 +52,13 @@ pub fn parse_spec(path: &Path) -> anyhow::Result<BuildSpec> {
         .with_context(|| format!("{path:?} is not a valid BuildSpec"))
 }
 
-pub fn run(dir: &Path, packs: &[PathBuf], seed: Option<u64>, verbose: bool) -> anyhow::Result<()> {
+pub fn run(
+    dir: &Path,
+    packs: &[PathBuf],
+    overrides: &[PathBuf],
+    seed: Option<u64>,
+    verbose: bool,
+) -> anyhow::Result<()> {
     let mut specs: Vec<PathBuf> = fs::read_dir(dir)?
         .filter_map(|e| {
             let pb = e.ok()?.path();
@@ -43,7 +69,7 @@ pub fn run(dir: &Path, packs: &[PathBuf], seed: Option<u64>, verbose: bool) -> a
         .collect();
     anyhow::ensure!(!specs.is_empty(), "no *.json specs in {dir:?}");
     specs.sort();
-    let corpus = load_corpus(packs)?;
+    let corpus = load_corpus(packs, overrides)?;
     let mut failures = 0;
     for spec_path in &specs {
         let stem = spec_path

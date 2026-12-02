@@ -26,8 +26,8 @@ use blackletter_types::{
     library::Library,
     sheet::class::{CastingMechanic, ClassType},
     spell_slots::{CasterProgression, full_caster_slots, pact_magic},
-    wiki::{OwnedIndex, WikiIndex, WikiKind, apply_owned, find_entry, parse_dsl},
     wiki::facets::{CastingBucket, casting_bucket},
+    wiki::{OwnedIndex, WikiIndex, WikiKind, apply_owned, find_entry, parse_dsl},
 };
 
 use crate::{query, suite};
@@ -124,7 +124,7 @@ pub struct RulesTools {
 #[tool_router]
 impl RulesTools {
     fn new(packs: &[PathBuf], sheet: Option<PathBuf>) -> anyhow::Result<Self> {
-        let corpus = Arc::new(suite::load_corpus(packs)?);
+        let corpus = Arc::new(suite::load_corpus(packs, &[])?);
         let library = Library::default();
         let index = WikiIndex::build(&corpus, &library).into_owned();
         if let Some(p) = &sheet {
@@ -363,7 +363,10 @@ impl RulesTools {
         near.sort();
         near.truncate(5);
         let list: Vec<&str> = near.into_iter().map(|(_, i)| i).collect();
-        Err(format!("no spell {want:?}; close candidates: {}", list.join(", ")))
+        Err(format!(
+            "no spell {want:?}; close candidates: {}",
+            list.join(", ")
+        ))
     }
 
     /// Slots left at one level: the `spell_slot_N` plus `pact_slot_N`
@@ -387,9 +390,10 @@ impl RulesTools {
 
     /// The attached sheet, re-read per call so GUI autosaves are live.
     fn sheet(&self) -> Result<Character, String> {
-        let path = self.sheet_path.as_ref().ok_or(
-            "no character sheet attached — start the server with `mcp --sheet <path>`",
-        )?;
+        let path = self
+            .sheet_path
+            .as_ref()
+            .ok_or("no character sheet attached — start the server with `mcp --sheet <path>`")?;
         crate::read_sheet(path).map_err(|e| e.to_string())
     }
 
@@ -474,7 +478,10 @@ impl RulesTools {
             ));
         }
         if sp.material.is_some() && !c.can_afford_material(sp) {
-            reasons.push(format!("cannot afford the material component (gold: {})", c.gold));
+            reasons.push(format!(
+                "cannot afford the material component (gold: {})",
+                c.gold
+            ));
         }
         let slots: Vec<Value> = (1..=9)
             .filter(|l| Self::slot_total(&c, *l) > 0)
@@ -519,8 +526,10 @@ impl RulesTools {
             .iter()
             .map(|c| self.find_spell(c))
             .collect::<Result<_, _>>()?;
-        let bucket: Vec<CastingBucket> =
-            spells.iter().map(|s| casting_bucket(&s.casting_time)).collect();
+        let bucket: Vec<CastingBucket> = spells
+            .iter()
+            .map(|s| casting_bucket(&s.casting_time))
+            .collect();
         use CastingBucket::*;
         let mut problems: Vec<String> = Vec::new();
         let mut notes: Vec<String> = Vec::new();
@@ -607,10 +616,12 @@ impl RulesTools {
         let ct = ClassType::from(class.to_lowercase());
         use CasterProgression::*;
         let slots_at = |caster_level: i64| -> Value {
-            json!(full_caster_slots(caster_level)
-                .iter()
-                .map(|(l, n)| json!({"slot_level": l, "count": n}))
-                .collect::<Vec<_>>())
+            json!(
+                full_caster_slots(caster_level)
+                    .iter()
+                    .map(|(l, n)| json!({"slot_level": l, "count": n}))
+                    .collect::<Vec<_>>()
+            )
         };
         Ok(match ct.caster_progression() {
             None => json!({"class": class, "level": level, "progression": "none",
@@ -792,11 +803,10 @@ mod tests {
             .unwrap();
         assert_eq!(v["concentration_after"], "Web");
         assert!(
-            v["notes"]
-                .as_array()
+            v["notes"].as_array().unwrap().iter().any(|n| n
+                .as_str()
                 .unwrap()
-                .iter()
-                .any(|n| n.as_str().unwrap().contains("ends concentration on Hypnotic Pattern")),
+                .contains("ends concentration on Hypnotic Pattern")),
             "{v}"
         );
         // A non-concentration cast never ends the chain.
@@ -813,7 +823,9 @@ mod tests {
             .concentration_check_value("hypnotic pattern", "counterspell")
             .unwrap();
         assert_eq!(v["breaks"], false, "{v}");
-        let v = t.concentration_check_value("hypnotic pattern", "web").unwrap();
+        let v = t
+            .concentration_check_value("hypnotic pattern", "web")
+            .unwrap();
         assert_eq!(v["breaks"], true, "{v}");
         let e = t
             .concentration_check_value("hypnotic patern", "web")
@@ -863,7 +875,7 @@ mod tests {
             }
         });
         let spec: blackletter_types::build::BuildSpec = serde_json::from_value(spec).unwrap();
-        let corpus = suite::load_corpus(&[]).unwrap();
+        let corpus = suite::load_corpus(&[], &[]).unwrap();
         let mut c = blackletter_types::build::execute::execute_build(&corpus, &spec, Some(42))
             .expect("the wizard spec builds");
         // A fresh wizard's book is unprepared (faithful SRD semantics —
@@ -933,8 +945,7 @@ mod tests {
         let mut doc: serde_json::Value =
             serde_json::from_slice(&std::fs::read(sheet.path()).unwrap()).unwrap();
         doc["meters"]["meters"]["spell_slot_3"]["spent"] = serde_json::json!(2);
-        doc["concentrating"] =
-            serde_json::json!({"spell_name": "Hypnotic Pattern", "save_dc": 14});
+        doc["concentrating"] = serde_json::json!({"spell_name": "Hypnotic Pattern", "save_dc": 14});
         std::fs::write(sheet.path(), serde_json::to_string(&doc).unwrap()).unwrap();
         let t = RulesTools::new(&[], Some(sheet.path().to_path_buf())).unwrap();
         let v = t.can_cast_value("fireball").unwrap();
@@ -950,11 +961,10 @@ mod tests {
         let v = t.can_cast_value("web").unwrap();
         assert_eq!(v["can"], true, "{v}"); // 2nd-level slot is open
         assert!(
-            v["notes"]
-                .as_array()
+            v["notes"].as_array().unwrap().iter().any(|n| n
+                .as_str()
                 .unwrap()
-                .iter()
-                .any(|n| n.as_str().unwrap().contains("ends concentration on Hypnotic Pattern")),
+                .contains("ends concentration on Hypnotic Pattern")),
             "{v}"
         );
         // Counterspell is 3rd level — spent slots block it — but as a

@@ -13,11 +13,12 @@ pub fn run(
     spec_path: &Path,
     out: Option<&Path>,
     packs: &[PathBuf],
+    overrides: &[PathBuf],
     seed: Option<u64>,
     expect: Option<&Path>,
 ) -> anyhow::Result<()> {
     let spec = suite::parse_spec(spec_path)?;
-    let corpus = suite::load_corpus(packs)?;
+    let corpus = suite::load_corpus(packs, overrides)?;
 
     let character =
         execute_build(&corpus, &spec, seed).map_err(|e| anyhow::anyhow!("build failed: {e:#}"))?;

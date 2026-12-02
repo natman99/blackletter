@@ -55,6 +55,9 @@ enum Command {
         /// Extra corpus pack dirs, merged over the SRD in order.
         #[arg(long)]
         pack: Vec<PathBuf>,
+        /// House-rules JSON files, applied over the packs in order.
+        #[arg(long)]
+        overrides: Vec<PathBuf>,
         /// Seed for deterministic HP rolls.
         #[arg(long)]
         seed: Option<u64>,
@@ -89,12 +92,18 @@ enum Command {
         json: bool,
         #[arg(long)]
         pack: Vec<PathBuf>,
+        /// House-rules JSON files, applied over the packs in order.
+        #[arg(long)]
+        overrides: Vec<PathBuf>,
     },
     /// Search every corpus table by name/index substring.
     Lookup {
         term: String,
         #[arg(long)]
         pack: Vec<PathBuf>,
+        /// House-rules JSON files, applied over the packs in order.
+        #[arg(long)]
+        overrides: Vec<PathBuf>,
     },
     /// List a class's spell list (optionally up to --level).
     Spells {
@@ -107,10 +116,26 @@ enum Command {
         exclude: Vec<String>,
         #[arg(long)]
         pack: Vec<PathBuf>,
+        /// House-rules JSON files, applied over the packs in order.
+        #[arg(long)]
+        overrides: Vec<PathBuf>,
     },
     /// List a class's proficiency prompts and their candidates.
     Skills {
         class: String,
+        #[arg(long)]
+        pack: Vec<PathBuf>,
+        /// House-rules JSON files, applied over the packs in order.
+        #[arg(long)]
+        overrides: Vec<PathBuf>,
+    },
+    /// List and validate house-rules override files: one line per
+    /// applied change (target, field, old -> new, citation). Exits
+    /// nonzero, naming every unresolvable target, when a file has
+    /// problems — this is the validator for hand-edited rule files.
+    HouseRules {
+        files: Vec<PathBuf>,
+        /// Extra corpus pack dirs, merged over the SRD in order.
         #[arg(long)]
         pack: Vec<PathBuf>,
     },
@@ -157,15 +182,23 @@ fn main() -> anyhow::Result<()> {
             spec,
             out,
             pack,
+            overrides,
             seed,
             expect,
             suite,
             verbose,
         } => {
             if suite {
-                suite::run(&spec, &pack, seed, verbose)
+                suite::run(&spec, &pack, &overrides, seed, verbose)
             } else {
-                build_cmd::run(&spec, out.as_deref(), &pack, seed, expect.as_deref())
+                build_cmd::run(
+                    &spec,
+                    out.as_deref(),
+                    &pack,
+                    &overrides,
+                    seed,
+                    expect.as_deref(),
+                )
             }
         }
         Command::Ledger { sheet, expect } => {
@@ -178,12 +211,21 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Diff { a, b } => suite::diff(&a, &b),
-        Command::Wiki { query, json, pack } => {
-            let corpus = suite::load_corpus(&pack)?;
+        Command::Wiki {
+            query,
+            json,
+            pack,
+            overrides,
+        } => {
+            let corpus = suite::load_corpus(&pack, &overrides)?;
             query::wiki(&corpus, &query, json)
         }
-        Command::Lookup { term, pack } => {
-            let corpus = suite::load_corpus(&pack)?;
+        Command::Lookup {
+            term,
+            pack,
+            overrides,
+        } => {
+            let corpus = suite::load_corpus(&pack, &overrides)?;
             query::lookup(&corpus, &term);
             Ok(())
         }
@@ -192,13 +234,35 @@ fn main() -> anyhow::Result<()> {
             level,
             exclude,
             pack,
+            overrides,
         } => {
-            let corpus = suite::load_corpus(&pack)?;
+            let corpus = suite::load_corpus(&pack, &overrides)?;
             query::spells(&corpus, &class, level, &exclude)
         }
-        Command::Skills { class, pack } => {
-            let corpus = suite::load_corpus(&pack)?;
+        Command::Skills {
+            class,
+            pack,
+            overrides,
+        } => {
+            let corpus = suite::load_corpus(&pack, &overrides)?;
             query::skills(&corpus, &class)
+        }
+        Command::HouseRules { files, pack } => {
+            let mut corpus = suite::load_corpus(&pack, &[])?;
+            let report = suite::apply_overrides(&mut corpus, &files)?;
+            for a in &report {
+                println!(
+                    "{} ({}): {} {} -> {}  [{}]",
+                    a.index,
+                    a.kind.label(),
+                    a.field,
+                    a.old,
+                    a.new,
+                    a.source
+                );
+            }
+            println!("{} house rule(s) applied.", report.len());
+            Ok(())
         }
         Command::Mcp { pack, sheet } => mcp::run(&pack, sheet),
         Command::Print { sheet, pack } => {
