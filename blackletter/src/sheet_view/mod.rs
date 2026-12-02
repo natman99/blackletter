@@ -4704,6 +4704,56 @@ mod tests {
     }
 
     #[gpui::test]
+    #[ignore]
+    fn bench_sheet_frames(cx: &mut TestAppContext) {
+        use std::time::Instant;
+        let (window, root) = open_sheet_with(cx, Some(test_corpus()));
+        cx.run_until_parked();
+        let t = Instant::now();
+        for _ in 0..50 {
+            let _ = window.update(cx, |v, window, cx| {
+                let _ = v.render(window, cx);
+            });
+        }
+        eprintln!("sheet root render x50 (element build): {:?}", t.elapsed());
+        let t = Instant::now();
+        for _ in 0..10 {
+            root.update(cx, |_v, cx| cx.notify());
+            cx.run_until_parked();
+        }
+        eprintln!("sheet full frame idle x10: {:?}", t.elapsed());
+        let t = Instant::now();
+        for _ in 0..10 {
+            cx.simulate_keystrokes(window.into(), "j");
+            cx.run_until_parked();
+        }
+        eprintln!("sheet full frame keystroke x10: {:?}", t.elapsed());
+        // The wiki detail WITH a character loaded: the add-preview delta
+        // (clone-and-diff) rides every wiki typing frame in real use.
+        let wiki = window
+            .update(cx, |_view, _window, cx| {
+                let weak = cx.entity().downgrade();
+                cx.new(|app| {
+                    crate::wiki_view::WikiView::new(
+                        test_corpus(),
+                        app.new(|_| blackletter_types::library::Library::default()),
+                        Some(weak),
+                        app,
+                    )
+                })
+            })
+            .unwrap();
+        wiki.update(cx, |w, cx| {
+            let t = Instant::now();
+            for _ in 0..200 {
+                let d = w.selected_detail(cx);
+                std::hint::black_box(d.as_ref().map(|d| d.delta.len()));
+            }
+            eprintln!("selected_detail x200 (with char): {:?}", t.elapsed());
+        });
+    }
+
+    #[gpui::test]
     fn level_keys_change_levels_and_derived_numbers(cx: &mut TestAppContext) {
         let (window, root) = open_sheet(cx);
         let view = sheet(cx, &root);

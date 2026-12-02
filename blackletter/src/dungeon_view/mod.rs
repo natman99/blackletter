@@ -1444,6 +1444,38 @@ mod tests {
     }
 
     #[gpui::test]
+    #[ignore]
+    fn bench_dungeon_frames(cx: &mut TestAppContext) {
+        use std::time::Instant;
+        let (window, root) = open_dungeon(cx);
+        // A 16-room corridor with doors: enough geometry to matter.
+        cx.simulate_keystrokes(
+            window.into(),
+            "d l d l d l d l d l d l d l d l d k d k d k d k",
+        );
+        cx.run_until_parked();
+        let t = Instant::now();
+        for _ in 0..50 {
+            let _ = window.update(cx, |v, window, cx| {
+                let _ = v.render(window, cx);
+            });
+        }
+        eprintln!("dungeon root render x50 (element build): {:?}", t.elapsed());
+        let t = Instant::now();
+        for _ in 0..10 {
+            root.update(cx, |_v, cx| cx.notify());
+            cx.run_until_parked();
+        }
+        eprintln!("dungeon full frame idle x10: {:?}", t.elapsed());
+        let t = Instant::now();
+        for _ in 0..10 {
+            cx.simulate_keystrokes(window.into(), "l");
+            cx.run_until_parked();
+        }
+        eprintln!("dungeon full frame keystroke x10: {:?}", t.elapsed());
+    }
+
+    #[gpui::test]
     fn keys_build_and_edit_a_dungeon(cx: &mut TestAppContext) {
         let (window, root) = open_dungeon(cx);
 

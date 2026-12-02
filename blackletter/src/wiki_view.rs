@@ -62,6 +62,13 @@ struct ChipToggled {
     value: SharedString,
 }
 
+/// Kind-rail click inside the (cached) rail panel.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = wiki_view, no_json, no_register)]
+struct RailPick {
+    kind: WikiKind,
+}
+
 /// Cross-link click inside the (cached) detail panel.
 #[derive(Clone, PartialEq, gpui::Action)]
 #[action(namespace = wiki_view, no_json, no_register)]
@@ -257,6 +264,8 @@ pub struct WikiView {
     /// rebuild ~50 chips every frame.
     chips: Option<Entity<ChipPanel>>,
     detail_panel: Option<Entity<DetailPanel>>,
+    rail_panel: Option<Entity<RailPanel>>,
+    rail_sig: Vec<WikiKind>,
     /// Signature of the filter's chip-relevant half; drives chip dirty.
     chip_sig: String,
     /// Session-scoped pinned entries, shown as jump chips above the list.
@@ -340,6 +349,8 @@ impl WikiView {
             dsl: None,
             chips: None,
             detail_panel: None,
+            rail_panel: None,
+            rail_sig: Vec::new(),
             chip_sig: String::new(),
             pinned: Vec::new(),
             root,
@@ -390,7 +401,22 @@ impl WikiView {
             self.chip_sig = sig;
             self.sync_chips(cx);
         }
+        if self.rail_sig != self.filter.kinds {
+            self.rail_sig = self.filter.kinds.clone();
+            self.sync_rail(cx);
+        }
         self.sync_detail(cx);
+    }
+
+    /// Push the kind-gate state into the rail entity.
+    fn sync_rail(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = self.rail_panel.clone() else {
+            return;
+        };
+        panel.update(cx, |p, cx| {
+            p.selected = self.filter.kinds.clone();
+            cx.notify();
+        });
     }
 
     /// Recompute the selected entry's detail and push it into the panel.
@@ -963,23 +989,16 @@ impl WikiView {
         })
     }
 
-    fn rail_button(
-        kind: WikiKind,
-        count: usize,
-        slot: usize,
-        active: bool,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        div()
-            .id(("wiki-kind", slot))
-            .cursor_pointer()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .when(active, |d| d.bg(rgb(0x45_47_66)))
-            .text_color(rgb(if active { 0xcd_d6_f4 } else { 0x9c_af_c9 }))
-            .on_click(cx.listener(move |this, _, _window, cx| this.select_kind(kind, cx)))
-            .child(format!("{} ({count})", kind.label()))
+    /// Cut to `max` chars with an ellipsis BEFORE layout: gpui's
+    /// `truncate` lays out the whole string and then clips it, so an
+    /// unclipped 200-char summary pays triple the text-layout cost of
+    /// the ~70 chars the 430px column can actually show.
+    fn clip(s: &str, max: usize) -> String {
+        if s.chars().count() <= max {
+            return s.to_string();
+        }
+        let cut: String = s.chars().take(max).collect();
+        format!("{}…", cut.trim_end())
     }
 
     fn row_button(name: String, summary: String, slot: usize, active: bool) -> Stateful<Div> {
@@ -997,14 +1016,20 @@ impl WikiView {
                 div()
                     .flex()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().truncate().child(name))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(Self::clip(&name, 60)),
+                    )
                     .child(
                         div()
                             .text_xs()
                             .text_color(rgb(0x6c_70_86))
                             .max_w(px(320.))
                             .truncate()
-                            .child(summary),
+                            .child(Self::clip(&summary, 80)),
                     ),
             )
             .on_click(move |_, window, cx| {
@@ -1246,16 +1271,29 @@ impl Render for WikiView {
             pin_chips.push(bubble.into_any_element());
         }
 
-        let mut rail: Vec<_> = Vec::new();
-        for (i, (k, c)) in self.counts.iter().enumerate() {
-            rail.push(Self::rail_button(
-                *k,
-                *c,
-                i,
-                self.filter.kinds.as_slice() == [*k],
-                cx,
-            ));
+        // The kind rail lives in its own cached entity: 13 buttons that
+        // repaint only when the kind gate moves.
+        if self.rail_panel.is_none() {
+            let panel = cx.new(|_app| RailPanel {
+                counts: self.counts.clone(),
+                selected: self.filter.kinds.clone(),
+            });
+            self.rail_panel = Some(panel);
+            self.rail_sig = self.filter.kinds.clone();
         }
+        let rail_panel = self
+            .rail_panel
+            .clone()
+            .expect("just built")
+            .cached(StyleRefinement {
+                size: SizeRefinement {
+                    width: Some(Length::Definite(DefiniteLength::Absolute(
+                        AbsoluteLength::Pixels(px(170.)),
+                    ))),
+                    height: Length::Auto.into(),
+                },
+                ..Default::default()
+            });
         // Facet chips live in their own entity (ChipPanel); see refilter
         // for the signature that decides when it repaints.
         if self.chips.is_none() {
@@ -1348,6 +1386,9 @@ impl Render for WikiView {
             }))
             .on_action(cx.listener(|this, ev: &OpenLink, _window, cx| {
                 this.jump(&(ev.kind, ev.index.to_string()), cx);
+            }))
+            .on_action(cx.listener(|this, ev: &RailPick, _window, cx| {
+                this.select_kind(ev.kind, cx);
             }))
             // The field_key_actions! macro deliberately omits the
             // destructive/caret keys (the sheet needs custom backspace);
@@ -1458,7 +1499,7 @@ impl Render for WikiView {
                     .flex()
                     .gap_2()
                     // Rail.
-                    .child(div().flex().flex_col().gap_1().w(px(170.)).children(rail))
+                    .child(rail_panel)
                     // Hit list: virtualized — only visible rows are
                     // built, laid out, and painted per frame.
                     .child(
@@ -1490,6 +1531,49 @@ impl Render for WikiView {
                     .child(detail_panel),
             );
         crate::field_key_actions!(base, cx, after_wiki_change)
+    }
+}
+
+/// The kind rail, its own cached entity: 13 buttons that repaint only
+/// when the kind gate moves — search keystrokes and cursor moves leave
+/// it frozen. Counts are static per corpus; the gate is pushed in by
+/// `sync_rail`; clicks dispatch `RailPick` back to the wiki.
+struct RailPanel {
+    counts: Vec<(WikiKind, usize)>,
+    selected: Vec<WikiKind>,
+}
+
+impl Render for RailPanel {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let buttons: Vec<_> = self
+            .counts
+            .iter()
+            .enumerate()
+            .map(|(slot, (k, n))| {
+                let kind = *k;
+                let active = self.selected.as_slice() == [kind];
+                div()
+                    .id(("wiki-kind", slot))
+                    .cursor_pointer()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .when(active, |d| d.bg(rgb(0x45_47_66)))
+                    .text_color(rgb(if active { 0xcd_d6_f4 } else { 0x9c_af_c9 }))
+                    .on_click(move |_, window, cx| {
+                        window.dispatch_action(Box::new(RailPick { kind }), cx);
+                    })
+                    .child(format!("{} ({n})", k.label()))
+            })
+            .collect();
+        div()
+            .id("wiki-rail")
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(buttons)
+            .into_any()
     }
 }
 
@@ -2169,6 +2253,22 @@ mod tests {
             "idle frame, spell chips + empty list x10: {:?}",
             t.elapsed()
         );
+        // Headless breakdown of the typing path: filter scan vs detail
+        // build (no character here, so no add-preview delta).
+        let _ = view.update(cx, |v, _w, cx| {
+            let t = Instant::now();
+            for _ in 0..200 {
+                let hits = apply_owned(&v.index, &v.filter);
+                std::hint::black_box(hits.len());
+            }
+            eprintln!("apply_owned x200 (spell gate): {:?}", t.elapsed());
+            let t = Instant::now();
+            for _ in 0..200 {
+                let d = v.selected_detail(cx);
+                std::hint::black_box(d.map(|d| d.paragraphs.len()));
+            }
+            eprintln!("selected_detail x200 (no char): {:?}", t.elapsed());
+        });
     }
 
     #[gpui::test]
@@ -2234,6 +2334,43 @@ mod tests {
         let _ = view.update(cx, |v, _window, _cx| {
             assert!(!v.pinned.is_empty(), "p pins the selection");
         });
+    }
+
+    #[gpui::test]
+    fn rail_pick_from_the_cached_panel_gates_the_kind(cx: &mut TestAppContext) {
+        let view = cx.add_window(|_window, cx| {
+            let library = cx.new(|_| Library::default());
+            WikiView::new(corpus(), library, None, cx)
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, window, cx| {
+            let _ = v.render(window, cx); // builds the rail panel
+            window.focus(&v.focus_handle, cx);
+        })
+        .unwrap();
+        // The rail's buttons dispatch RailPick; the wiki's handler must
+        // gate the list exactly like a direct select_kind would.
+        view.update(cx, |_v, window, cx| {
+            window.dispatch_action(
+                Box::new(RailPick {
+                    kind: WikiKind::Class,
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        view.update(cx, |v, _w, _cx| {
+            assert_eq!(v.filter.kinds, vec![WikiKind::Class]);
+            assert!(
+                v.hits
+                    .iter()
+                    .all(|&h| v.index.row(h).id.kind == WikiKind::Class)
+            );
+            let panel = v.rail_panel.clone().expect("rail built");
+            assert_eq!(panel.read(_cx).selected, vec![WikiKind::Class]);
+        })
+        .unwrap();
     }
 
     #[gpui::test]
