@@ -46,9 +46,14 @@ badges carry words, errors carry text).
   detail = `surface_alt()`. Modals/pickers are the one place a card floats:
   `surface_alt()` + 1px `border_strong()` over `scrim()` — extend this to
   picker/ASI/level-up/class cards for a uniform card edge.
-- **Bottom chrome 24px + 24px:** hotkey tray (view-supplied key strings;
-  keycaps mono `subtext()`, labels `muted()`) above the status bar
-  (`surface()`, flush to window edges). Status bar left: mode badge +
+- **Bottom chrome 24px + 24px:** hotkey tray above the status bar
+  (`surface()`, flush to window edges). **[locked] overflow policy:** the
+  tray lists **view-specific keys only** (Spells shows cast/slot/expand keys;
+  the globals — ctrl-1/2/3, ctrl-s, ctrl-z, ctrl-t, ctrl-O — are stable and
+  live behind a new `?` help overlay listing all bindings). Keycaps mono
+  `subtext()`, labels `muted()`. Layout is `min-h 24px` with clean wrapping,
+  so even a long view-key set degrades to two lines instead of clipping at
+  narrow widths. The `?` overlay is a Phase 1 deliverable. Status bar left: mode badge +
   campaign/character; right: theme name + transient feedback.
   **[locked]** Mode badge: `good()` in INSERT, `muted()` in NORMAL (gold
   stays reserved for action/selection). Bottom chrome grows 22px → 48px:
@@ -61,7 +66,7 @@ badges carry words, errors carry text).
 | Role | Spec | gpui status |
 | --- | --- | --- |
 | Entry/section title | 18px/600, -0.01em | size/weight ✓; **letter-spacing unsupported** in pinned gpui — skip negative tracking |
-| Pane/group header | 11px/600 caps, +0.06em | workaround: thin spaces (`\u2009`) between glyphs, or skip tracking |
+| Pane/group header | 11px/600 caps | **[locked]** no tracking at all — thin-space injection breaks string search/copy and renders unevenly across fontconfig stacks; 11px/600 caps + `muted()` carries the hierarchy alone |
 | Body/rows | 13px, 1.45 prose, 28px fixed rows | ✓ |
 | Numeric/stat/modifier | 13px mono, tabular, right-aligned | ✓ — mono is tabular by nature; `FontFeatures([("tnum",1)])` available for sans numerals |
 | Meta/chips/keys | 11px/500, 20px chips | ✓ |
@@ -117,10 +122,13 @@ font installs.
 
 ## 5. Tab polish (adopted as written)
 
-**Sheet:** 3-col skill grid with 16px ◆/◇ proficiency gutter; SUMMARY rail
+**Sheet:** one left gutter for every list row, **[locked] 28px** — the
+proficiency ◆/◇ centers inside it (no separate 16px gutter), so the left edge
+of every row title sits on the same vertical rail across Skills, Spells,
+Features, and Conditions; SUMMARY rail
 with AC/HP two-col stat header (20px mono) over a hairline divider; 28px
-left status gutter on every list row (K/P/C pills, ◆ proficiency dot,
-`warn()` active-condition dot) so titles snap to one vertical rail — kill
+left status gutter (K/P/C pills, ◆ proficiency dot,
+`warn()` active-condition dot — all inside the same 28px rail) — kill
 inline `*`/`[c]`/`[k]`/`[P]` markers; merge slot meters into `CANTRIPS` /
 `LEVEL n` headers with right-aligned pips + counter; casting subheader
 (mono stats left, legend muted right); `conc`/`ritual` as right-aligned 18px
@@ -178,7 +186,7 @@ dot-grid vs canvas (decorative — exempt). Hit targets: chips ≥ 22px, rows
 | uniform `border_1` + `border_color` | ✓ (in use) |
 | 2px left edge bar | ✓ via child div (no `border_l_*` helpers) |
 | `font_features` (tnum) | ✓ raw tag list |
-| letter-spacing | ✗ — thin-space workaround or skip |
+| letter-spacing | ✗ — dropped entirely (locked) |
 | alpha tints | ✓ Hsla (scrim precedent) |
 | dot grid / pip circles | ✓ custom paint (dungeon precedent) |
 | JetBrains Mono | ✓ installed |
@@ -189,8 +197,9 @@ dot-grid vs canvas (decorative — exempt). Hit targets: chips ≥ 22px, rows
 ## 10. Implementation order (what's left, in sequence)
 
 0. `DesignTokens` module: spacing/size/radius consts + `tint()` helper.
-1. Shell: 36px top bar + underline tabs, hairline pane dividers, hotkey tray
-   + 24px status bar, mode badge.
+1. Shell: 36px top bar + nib mark (AssetSource), underline tabs, hairline
+   pane dividers, hotkey tray (view-keys only) + 24px status bar, mode badge,
+   `?` help overlay with the full binding list.
 2. Primitives: selection cursor (2px bar), chip/badge/secondary-button
    specs, PipMeter, input focus border.
 3. Sheet sub-views: skill grid, status gutter, spell level headers,
