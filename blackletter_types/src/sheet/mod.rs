@@ -1069,8 +1069,17 @@ impl Character {
                 .or_insert_with(|| grant.clone());
             entry.restore = grant.restore;
             entry.pb_scaled = grant.pb_scaled;
+            entry.level_scaled = grant.level_scaled.clone();
             if grant.pb_scaled {
                 entry.slot_number = self.skills.proficiency_bonus.max(0) as u32;
+            } else if let Some(cls) = grant.level_scaled.as_deref() {
+                entry.slot_number = self
+                    .classes
+                    .classes
+                    .iter()
+                    .filter(|c| c.class.index() == cls)
+                    .map(|c| c.level.0.max(0) as u32)
+                    .sum();
             } else {
                 entry.slot_number = grant.slot_number;
             }
@@ -2249,6 +2258,48 @@ mod tests {
             c.meters.meters.get("restore_balance").unwrap().slot_number,
             4
         );
+    }
+
+    #[test]
+    fn grant_meters_scale_with_class_levels() {
+        // `level_scaled` meters (sorcery points: points equal to sorcerer
+        // level) track levels in the named class — multiclass-correct,
+        // unlike pb_scaled or a static slot_number.
+        use crate::sheet::meter::RestoreTime;
+        let mut c = Character::new(
+            "Test".into(),
+            5,
+            HitPoints {
+                current: 37,
+                max: 37,
+                level_bonus: 0,
+                bonus: 0,
+                health_bonus_applied: 0,
+            },
+            ClassType::Sorcerer,
+            AbilityScores::default(),
+        );
+        let mut meter = Meter::new("Sorcery Point".into(), 2, RestoreTime::default());
+        meter.level_scaled = Some("sorcerer".into());
+        c.add_feature(crate::feature::Feature {
+            name: "Font of Magic".into(),
+            source: None,
+            effects: vec![crate::feature::Effect::Meter(meter)],
+        });
+        assert_eq!(c.meters.meters.get("Sorcery Point").unwrap().slot_number, 5);
+        // Two warlock levels must NOT add sorcery points.
+        c.classes.classes.push(crate::sheet::class::Class {
+            class: ClassType::Warlock,
+            subclass: String::new(),
+            spellcasting_ability: Some(Score::Cha),
+            level: Level(2),
+            hit_dice: Default::default(),
+            health_bonus_per_level: 0,
+            healing_die_remaining: 0,
+            max_healing_die: 0,
+        });
+        c.sync_grant_meters();
+        assert_eq!(c.meters.meters.get("Sorcery Point").unwrap().slot_number, 5);
     }
     #[test]
     fn test_spell_slots_full_caster() {

@@ -1928,6 +1928,43 @@ mod tests {
     }
 
     #[test]
+    fn starting_equipment_quantities_and_background_kit_land_in_inventory() {
+        // The class row's fixed kit carries per-entry quantities
+        // (Sorcerer: dagger x2) and the background's fixed kit belongs
+        // in the inventory too, not just on the Background display card.
+        let s = spec(
+            r#"{
+            "name": "Quant",
+            "race": "human",
+            "background": "acolyte",
+            "classes": [{"class": "sorcerer", "levels": 1, "subclass": "draconic"}],
+            "scores": {"str": 8, "dex": 14, "con": 14, "int": 10, "wis": 11, "cha": 16},
+            "choices": {
+                "skills": ["arcana", "persuasion"],
+                "equipment": ["crossbow-light", "crossbow-bolt", "component-pouch", "dungeoneers-pack"]
+            },
+            "spells": {
+                "cantrips": ["fire-bolt", "light", "mage-hand", "prestidigitation"],
+                "known": ["shield", "mage-armor"]
+            },
+            "progression": {"hp": "fixed"}
+        }"#,
+        );
+        let c = execute_build(&test_corpus(), &s, None).expect("builds");
+        assert_eq!(
+            c.inventory.0.get("Dagger").map(|i| i.quantity),
+            Some(2),
+            "sorcerer fixed kit is dagger x2"
+        );
+        assert!(
+            c.inventory.0.contains_key("Clothes, common")
+                && c.inventory.0.contains_key("Pouch"),
+            "acolyte fixed kit lands in inventory: {:?}",
+            c.inventory.0.keys().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn multiclass_prerequisites_are_enforced() {
         let s = spec(
             r#"{

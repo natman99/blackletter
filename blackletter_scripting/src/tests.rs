@@ -241,6 +241,7 @@ fn meter() {
             },
             source: Some(Source::Single("cake power".to_string())),
             pb_scaled: false,
+            level_scaled: None,
         }
     );
 }
@@ -513,6 +514,7 @@ fn meter_functions() {
             },
             source: Some(Source::Single("subclass feature".to_string())),
             pb_scaled: false,
+            level_scaled: None,
         }
     );
 }

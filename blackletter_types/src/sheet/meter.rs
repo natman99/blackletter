@@ -36,6 +36,12 @@ pub struct Meter {
     /// for non-scaled meters. Subclass features phrased "a number of times
     /// equal to your proficiency bonus" set this flag.
     pub pb_scaled: bool,
+    /// Slot count tracks the sheet's levels in a named class index (e.g.
+    /// `"sorcerer"` for sorcery points: points equal to sorcerer level,
+    /// multiclass-correct). Checked after `pb_scaled`; `slot_number` stays
+    /// the base for sheets with no levels in that class.
+    #[serde(default)]
+    pub level_scaled: Option<String>,
 }
 
 impl Meter {
@@ -47,6 +53,7 @@ impl Meter {
             spent: 0,
             source: None,
             pb_scaled: false,
+            level_scaled: None,
         }
     }
 

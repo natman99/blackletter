@@ -96,6 +96,11 @@ pub struct Expect {
     /// pins expanded/subclass spell grants against regression.
     #[serde(default)]
     pub spells: Vec<String>,
+    /// Meter name -> exact slot count the finished sheet must have
+    /// (e.g. {"Sorcery Point": 5}) — pins resource-pool grants and
+    /// their scaling against regression.
+    #[serde(default)]
+    pub meters: std::collections::BTreeMap<String, u32>,
     /// Per-level expectations, keyed by class level.
     #[serde(default)]
     pub levels: BTreeMap<i64, LevelExpect>,
@@ -183,6 +188,19 @@ pub fn diff(c: &Character, e: &Expect) -> Vec<String> {
                 "spells: {want:?} missing (sheet has {} spells)",
                 c.spells.spells.len()
             ));
+        }
+    }
+    for (name, want) in &e.meters {
+        match c.meters.meters.get(name) {
+            None => bad.push(format!(
+                "meters: {name:?} missing (sheet has {:?})",
+                c.meters.meters.keys().collect::<Vec<_>>()
+            )),
+            Some(m) if m.slot_number != *want => bad.push(format!(
+                "meters {name}: sheet {}, expect {want}",
+                m.slot_number
+            )),
+            Some(_) => {}
         }
     }
     for (level, le) in &e.levels {

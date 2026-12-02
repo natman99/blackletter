@@ -302,6 +302,18 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
         }
         c.proficiencies.add_index(idx);
     }
+    // The background's fixed kit lands in the inventory like the class's
+    // (the Background sheet object's `equipment` strings stay display
+    // fiction). Quantities come from the row, same as the class kit.
+    for entry in &bg_db.starting_equipment {
+        if let Some(eq) = corpus.item(&entry.equipment.index)
+            && let Ok(mut item) = Item::try_from_database(eq.clone())
+        {
+            item.quantity = entry.quantity.max(1) as i32;
+            item.equipped = eq.armor_class.is_some();
+            c.inventory.0.insert(item.name.clone(), item);
+        }
+    }
     c.gold = bg.gold;
     c.background = Some(bg);
 
@@ -377,6 +389,10 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
         if let Some(eq) = corpus.item(&entry.equipment.index)
             && let Ok(mut item) = Item::try_from_database(eq.clone())
         {
+            // The class row's per-entry quantity (Sorcerer's dagger x2)
+            // is the purchase count; the item row's own quantity field
+            // is unrelated (packaging, e.g. rations bundles).
+            item.quantity = entry.quantity.max(1) as i32;
             item.equipped = eq.armor_class.is_some();
             c.inventory.0.insert(item.name.clone(), item);
         }
