@@ -147,6 +147,9 @@ enum Command {
         /// Extra corpus pack dirs, merged over the SRD in order.
         #[arg(long)]
         pack: Vec<PathBuf>,
+        /// House-rules JSON files, applied over the packs in order.
+        #[arg(long)]
+        overrides: Vec<PathBuf>,
         /// Character sheet to attach for the state-shaped tools
         /// (slot_status / can_cast). Re-read on every call, so GUI
         /// autosaves show up immediately.
@@ -264,7 +267,11 @@ fn main() -> anyhow::Result<()> {
             println!("{} house rule(s) applied.", report.len());
             Ok(())
         }
-        Command::Mcp { pack, sheet } => mcp::run(&pack, sheet),
+        Command::Mcp {
+            pack,
+            overrides,
+            sheet,
+        } => mcp::run(&pack, &overrides, sheet),
         Command::Print { sheet, pack } => {
             let _pack = pack; // reserved: pack-aware names in a future dump refinement
             let c = read_sheet(&sheet)?;

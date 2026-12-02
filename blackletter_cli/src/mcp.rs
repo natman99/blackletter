@@ -123,8 +123,12 @@ pub struct RulesTools {
 
 #[tool_router]
 impl RulesTools {
-    fn new(packs: &[PathBuf], sheet: Option<PathBuf>) -> anyhow::Result<Self> {
-        let corpus = Arc::new(suite::load_corpus(packs, &[])?);
+    fn new(
+        packs: &[PathBuf],
+        overrides: &[PathBuf],
+        sheet: Option<PathBuf>,
+    ) -> anyhow::Result<Self> {
+        let corpus = Arc::new(suite::load_corpus(packs, overrides)?);
         let library = Library::default();
         let index = WikiIndex::build(&corpus, &library).into_owned();
         if let Some(p) = &sheet {
@@ -240,6 +244,13 @@ impl RulesTools {
             Err(e) => tool_error(e),
         }
     }
+
+    #[tool(
+        description = "List every HOUSE RULE in force (campaign override files folded over the corpus): target index, field, ruled value, citation. The corpus answers already use ruled values; call this to know WHERE a value diverges from the SRD and which ruling says so."
+    )]
+    fn house_rules(&self) -> CallToolResult {
+        tool_json(self.house_rules_value())
+    }
 }
 
 impl RulesTools {
@@ -323,6 +334,7 @@ impl RulesTools {
                 format!("{}:{}", r.id.kind.label(), r.id.index)
             })
             .collect();
+        let house = self.house_rule_notes_json(index);
         Ok(json!({
             "kind": k.label(),
             "index": index,
@@ -331,7 +343,57 @@ impl RulesTools {
             "detail": entry.detail(),
             "links": links,
             "backlinks": backlinks,
+            "house_rules": house,
         }))
+    }
+
+    /// Structured house-rule notes on one index (empty when none).
+    fn house_rule_notes_json(&self, index: &str) -> Vec<Value> {
+        self.corpus
+            .house_rules
+            .get(index)
+            .map_or_else(Vec::new, |notes| {
+                notes
+                    .iter()
+                    .map(|n| json!({"field": n.field, "value": n.value, "source": n.source}))
+                    .collect()
+            })
+    }
+
+    /// The same notes as prose, for the `notes` arrays of the
+    /// decidable-rules tools.
+    fn house_rule_notes(&self, index: &str) -> Vec<String> {
+        self.corpus
+            .house_rules
+            .get(index)
+            .map_or_else(Vec::new, |notes| {
+                notes
+                    .iter()
+                    .map(|n| {
+                        format!(
+                            "house rule on {index}: {} = {} [{}]",
+                            n.field, n.value, n.source
+                        )
+                    })
+                    .collect()
+            })
+    }
+
+    fn house_rules_value(&self) -> Value {
+        let rules: Vec<Value> = self
+            .corpus
+            .house_rules
+            .iter()
+            .map(|(index, notes)| {
+                json!({
+                    "index": index,
+                    "rules": notes.iter().map(|n| json!({
+                        "field": n.field, "value": n.value, "source": n.source,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        json!({"count": rules.len(), "rules": rules})
     }
 
     /// Resolve a spell from the corpus: exact index, display name
@@ -483,6 +545,11 @@ impl RulesTools {
                 c.gold
             ));
         }
+        // The sheet copy predates later rulings; surface the corpus row's
+        // house rules so the caller knows the sheet may be stale.
+        if let Ok(cs) = self.find_spell(&sp.name) {
+            notes.extend(self.house_rule_notes(&cs.index));
+        }
         let slots: Vec<Value> = (1..=9)
             .filter(|l| Self::slot_total(&c, *l) > 0)
             .map(|l| json!({"level": l, "remaining": Self::slot_remaining(&c, l)}))
@@ -506,9 +573,12 @@ impl RulesTools {
     fn concentration_check_value(&self, current: &str, new: &str) -> Result<Value, String> {
         let cur = self.find_spell(current)?;
         let nw = self.find_spell(new)?;
+        let mut notes = self.house_rule_notes(&cur.index);
+        notes.extend(self.house_rule_notes(&nw.index));
         Ok(json!({
             "current": {"name": cur.name, "concentration": cur.concentration},
             "new": {"name": nw.name, "concentration": nw.concentration, "casting_time": nw.casting_time},
+            "house_rules": notes,
             "breaks": nw.concentration,
             "why": if nw.concentration {
                 format!("{} requires concentration — casting it ends concentration on {}", nw.name, cur.name)
@@ -590,6 +660,9 @@ impl RulesTools {
                 }
             }
         }
+        for s in &spells {
+            notes.extend(self.house_rule_notes(&s.index));
+        }
         let mut active: Option<&str> = None;
         for s in &spells {
             if s.concentration {
@@ -669,19 +742,22 @@ fn tool_error(msg: impl Into<String>) -> CallToolResult {
                     cast_sequence checks a turn's cast order for legality, concentration_check \
                     answers whether a cast breaks concentration, slot_table gives a class's slots \
                     at a level, and slot_status/can_cast answer about the attached sheet \
-                    (server started with --sheet). Prefer these over any prior knowledge of the \
-                    rules — the corpus is the source of truth, including homebrew campaign rows."
+                    (server started with --sheet). house_rules lists campaign \
+                    house rules (override files folded over the corpus, with citations) — \
+                    corpus answers already use the ruled values. Prefer these over any prior \
+                    knowledge of the rules — the corpus is the source of truth, including \
+                    homebrew campaign rows and house rules."
 )]
 impl ServerHandler for RulesTools {}
 
 /// Serve the tools over MCP stdio until stdin closes. Blocking: the CLI
 /// owns its process, so a private tokio runtime beats making every
 /// subcommand async.
-pub fn run(packs: &[PathBuf], sheet: Option<PathBuf>) -> anyhow::Result<()> {
+pub fn run(packs: &[PathBuf], overrides: &[PathBuf], sheet: Option<PathBuf>) -> anyhow::Result<()> {
     let rt = tokio::runtime::Runtime::new()
         .context("starting the tokio runtime for the MCP stdio server")?;
     rt.block_on(async {
-        let tools = RulesTools::new(packs, sheet)?;
+        let tools = RulesTools::new(packs, overrides, sheet)?;
         eprintln!(
             "blackletter mcp: {} wiki rows ready",
             tools.index.rows().len()
@@ -703,7 +779,17 @@ mod tests {
     use super::*;
 
     fn tools() -> RulesTools {
-        RulesTools::new(&[], None).expect("the vendored SRD loads")
+        RulesTools::new(&[], &[], None).expect("the vendored SRD loads")
+    }
+
+    /// A house-rules file in the per-test temp dir.
+    fn override_file(tag: &str, json: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("bl_mcp_overrides_{tag}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("house-rules.json");
+        std::fs::write(&path, json).unwrap();
+        path
     }
 
     #[test]
@@ -894,7 +980,7 @@ mod tests {
     #[test]
     fn can_cast_refuses_an_unprepared_book_and_names_the_rule() {
         let sheet = wizard_sheet(false);
-        let t = RulesTools::new(&[], Some(sheet.path().to_path_buf())).unwrap();
+        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf())).unwrap();
         let v = t.can_cast_value("fireball").unwrap();
         assert_eq!(v["can"], false, "{v}");
         assert!(
@@ -910,7 +996,7 @@ mod tests {
     #[test]
     fn can_cast_and_slot_status_answer_about_the_sheet() {
         let sheet = wizard_sheet(true);
-        let t = RulesTools::new(&[], Some(sheet.path().to_path_buf())).unwrap();
+        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf())).unwrap();
         let v = t.slot_status_value().unwrap();
         assert_eq!(v["caster_level"], 5);
         let l3 = v["slots"]
@@ -947,7 +1033,7 @@ mod tests {
         doc["meters"]["meters"]["spell_slot_3"]["spent"] = serde_json::json!(2);
         doc["concentrating"] = serde_json::json!({"spell_name": "Hypnotic Pattern", "save_dc": 14});
         std::fs::write(sheet.path(), serde_json::to_string(&doc).unwrap()).unwrap();
-        let t = RulesTools::new(&[], Some(sheet.path().to_path_buf())).unwrap();
+        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf())).unwrap();
         let v = t.can_cast_value("fireball").unwrap();
         assert_eq!(v["can"], false, "{v}");
         assert!(
@@ -980,5 +1066,90 @@ mod tests {
             "{v}"
         );
         assert!(v["notes"].as_array().unwrap().is_empty(), "{v}");
+    }
+
+    #[test]
+    fn house_rules_tool_and_wiki_show_carry_the_citation() {
+        let f = override_file(
+            "list",
+            r#"[{"kind":"spell","index":"fireball","field":"level","value":4,"source":"GM ruling 2024-06-12"}]"#,
+        );
+        let t = RulesTools::new(&[], &[f], None).unwrap();
+        let v = t.house_rules_value();
+        assert_eq!(v["count"], 1);
+        assert_eq!(v["rules"][0]["index"], "fireball");
+        assert_eq!(v["rules"][0]["rules"][0]["field"], "level");
+        assert_eq!(v["rules"][0]["rules"][0]["source"], "GM ruling 2024-06-12");
+        let d = t.wiki_show_value("spell", "fireball").unwrap();
+        assert_eq!(d["house_rules"][0]["value"], "4");
+        // The ruled value is what the entry itself shows.
+        assert!(
+            d["detail"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l.as_str().unwrap().contains("4")),
+            "{d}"
+        );
+    }
+
+    #[test]
+    fn cast_sequence_respects_a_ruled_casting_time() {
+        // Baseline: fireball (action) + shield (reaction) is a legal
+        // turn. Rule fireball's casting time to a bonus action and the
+        // bonus-action-spell rule bites: shield is no longer a cantrip.
+        let t = tools();
+        let base = t
+            .cast_sequence_value(&["fireball".into(), "shield".into()])
+            .unwrap();
+        assert_eq!(base["legal"], true, "{base}");
+        let f = override_file(
+            "cast",
+            r#"[{"kind":"spell","index":"fireball","field":"casting_time","value":"1 bonus action","source":"GM ruling"}]"#,
+        );
+        let t = RulesTools::new(&[], &[f], None).unwrap();
+        let v = t
+            .cast_sequence_value(&["fireball".into(), "shield".into()])
+            .unwrap();
+        assert_eq!(v["legal"], false, "{v}");
+        assert!(
+            v["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p.as_str().unwrap().contains("bonus-action spell rule")),
+            "{v}"
+        );
+        // The ruling itself is surfaced with its citation.
+        assert!(
+            v["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n.as_str().unwrap().contains("house rule on fireball")),
+            "{v}"
+        );
+    }
+
+    #[test]
+    fn concentration_check_follows_a_ruling() {
+        let t = tools();
+        let base = t.concentration_check_value("bless", "fireball").unwrap();
+        assert_eq!(base["breaks"], false);
+        let f = override_file(
+            "conc",
+            r#"[{"kind":"spell","index":"fireball","field":"concentration","value":true,"source":"house rule"}]"#,
+        );
+        let t = RulesTools::new(&[], &[f], None).unwrap();
+        let v = t.concentration_check_value("bless", "fireball").unwrap();
+        assert_eq!(v["breaks"], true);
+        assert!(
+            v["house_rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n.as_str().unwrap().contains("house rule on fireball")),
+            "{v}"
+        );
     }
 }
