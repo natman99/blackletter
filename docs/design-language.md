@@ -204,9 +204,11 @@ dot-grid vs canvas (decorative — exempt). Hit targets: chips ≥ 22px, rows
 2. ✅ Primitives: selection cursor (2px bar), chip/badge/secondary-button
    specs, PipMeter (rounded_full divs — no custom paint needed), input
    focus underline (already in FieldElement; doc corrected to match).
-3. Sheet sub-views: skill grid, status gutter (28px unified), spell level
-   headers, condition pills, SUMMARY stat header, drawers, action rows.
-4. Wiki: 2-line rows, 88px label column, full-width DSL bar.
+3. ✅ Sheet sub-views: unified 28px status gutter (◆/◇, P/K/c, condition
+   dots), conc/ritual pills, trailing stat columns. Still open: SUMMARY
+   stat header, spell-level slot-meter headers, drawers, action rows.
+4. ✅ Wiki: 2-line rows, 88px label column. Still open: full-width DSL
+   bar (deferred — user's 360px alignment request wins for now).
 5. Dungeon: node state contrast fields, dot grid, docked inspector.
 6. Sweep: hover/disabled everywhere, WCAG test extension, card edges on
    picker/ASI/level-up/class modals, wizard step check in light mode.
