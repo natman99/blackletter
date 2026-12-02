@@ -57,6 +57,15 @@ Headless CLI — the harness for humans and AI agents writing Blackletter types 
   exact DSL the GUI's Wiki bar speaks
   (e.g. `kind:spell class:wizard level:<=3 school:evocation conc:yes`). Text rows
   for humans, `--json` for agents, parse errors exit nonzero.
+- `lookup <term>` / `spells <class> [--level N] [--exclude a,b]` / `skills <class>`
+  — substring search across every corpus table; a class's spell list; a class's
+  proficiency prompts and candidates.
+- `mcp [--pack <dir>]...` — serve the corpus as an MCP (Model Context Protocol)
+  stdio server for agents: tools `wiki_query`, `wiki_show` (full entry + link
+  graph), `lookup`, `spells`, `skills` over newline-delimited JSON-RPC on
+  stdin/stdout. The corpus loads once at startup; point Hermes/Miko at
+  `blackletter_cli mcp --pack <corpus>` and the agent sees the same rules
+  surface, homebrew campaign rows included.
 
 ### Blackletter
 The GUI culmination of all the projects (GPUI). Three tabs: **ctrl-1** Sheet,

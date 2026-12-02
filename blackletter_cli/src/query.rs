@@ -50,15 +50,20 @@ pub fn wiki(c: &Corpus, text: &str, json: bool) -> anyhow::Result<()> {
 }
 
 pub fn lookup(c: &Corpus, term: &str) {
-    let mut hits = 0;
-    let mut note = |h: &str| {
-        println!("{h}");
-        hits += 1;
-    };
+    for line in lookup_lines(c, term) {
+        println!("{line}");
+    }
+}
+
+/// The lookup rows as text lines — shared by the CLI print and the MCP
+/// `lookup` tool.
+pub fn lookup_lines(c: &Corpus, term: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut note = |h: String| out.push(h);
     for s in &c.spells {
         if contains(&s.index, term) || contains(&s.name, term) {
             let cls: Vec<&str> = s.classes.iter().map(|c| c.index.as_str()).collect();
-            note(&format!(
+            note(format!(
                 "spell      {:<28} L{:<2} [{}]",
                 s.index,
                 s.level,
@@ -74,7 +79,7 @@ pub fn lookup(c: &Corpus, term: &str) {
                 .map(|s| s.index.clone())
                 .or_else(|| f.class.as_ref().map(|c| c.index.clone()))
                 .unwrap_or_default();
-            note(&format!(
+            note(format!(
                 "feature    {:<28} L{:<2} {}",
                 f.index, f.level, owner
             ));
@@ -82,12 +87,12 @@ pub fn lookup(c: &Corpus, term: &str) {
     }
     for f in &c.feats {
         if contains(&f.index, term) || contains(&f.name, term) {
-            note(&format!("feat       {:<28} {}", f.index, f.name));
+            note(format!("feat       {:<28} {}", f.index, f.name));
         }
     }
     for s in &c.subclasses {
         if contains(&s.index, term) || contains(&s.name, term) {
-            note(&format!(
+            note(format!(
                 "subclass   {:<28} class {} ({})",
                 s.index, s.class.index, s.subclass_flavor
             ));
@@ -95,7 +100,7 @@ pub fn lookup(c: &Corpus, term: &str) {
     }
     for cl in &c.classes {
         if contains(&cl.index, term) || contains(&cl.name, term) {
-            note(&format!(
+            note(format!(
                 "class      {:<28} d{} {} subclass(es)",
                 cl.index,
                 cl.hit_die,
@@ -105,27 +110,28 @@ pub fn lookup(c: &Corpus, term: &str) {
     }
     for r in &c.races {
         if contains(&r.index, term) || contains(&r.name, term) {
-            note(&format!("race       {:<28} {}", r.index, r.name));
+            note(format!("race       {:<28} {}", r.index, r.name));
         }
     }
     for s in &c.subraces {
         if contains(&s.index, term) || contains(&s.name, term) {
-            note(&format!("subrace    {:<28} race {}", s.index, s.race.index));
+            note(format!("subrace    {:<28} race {}", s.index, s.race.index));
         }
     }
     for b in &c.backgrounds {
         if contains(&b.index, term) || contains(&b.name, term) {
-            note(&format!("background {:<28} {}", b.index, b.name));
+            note(format!("background {:<28} {}", b.index, b.name));
         }
     }
     for e in &c.items {
         if contains(&e.index, term) || contains(&e.name, term) {
-            note(&format!("equipment  {:<28} {}", e.index, e.name));
+            note(format!("equipment  {:<28} {}", e.index, e.name));
         }
     }
-    if hits == 0 {
-        println!("no corpus rows match {term:?}");
+    if out.is_empty() {
+        out.push(format!("no corpus rows match {term:?}"));
     }
+    out
 }
 
 pub fn spells(
@@ -134,6 +140,19 @@ pub fn spells(
     max_level: Option<i64>,
     exclude: &[String],
 ) -> anyhow::Result<()> {
+    print!("{}", spells_text(c, class, max_level, exclude)?);
+    Ok(())
+}
+
+/// The class spell list as text — shared by the CLI print and the MCP
+/// `spells` tool.
+pub fn spells_text(
+    c: &Corpus,
+    class: &str,
+    max_level: Option<i64>,
+    exclude: &[String],
+) -> anyhow::Result<String> {
+    use std::fmt::Write as _;
     anyhow::ensure!(c.class(class).is_some(), "corpus has no class {class:?}");
     let top = max_level.unwrap_or(9).min(9);
     let excluded = |s: &blackletter_types::database::spell::DatabaseSpell| {
@@ -141,6 +160,7 @@ pub fn spells(
             .iter()
             .any(|x| contains(&s.index, x) || contains(&s.name, x))
     };
+    let mut out = String::new();
     for lvl in 0..=top {
         let mut list: Vec<_> = c
             .class_spell_list(class, lvl)
@@ -151,7 +171,7 @@ pub fn spells(
         if list.is_empty() {
             continue;
         }
-        println!("--- {class} level {lvl} ---");
+        writeln!(out, "--- {class} level {lvl} ---")?;
         for s in list {
             let flags = match (s.concentration, s.ritual) {
                 (true, true) => " (con, ritual)",
@@ -159,27 +179,36 @@ pub fn spells(
                 (false, true) => " (ritual)",
                 _ => "",
             };
-            println!("  {:<30} {}{flags}", s.index, s.name);
+            writeln!(out, "  {:<30} {}{flags}", s.index, s.name)?;
         }
     }
-    Ok(())
+    Ok(out)
 }
 
 pub fn skills(c: &Corpus, class: &str) -> anyhow::Result<()> {
+    print!("{}", skills_text(c, class)?);
+    Ok(())
+}
+
+/// The class proficiency prompts as text — shared by the CLI print and
+/// the MCP `skills` tool.
+pub fn skills_text(c: &Corpus, class: &str) -> anyhow::Result<String> {
+    use std::fmt::Write as _;
     let cl = c
         .class(class)
         .ok_or_else(|| anyhow::anyhow!("corpus has no class {class:?}"))?;
+    let mut out = String::new();
     for ch in &cl.proficiency_choices {
-        println!("--- {} (choose {}) ---", ch.desc, ch.choose);
+        writeln!(out, "--- {} (choose {}) ---", ch.desc, ch.choose)?;
         for cand in ch.candidates() {
-            println!("  {}", cand.index);
+            writeln!(out, "  {}", cand.index)?;
         }
     }
     if !cl.proficiencies.is_empty() {
-        println!("--- fixed proficiencies ---");
+        writeln!(out, "--- fixed proficiencies ---")?;
         for p in &cl.proficiencies {
-            println!("  {}", p.index);
+            writeln!(out, "  {}", p.index)?;
         }
     }
-    Ok(())
+    Ok(out)
 }

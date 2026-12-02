@@ -7,6 +7,7 @@ mod build_cmd;
 mod check;
 mod kinds;
 mod ledger;
+mod mcp;
 mod packtpl;
 mod print;
 mod query;
@@ -113,6 +114,15 @@ enum Command {
         #[arg(long)]
         pack: Vec<PathBuf>,
     },
+    /// Serve the corpus as an MCP (Model Context Protocol) stdio server
+    /// for agents: wiki_query / wiki_show / lookup / spells / skills.
+    /// Speaks newline-delimited JSON-RPC on stdin/stdout; the corpus is
+    /// loaded once at startup.
+    Mcp {
+        /// Extra corpus pack dirs, merged over the SRD in order.
+        #[arg(long)]
+        pack: Vec<PathBuf>,
+    },
     /// Print a human-readable dump of a character sheet JSON.
     Print {
         sheet: PathBuf,
@@ -185,6 +195,7 @@ fn main() -> anyhow::Result<()> {
             let corpus = suite::load_corpus(&pack)?;
             query::skills(&corpus, &class)
         }
+        Command::Mcp { pack } => mcp::run(&pack),
         Command::Print { sheet, pack } => {
             let _pack = pack; // reserved: pack-aware names in a future dump refinement
             let c = read_sheet(&sheet)?;

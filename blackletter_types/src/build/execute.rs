@@ -54,7 +54,7 @@ pub(crate) fn near_spell_names(
 }
 
 /// Wagner–Fischer edit distance over chars (small words; no deps).
-fn edit_distance(a: &str, b: &str) -> usize {
+pub fn edit_distance(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
     let mut prev: Vec<usize> = (0..=b.len()).collect();
     let mut cur = vec![0usize; b.len() + 1];
