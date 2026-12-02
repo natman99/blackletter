@@ -23,6 +23,7 @@ use blackletter_types::wiki::{
     find_entry, parse_dsl, print_filter,
 };
 
+use crate::design;
 use crate::field::{Field, FieldElement, FieldOwner, field_keys};
 use crate::root::RootView;
 use crate::theme;
@@ -1798,6 +1799,22 @@ struct DetailPanel {
 }
 
 impl DetailPanel {
+    /// Semantic badge (design-language.md §4): pill, 15% tint fill under
+    /// semantic-color text; WCAG holds because the text sits on the
+    /// underlying pane, the tint only tints it.
+    fn badge(text: &'static str, color: gpui::Hsla) -> gpui::Div {
+        div()
+            .h(gpui::px(design::BADGE))
+            .px(gpui::px(design::SPACE_2))
+            .flex()
+            .items_center()
+            .rounded_full()
+            .bg(theme::tint(color, 0.15))
+            .text_xs()
+            .text_color(color)
+            .child(text)
+    }
+
     fn new() -> Self {
         Self { detail: None }
     }
@@ -1918,18 +1935,8 @@ impl Render for DetailPanel {
             ),
         )
         .map(|dd| match d.on_sheet {
-            Some(true) => dd.child(
-                div()
-                    .text_xs()
-                    .text_color(theme::faint())
-                    .child("on this character"),
-            ),
-            Some(false) => dd.child(
-                div()
-                    .text_xs()
-                    .text_color(theme::faint())
-                    .child("not on this character"),
-            ),
+            Some(true) => dd.child(Self::badge("owned", theme::good())),
+            Some(false) => dd.child(Self::badge("not owned", theme::muted())),
             None => dd,
         })
         .when(!d.delta.is_empty(), |dd| {
@@ -1939,7 +1946,18 @@ impl Render for DetailPanel {
                     .text_color(theme::dim())
                     .child("if added (preview, nothing changes)"),
             )
-            .children(d.delta.iter().map(|l| div().text_xs().child(l.clone())))
+            .children(d.delta.iter().map(|l| {
+                div()
+                    .text_xs()
+                    .text_color(if l.starts_with('+') {
+                        theme::good()
+                    } else if l.starts_with('-') {
+                        theme::danger()
+                    } else {
+                        theme::subtext()
+                    })
+                    .child(l.clone())
+            }))
         })
         .children(
             d.paragraphs

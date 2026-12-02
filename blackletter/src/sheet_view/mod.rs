@@ -2770,7 +2770,23 @@ impl SheetView {
                         d.child(div().w(gpui::px(2.)).h_full().bg(theme::accent()))
                     })
                     .child(div().child(label))
-                    .child(div().text_color(pip_color).child(pips))
+                    // Pip meter (design-language.md §4): 8px circles,
+                    // filled = semantic color, empty = border_strong ring.
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .items_center()
+                            .children(pips.chars().map(|c| {
+                                div()
+                                    .size(gpui::px(8.))
+                                    .rounded_full()
+                                    .when(c == '\u{25cf}', |d| d.bg(pip_color))
+                                    .when(c != '\u{25cf}', |d| {
+                                        d.border_1().border_color(theme::border_strong())
+                                    })
+                            })),
+                    )
                     .child(div().text_color(theme::muted()).child(left)),
             )
             .into_any_element()

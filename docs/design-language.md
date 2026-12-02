@@ -102,9 +102,10 @@ font installs.
   spell slots, `accent()` class resources); spent = 1.5px `border_strong()`
   ring. Right-aligned fixed column + `(3/5)` counter. Replaces the `●/○`
   text pips in `row_pips` with custom paint (dungeon precedent).
-- **Inputs:** framed 1px `border_strong()`, fill = parent panel.
-  **[rule]** Focused input border → `accent()` — this is the focus
-  affordance the app currently lacks entirely. Caret/selection stay
+- **Inputs:** the existing FieldElement pattern is the standard — a
+  `room_fill()` box with a 1px bottom edge: `room_border()` at rest,
+  `accent()` while focused (implemented in `field.rs` paint; every
+  search/DSL/wizard field already shares it). Caret/selection stay
   `select()`. Placeholder `faint()`, typed `text()`, errors `danger()`
   `text_xs`.
 - **Hover [rule]:** secondary buttons border `border()`→`border_strong()`;
@@ -196,14 +197,15 @@ dot-grid vs canvas (decorative — exempt). Hit targets: chips ≥ 22px, rows
 
 ## 10. Implementation order (what's left, in sequence)
 
-0. `DesignTokens` module: spacing/size/radius consts + `tint()` helper.
-1. Shell: 36px top bar + nib mark (AssetSource), underline tabs, hairline
+0. ✅ `design.rs`: spacing/size/radius consts + `tint()` helper.
+1. ✅ Shell: 36px top bar + nib mark (AssetSource), underline tabs, hairline
    pane dividers, hotkey tray (view-keys only) + 24px status bar, mode badge,
    `?` help overlay with the full binding list.
-2. Primitives: selection cursor (2px bar), chip/badge/secondary-button
-   specs, PipMeter, input focus border.
-3. Sheet sub-views: skill grid, status gutter, spell level headers,
-   condition pills, SUMMARY stat header, drawers, action rows.
+2. ✅ Primitives: selection cursor (2px bar), chip/badge/secondary-button
+   specs, PipMeter (rounded_full divs — no custom paint needed), input
+   focus underline (already in FieldElement; doc corrected to match).
+3. Sheet sub-views: skill grid, status gutter (28px unified), spell level
+   headers, condition pills, SUMMARY stat header, drawers, action rows.
 4. Wiki: 2-line rows, 88px label column, full-width DSL bar.
 5. Dungeon: node state contrast fields, dot grid, docked inspector.
 6. Sweep: hover/disabled everywhere, WCAG test extension, card edges on
