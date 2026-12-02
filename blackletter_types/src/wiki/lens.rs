@@ -6,7 +6,7 @@
 
 use super::{
     entry::{WikiId, WikiKind},
-    facets::FacetBag,
+    facets::{FacetBag, SpellFacets},
 };
 use std::str::FromStr;
 
@@ -16,9 +16,10 @@ use crate::sheet::{Character, condition::ConditionKind, skills::Skill};
 pub enum Lens {
     /// The character already has this entry on the sheet.
     Owned,
-    /// The character could take it right now: on a class spell list at
-    /// an open slot level, feat prerequisites met, or a class feature
-    /// at or below a class level they already have.
+    /// The character could take it right now: on a class spell list (or
+    /// a cross-class grant like Magical Secrets) at an open slot level,
+    /// feat prerequisites met, or a class feature at or below a class
+    /// level they already have.
     Eligible,
 }
 
@@ -26,8 +27,114 @@ pub enum Lens {
 pub fn lens_matches(id: &WikiId, name: &str, facets: &FacetBag, lens: Lens, c: &Character) -> bool {
     match lens {
         Lens::Owned => owned(id.kind, name, c),
-        Lens::Eligible => eligible(id.kind, facets, c),
+        Lens::Eligible => eligible(id.kind, name, facets, c),
     }
+}
+
+/// Cross-class spell-list grants (wiki G4): features or subclasses that
+/// open another class's spell list — or a fixed spell table — to the
+/// character (Bard's Magical Secrets, Clockwork Soul's Clockwork Magic,
+/// Divine Soul's cleric list, EK/AT's restricted wizard list). Keyed by
+/// display name, matched against sheet grants and subclass names.
+/// Features whose grant is prose-only (Arcane Initiate's two chosen
+/// spells, Pact Magic's patron list) are deliberately absent — never
+/// fake a gate.
+struct SpellGrant {
+    /// Feature or subclass display names that carry the grant.
+    keys: &'static [&'static str],
+    /// Specific spells learned outright (wiki row names, case-insensitive).
+    fixed: &'static [&'static str],
+    /// Spell lists opened by the grant.
+    lists: &'static [&'static str],
+    /// If set, list access covers only these schools (spells-known
+    /// restriction; `None` = whole list).
+    schools: Option<&'static [&'static str]>,
+}
+
+const ALL_CASTER_LISTS: &[&str] = &[
+    "artificer",
+    "bard",
+    "cleric",
+    "druid",
+    "ranger",
+    "sorcerer",
+    "warlock",
+    "wizard",
+];
+
+const EK_AT_SCHOOLS: &[&str] = &[
+    "abjuration",
+    "divination",
+    "enchantment",
+    "evocation",
+    "illusion",
+];
+
+const SPELL_LIST_GRANTS: &[SpellGrant] = &[
+    SpellGrant {
+        keys: &["Magical Secrets", "Additional Magical Secrets"],
+        fixed: &[],
+        lists: ALL_CASTER_LISTS,
+        schools: None,
+    },
+    SpellGrant {
+        // 2024 PHB Clockwork Soul: the fixed table is learned outright;
+        // replacements draw abjuration/transmutation from sorc/warlock/wiz.
+        keys: &["Clockwork Magic", "Clockwork Soul"],
+        fixed: &[
+            "Alarm",
+            "Protection from Evil and Good",
+            "Aid",
+            "Lesser Restoration",
+            "Dispel Magic",
+            "Protection from Energy",
+            "Freedom of Movement",
+            "Summon Construct",
+            "Greater Restoration",
+            "Wall of Force",
+        ],
+        lists: &["sorcerer", "warlock", "wizard"],
+        schools: Some(&["abjuration", "transmutation"]),
+    },
+    SpellGrant {
+        // XGE Divine Soul: the whole cleric list counts as sorcerer.
+        keys: &["Divine Soul"],
+        fixed: &[],
+        lists: &["cleric"],
+        schools: None,
+    },
+    SpellGrant {
+        keys: &["Eldritch Knight"],
+        fixed: &[],
+        lists: &["wizard"],
+        schools: Some(EK_AT_SCHOOLS),
+    },
+    SpellGrant {
+        keys: &["Arcane Trickster"],
+        fixed: &[],
+        lists: &["wizard"],
+        schools: Some(EK_AT_SCHOOLS),
+    },
+];
+
+/// Whether a spell-list grant on the sheet covers this spell. The caller
+/// has already applied the slot-budget gate.
+fn granted_spell_access(c: &Character, name: &str, s: &SpellFacets) -> bool {
+    SPELL_LIST_GRANTS.iter().any(|g| {
+        let have = g.keys.iter().any(|k| {
+            c.has_grant(k)
+                || c.classes
+                    .classes
+                    .iter()
+                    .any(|cl| !cl.subclass.is_empty() && cl.subclass.eq_ignore_ascii_case(k))
+        });
+        have && (g.fixed.iter().any(|f| f.eq_ignore_ascii_case(name))
+            || (g.schools.is_none_or(|sch| {
+                sch.iter().any(|k| k.eq_ignore_ascii_case(&s.school))
+            }) && s.classes.iter().any(|cls| {
+                g.lists.iter().any(|l| l.eq_ignore_ascii_case(cls))
+            })))
+    })
 }
 
 fn owned(kind: WikiKind, name: &str, c: &Character) -> bool {
@@ -67,7 +174,7 @@ fn owned(kind: WikiKind, name: &str, c: &Character) -> bool {
     }
 }
 
-fn eligible(kind: WikiKind, facets: &FacetBag, c: &Character) -> bool {
+fn eligible(kind: WikiKind, name: &str, facets: &FacetBag, c: &Character) -> bool {
     let sheet_classes = || c.classes.classes.iter();
     match kind {
         WikiKind::Spell => {
@@ -76,10 +183,11 @@ fn eligible(kind: WikiKind, facets: &FacetBag, c: &Character) -> bool {
             };
             // Cantrips (level 0) fit any slot budget; the class-list
             // gate still applies. Pact slots count too (`pact_slot_N`).
-            s.level <= max_slot_level(c)
-                && s.classes
-                    .iter()
-                    .any(|cls| sheet_classes().any(|cl| cl.class.index() == *cls))
+            if s.level > max_slot_level(c) {
+                return false;
+            }
+            sheet_classes().any(|cl| s.classes.iter().any(|cls| cl.class.index() == *cls))
+                || granted_spell_access(c, name, s)
         }
         WikiKind::Feat => {
             // Ability-score prerequisites are the expressible kind; a
@@ -137,6 +245,7 @@ mod tests {
             Character,
             ability_score::AbilityScore,
             class::{Class, Level},
+            feature::Feature,
             condition::{Condition, ConditionKind},
             meter::{Meter, RestoreTime},
             skills::Skill,
@@ -161,10 +270,11 @@ mod tests {
         c
     }
 
-    fn spell_facets(level: u8, classes: &[&str]) -> FacetBag {
+    fn spell_facets(level: u8, classes: &[&str], school: &str) -> FacetBag {
         FacetBag {
             spell: Some(SpellFacets {
                 level,
+                school: school.into(),
                 classes: classes.iter().map(|c| (*c).to_string()).collect(),
                 ..Default::default()
             }),
@@ -175,12 +285,139 @@ mod tests {
     #[test]
     fn eligible_spells_gate_on_class_list_and_slot_budget() {
         let wiz = wizard(5); // slots through 3rd
-        let f = |lvl: u8, cls: &[&str]| eligible(WikiKind::Spell, &spell_facets(lvl, cls), &wiz);
-        assert!(f(3, &["wizard"]), "3rd-level wizard spell at 5th");
-        assert!(f(0, &["wizard"]), "cantrips fit any budget");
-        assert!(!f(3, &["cleric"]), "cleric list is not wizard-eligible");
-        assert!(!f(9, &["wizard"]), "no 9th-level slots at 5");
-        assert!(!f(3, &[]), "no class list, no eligibility");
+        let f = |n: &str, lvl: u8, cls: &[&str]| {
+            eligible(WikiKind::Spell, n, &spell_facets(lvl, cls, "evocation"), &wiz)
+        };
+        assert!(f("Acid Arrow", 3, &["wizard"]), "3rd-level wizard spell at 5th");
+        assert!(f("Fire Bolt", 0, &["wizard"]), "cantrips fit any budget");
+        assert!(!f("Cure Wounds", 3, &["cleric"]), "cleric list is not wizard-eligible");
+        assert!(!f("Wish", 9, &["wizard"]), "no 9th-level slots at 5");
+        assert!(!f("Alias", 3, &[]), "no class list, no eligibility");
+    }
+
+    #[test]
+    fn magical_secrets_opens_other_class_lists() {
+        let mut bard = Character::default();
+        bard.classes.classes.push(Class::new(Level(10), "bard"));
+        for n in 1..=5 {
+            bard.meters.meters.insert(
+                format!("spell_slot_{n}"),
+                Meter::new(format!("spell_slot_{n}"), 2, RestoreTime::default()),
+            );
+        }
+        let cleric2 = spell_facets(2, &["cleric"], "conjuration");
+        assert!(
+            !eligible(WikiKind::Spell, "Spiritual Weapon", &cleric2, &bard),
+            "no feature, no grant"
+        );
+        bard.features.inner.push(Feature {
+            name: "Magical Secrets".into(),
+            ..Default::default()
+        });
+        assert!(
+            eligible(WikiKind::Spell, "Spiritual Weapon", &cleric2, &bard),
+            "cleric spell eligible once Magical Secrets is on the sheet"
+        );
+        assert!(
+            !eligible(
+                WikiKind::Spell,
+                "True Resurrection",
+                &spell_facets(9, &["cleric"], "conjuration"),
+                &bard
+            ),
+            "slot budget still gates grants"
+        );
+    }
+
+    #[test]
+    fn clockwork_magic_grants_fixed_table_and_replacement_schools() {
+        let mut sorc = Character::default();
+        sorc.classes.classes.push(Class::new(Level(9), "sorcerer"));
+        sorc.classes.classes[0].subclass = "Clockwork Soul".into();
+        for n in 1..=5 {
+            sorc.meters.meters.insert(
+                format!("spell_slot_{n}"),
+                Meter::new(format!("spell_slot_{n}"), 2, RestoreTime::default()),
+            );
+        }
+        // Fixed-table spell, on no sorcerer list of its own.
+        assert!(
+            eligible(
+                WikiKind::Spell,
+                "Aid",
+                &spell_facets(2, &["cleric", "paladin"], "abjuration"),
+                &sorc
+            ),
+            "Clockwork table spells are eligible via the subclass"
+        );
+        // Replacement clause: wizard-list abjuration.
+        assert!(
+            eligible(
+                WikiKind::Spell,
+                "Magic Circle",
+                &spell_facets(3, &["cleric", "warlock", "wizard"], "abjuration"),
+                &sorc
+            ),
+            "abjuration from the wizard list is a legal replacement"
+        );
+        assert!(
+            !eligible(
+                WikiKind::Spell,
+                "Animate Dead",
+                &spell_facets(3, &["wizard"], "necromancy"),
+                &sorc
+            ),
+            "wrong school is not a legal replacement"
+        );
+        assert!(
+            !eligible(
+                WikiKind::Spell,
+                "Spiritual Weapon",
+                &spell_facets(2, &["cleric"], "conjuration"),
+                &sorc
+            ),
+            "the cleric list is not part of the replacement clause"
+        );
+    }
+
+    #[test]
+    fn eldritch_knight_wizard_access_is_school_gated() {
+        let mut knight = Character::default();
+        knight.classes.classes.push(Class::new(Level(7), "fighter"));
+        knight.classes.classes[0].subclass = "Eldritch Knight".into();
+        for n in 1..=4 {
+            knight.meters.meters.insert(
+                format!("spell_slot_{n}"),
+                Meter::new(format!("spell_slot_{n}"), 2, RestoreTime::default()),
+            );
+        }
+        assert!(
+            eligible(
+                WikiKind::Spell,
+                "Fireball",
+                &spell_facets(3, &["sorcerer", "wizard"], "evocation"),
+                &knight
+            ),
+            "evocation from the wizard list is EK-eligible"
+        );
+        assert!(
+            !eligible(
+                WikiKind::Spell,
+                "Stinking Cloud",
+                &spell_facets(3, &["bard", "sorcerer", "wizard"], "conjuration"),
+                &knight
+            ),
+            "conjuration is outside EK's schools"
+        );
+        assert!(
+            !eligible(
+                WikiKind::Spell,
+                "Cure Wounds",
+                &spell_facets(1, &["bard", "cleric", "druid", "ranger"], "evocation"),
+                &knight
+            ),
+            "the cleric list is not EK's list"
+        );
     }
 
     #[test]
@@ -198,10 +435,10 @@ mod tests {
             feat: Some(FeatFacets::default()),
             ..Default::default()
         };
-        assert!(eligible(WikiKind::Feat, &with, &c), "STR 15 meets 13");
-        assert!(eligible(WikiKind::Feat, &open, &c), "no prereqs is open");
+        assert!(eligible(WikiKind::Feat, "", &with, &c), "STR 15 meets 13");
+        assert!(eligible(WikiKind::Feat, "", &open, &c), "no prereqs is open");
         c.ability_scores.str = AbilityScore::new(12, 0);
-        assert!(!eligible(WikiKind::Feat, &with, &c), "STR 12 fails 13");
+        assert!(!eligible(WikiKind::Feat, "", &with, &c), "STR 12 fails 13");
     }
 
     #[test]
@@ -217,7 +454,7 @@ mod tests {
                 }),
                 ..Default::default()
             };
-            eligible(WikiKind::Feature, &bag, &c)
+            eligible(WikiKind::Feature, "", &bag, &c)
         };
         assert!(f(Some("fighter"), 5), "same class, same level");
         assert!(f(Some("fighter"), 2), "already past it");

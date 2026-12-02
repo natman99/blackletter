@@ -81,8 +81,10 @@ bottom tray lists only the hotkeys that work on screen.
 - Sheet-aware: entries show an "on this character" badge, and adding is previewed
   as a modifier delta before anything touches the sheet. With a sheet open, the
   chip panel gains a `sheet` row: `owned` filters to what the character has,
-  `eligible` to what they could take right now (class spell lists at open slot
-  levels, feat prerequisites, class features at reached levels). Same as DSL
+  `eligible` to what they could take right now (class spell lists — and
+  cross-class grants like Magical Secrets, Clockwork Magic, Divine Soul, or
+  Eldritch Knight's school-restricted wizard list — at open slot levels, feat
+  prerequisites, class features at reached levels). Same as DSL
   tokens `owned:yes` / `eligible:me`.
 - Class/subclass entries render the full 1–20 progression matrix.
 
