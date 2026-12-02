@@ -5529,8 +5529,12 @@ mod tests {
         let view = sheet(cx, &root);
         view.update(cx, |v, _cx| {
             v.doc.edit(|c| {
-                c.inventory.0.insert("Bag of Holding".into(), Default::default());
-                c.inventory.0.insert("Flimflam Widget".into(), Default::default());
+                c.inventory
+                    .0
+                    .insert("Bag of Holding".into(), Default::default());
+                c.inventory
+                    .0
+                    .insert("Flimflam Widget".into(), Default::default());
             });
             v.section = Section::Inventory;
             v.sel = 1; // BTree order: Flimflam Widget — no wiki entry.

@@ -790,4 +790,39 @@ mod tests {
             super::super::entry::SourceLayer::Custom
         );
     }
+
+    #[test]
+    #[ignore]
+    fn bench_build_and_query() {
+        use super::super::filter::apply_owned;
+        use super::super::{OwnedIndex, WikiFilter};
+        use std::time::Instant;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en");
+        let corpus = crate::database::corpus::Corpus::load(
+            &dir,
+            crate::database::reference::Edition::Y2014,
+        )
+        .unwrap();
+        let lib = crate::library::Library::default();
+        let t = Instant::now();
+        let ix = WikiIndex::build(&corpus, &lib);
+        let n = ix.rows().len();
+        eprintln!("build: {:?} for {n} rows", t.elapsed());
+        let owned: OwnedIndex = ix.into_owned();
+        let f = WikiFilter::default();
+        let t = Instant::now();
+        for _ in 0..50 {
+            let hits = apply_owned(&owned, &f);
+            std::hint::black_box(hits.len());
+        }
+        eprintln!("apply default x50: {:?}", t.elapsed());
+        let mut f2 = WikiFilter::default();
+        f2.text = vec!["fire".into(), "ba".into()];
+        let t = Instant::now();
+        for _ in 0..50 {
+            let hits = apply_owned(&owned, &f2);
+            std::hint::black_box(hits.len());
+        }
+        eprintln!("apply text x50: {:?}", t.elapsed());
+    }
 }

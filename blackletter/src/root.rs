@@ -265,7 +265,10 @@ impl RootView {
     /// Build the wiki if needed; never touch focus. The `w` lookup needs
     /// this: grabbing focus before the lookup is known to succeed reads
     /// as a tab-switch on a miss (and re-enters the sheet's update).
-    fn build_wiki(&mut self, cx: &mut Context<Self>) -> Option<Entity<crate::wiki_view::WikiView>> {
+    pub(crate) fn build_wiki(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::wiki_view::WikiView>> {
         if let Some(view) = &self.wiki {
             return Some(view.clone());
         }
@@ -1043,7 +1046,7 @@ mod tests {
             cx.read(|cx| root
                 .read(cx)
                 .corpus()
-                .map_or(true, |c| c.feats.iter().all(|f| f.index != "probe-feat"))),
+                .is_none_or(|c| c.feats.iter().all(|f| f.index != "probe-feat"))),
             "campaign corpus layer must not leak into other campaigns"
         );
         let _ = std::fs::remove_dir_all(&dir);

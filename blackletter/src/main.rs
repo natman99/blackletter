@@ -77,7 +77,7 @@ fn main() {
                 ..Default::default()
             },
             |_, cx| {
-                cx.new(|cx| {
+                let root = cx.new(|cx| {
                     RootView::new(
                         cx,
                         session,
@@ -86,7 +86,14 @@ fn main() {
                         library,
                         session::library_path(),
                     )
-                })
+                });
+                // Warm the wiki index at startup, not on the first
+                // ctrl-3: the debug build costs ~30ms and that used to
+                // land as a hitch when the tab opened.
+                root.update(cx, |view, cx| {
+                    let _ = view.build_wiki(cx);
+                });
+                root
             },
         ) {
             Ok(w) => w,
