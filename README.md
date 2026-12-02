@@ -42,9 +42,13 @@ Headless CLI — the harness for humans and AI agents writing Blackletter types 
 - `build <spec.json> [--out sheet.json] [--seed N] [--pack <dir>]... [--expect <json>] [--suite]`
   — end-to-end character from a declarative BuildSpec (race/subrace, class stack with
   multiclass entry gates, subclass, background, scores, skill/language/equipment
-  picks, spells, ASI/feat per level); every unresolvable choice is a hard error
-  naming the valid options. `--expect` verifies a build against assertions
-  (hp/scores/per-level grants); `--suite` builds a whole directory.
+  picks, spells including expanded-table replacements, ASI/feat per level); every
+  unresolvable choice is a hard error naming the valid options. `--expect` verifies a
+  build against assertions (hp/scores/subclass/AC/languages/spells/meters/per-level
+  grants); `--suite` builds a whole directory, verifying a sibling
+  `<stem>-expect.json` when present. Pack dirs merge over the SRD in order; the GUI
+  additionally auto-merges `<campaign root>/corpus` last, so a synced campaign folder
+  carries its own homebrew rows.
 - `ledger <sheet.json> [--expect <json>]` — the level-by-level grant ledger of a
   saved sheet, diffable against expectations.
 - `diff <a.json> <b.json>` — field-by-field sheet comparison.
