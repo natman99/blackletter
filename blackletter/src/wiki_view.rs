@@ -806,8 +806,14 @@ impl WikiView {
             } else {
                 theme::surface_alt()
             })
+            .border_1()
+            .border_color(if active {
+                theme::accent()
+            } else {
+                theme::border()
+            })
             .text_color(if active {
-                theme::text()
+                theme::accent()
             } else {
                 theme::subtext()
             })
@@ -1109,6 +1115,11 @@ impl WikiView {
                 div()
                     .flex()
                     .gap_2()
+                    // Selection cursor (design-language.md §4): the 2px
+                    // accent bar gives j/k scrolling a vertical track.
+                    .when(active, |d| {
+                        d.child(div().w(px(2.)).h_full().bg(theme::accent()))
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -1898,7 +1909,6 @@ impl Render for DetailPanel {
                     .px_2()
                     .py_1()
                     .rounded_md()
-                    .bg(theme::surface())
                     .border_1()
                     .border_color(theme::border_strong())
                     .text_xs()

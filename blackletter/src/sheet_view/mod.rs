@@ -2727,7 +2727,15 @@ impl SheetView {
                 this.sel = i;
                 cx.notify();
             }))
-            .child(text)
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .when(selected, |d| {
+                        d.child(div().w(gpui::px(2.)).h_full().bg(theme::accent()))
+                    })
+                    .child(text),
+            )
             .into_any_element()
     }
 
@@ -2758,6 +2766,9 @@ impl SheetView {
                 div()
                     .flex()
                     .gap_2()
+                    .when(selected, |d| {
+                        d.child(div().w(gpui::px(2.)).h_full().bg(theme::accent()))
+                    })
                     .child(div().child(label))
                     .child(div().text_color(pip_color).child(pips))
                     .child(div().text_color(theme::muted()).child(left)),
