@@ -77,8 +77,8 @@ canvas, keycaps). Sans/body = **Allo** (OFL, user-supplied; the variable
 face's registered family is **"Allo Variable"**, `design::SANS`, set on
 the app root div and inherited). A missing family degrades through
 gpui's built-in fallback stack (ends in Noto Sans/DejaVu), never a
-crash. Allo ships weights 500-900 only: body text renders at the 500
-default instance, so the 400-weight spec reads slightly heavier.
+crash. The font pack ships weights 400-900 (reissued pack), so body text
+renders true Regular.
 
 ---
 
