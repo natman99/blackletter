@@ -15,6 +15,9 @@ use std::sync::Arc;
 
 use blackletter_types::database::corpus::Corpus;
 use blackletter_types::library::Library;
+use blackletter_types::sheet::Score;
+use blackletter_types::sheet::spells::SpellType;
+use blackletter_types::wiki::entry::WikiEntry;
 use blackletter_types::wiki::facets::{
     AttackFilter, CastingBucket, DurationBucket, RangeBucket, Tri,
 };
@@ -299,6 +302,9 @@ pub(crate) struct Detail {
     layer: &'static str,
     name: String,
     summary: String,
+    /// Spell header pills: saving-throw score ("Dex") and concentration.
+    save: Option<String>,
+    conc: bool,
     paragraphs: Vec<String>,
     links: Vec<(WikiKind, String, String)>,
     back: Vec<(WikiKind, String, String)>,
@@ -975,6 +981,24 @@ impl WikiView {
         let summary = entry
             .as_ref()
             .map_or_else(|| row.summary.clone(), |e| e.summary());
+        // Spell header badges: the corpus dc_type index is a Score
+        // ("dex"), and sheet custom spells carry SpellType::Saving.
+        let (save, conc) = entry.as_ref().map_or((None, false), |e| match e {
+            WikiEntry::Spell(s) => (
+                s.dc.as_ref()
+                    .and_then(|dc| dc.dc_type.index.parse::<Score>().ok())
+                    .map(|sc| sc.to_string()),
+                s.concentration,
+            ),
+            WikiEntry::CustomSpell(s) => (
+                match s.spell_type {
+                    SpellType::Saving { dc_type, .. } => Some(dc_type.to_string()),
+                    _ => None,
+                },
+                s.concentration,
+            ),
+            _ => (None, false),
+        });
         let paragraphs = entry.map_or_else(Vec::new, |e| e.detail());
         let resolve = |refs: &[WikiRef]| -> Vec<(WikiKind, String, String)> {
             refs.iter()
@@ -1082,6 +1106,8 @@ impl WikiView {
                 SourceLayer::Custom => "custom",
             },
             name: row.name.clone(),
+            save,
+            conc,
             summary,
             paragraphs,
             links,
@@ -1118,10 +1144,14 @@ impl WikiView {
                     .flex()
                     .gap_2()
                     // Selection cursor (design-language.md §4): the 2px
-                    // accent bar gives j/k scrolling a vertical track.
-                    .when(active, |d| {
-                        d.child(div().w(px(2.)).h_full().bg(theme::accent()))
-                    })
+                    // bar always occupies its slot — only the fill toggles,
+                    // so selecting never nudges the title right.
+                    .child(
+                        div()
+                            .w(px(2.))
+                            .h_full()
+                            .when(active, |d| d.bg(theme::accent())),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -1814,7 +1844,7 @@ impl DetailPanel {
     /// Semantic badge (design-language.md §4): pill, 15% tint fill under
     /// semantic-color text; WCAG holds because the text sits on the
     /// underlying pane, the tint only tints it.
-    fn badge(text: &'static str, color: gpui::Hsla) -> gpui::Div {
+    fn badge(text: impl Into<SharedString>, color: gpui::Hsla) -> gpui::Div {
         div()
             .h(gpui::px(design::BADGE))
             .px(gpui::px(design::SPACE_2))
@@ -1824,7 +1854,7 @@ impl DetailPanel {
             .bg(theme::tint(color, 0.15))
             .text_xs()
             .text_color(color)
-            .child(text)
+            .child(text.into())
     }
 
     fn new() -> Self {
@@ -1895,6 +1925,10 @@ impl Render for DetailPanel {
                 .gap_2()
                 .items_baseline()
                 .child(div().text_lg().child(d.name.clone()))
+                .when_some(d.save.clone(), |dd, s| {
+                    dd.child(Self::badge(format!("{s} save"), theme::arcane()))
+                })
+                .when(d.conc, |dd| dd.child(Self::badge("conc", theme::warn())))
                 .child(
                     div()
                         .text_xs()
@@ -2243,6 +2277,27 @@ mod tests {
     fn corpus() -> Arc<Corpus> {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en");
         Arc::new(Corpus::load(&dir, Edition::Y2014).expect("vendored corpus loads"))
+    }
+
+    #[gpui::test]
+    fn spell_detail_carries_save_and_conc(cx: &mut TestAppContext) {
+        let view = cx.add_window(|_window, cx| {
+            let library = cx.new(|_| Library::default());
+            WikiView::new(corpus(), library, None, cx)
+        });
+        view.update(cx, |v, _window, cx| {
+            let fb = v.index.find(WikiKind::Spell, "fireball").unwrap();
+            v.sel = v.hits.iter().position(|&i| i == fb).unwrap();
+            let d = v.selected_detail(cx).unwrap();
+            assert_eq!(d.save.as_deref(), Some("Dex"), "fireball: Dex save");
+            assert!(!d.conc, "fireball: no concentration");
+            let hp = v.index.find(WikiKind::Spell, "hold-person").unwrap();
+            v.sel = v.hits.iter().position(|&i| i == hp).unwrap();
+            let d = v.selected_detail(cx).unwrap();
+            assert_eq!(d.save.as_deref(), Some("Wis"), "hold person: Wis save");
+            assert!(d.conc, "hold person: concentration");
+        })
+        .ok();
     }
 
     #[gpui::test]

@@ -2748,9 +2748,14 @@ impl SheetView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .when(selected, |d| {
-                        d.child(div().w(gpui::px(2.)).h_full().bg(theme::accent()))
-                    })
+                    // Cursor bar always occupies its slot; only the fill
+                    // toggles, so selecting never nudges the title right.
+                    .child(
+                        div()
+                            .w(gpui::px(2.))
+                            .h_full()
+                            .when(selected, |d| d.bg(theme::accent())),
+                    )
                     .child(
                         div()
                             .w(gpui::px(design::GUTTER))
@@ -2809,9 +2814,12 @@ impl SheetView {
                 div()
                     .flex()
                     .gap_2()
-                    .when(selected, |d| {
-                        d.child(div().w(gpui::px(2.)).h_full().bg(theme::accent()))
-                    })
+                    .child(
+                        div()
+                            .w(gpui::px(2.))
+                            .h_full()
+                            .when(selected, |d| d.bg(theme::accent())),
+                    )
                     .child(div().child(label))
                     // Pip meter (design-language.md §4): 8px circles,
                     // filled = semantic color, empty = border_strong ring.
@@ -3193,6 +3201,13 @@ impl SheetView {
                 "k"
             };
             let mut trailing = Vec::new();
+            // Saving-throw spells get their own pill (the corpus dc_type
+            // lands in SpellType::Saving on the sheet spell).
+            if let blackletter_types::sheet::spells::SpellType::Saving { dc_type, .. } =
+                s.spell_type
+            {
+                trailing.push(Self::pill(format!("{dc_type} save"), theme::arcane()));
+            }
             if s.concentration {
                 trailing.push(Self::pill("conc".into(), theme::warn()));
             }
