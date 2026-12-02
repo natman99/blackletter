@@ -26,6 +26,14 @@ pub const GUTTER: f32 = 28.; // one left rail for every sheet list row
 pub const LABEL_COL: f32 = 88.; // wiki facet labels, right-aligned
 pub const FIELD_W: f32 = 360.; // search + DSL boxes share this width
 
+/// Fonts (docs/design-language.md fonts section, revised 2026-12-02):
+/// body text is Allo (the variable face — its registered family name is
+/// "Allo Variable"), every mono surface is JetBrains Mono. A missing
+/// family degrades through gpui's built-in fallback stack (which ends
+/// in Noto Sans / DejaVu), never a crash.
+pub const SANS: &str = "Allo Variable";
+pub const MONO: &str = "JetBrains Mono";
+
 /// Radii: 4px controls, 8px cards, full for pills.
 pub const R_CONTROL: f32 = 4.;
 pub const R_CARD: f32 = 8.;

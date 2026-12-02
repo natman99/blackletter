@@ -372,7 +372,7 @@ impl RootView {
             .items_center()
             .child(
                 div()
-                    .font_family("JetBrains Mono")
+                    .font_family(crate::design::MONO)
                     .text_color(theme::subtext())
                     .child(key),
             )
@@ -1112,6 +1112,9 @@ impl Render for RootView {
             .relative()
             .flex()
             .flex_col()
+            // Body font for the whole app (inherited by every child);
+            // mono surfaces opt back in via design::MONO.
+            .font_family(crate::design::SANS)
             .bg(theme::bg())
             .text_color(theme::text())
             .on_action(cx.listener(Self::on_mode_sheet))

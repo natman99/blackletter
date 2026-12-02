@@ -1338,7 +1338,7 @@ impl FieldOwner for WikiView {
     }
 
     fn family(&self) -> SharedString {
-        "monospace".into()
+        crate::design::MONO.into()
     }
 
     fn size(&self) -> f32 {
@@ -2187,7 +2187,7 @@ impl FieldOwner for DslField {
     }
 
     fn family(&self) -> SharedString {
-        "monospace".into()
+        crate::design::MONO.into()
     }
 
     fn size(&self) -> f32 {

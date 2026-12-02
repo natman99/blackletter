@@ -71,9 +71,14 @@ badges carry words, errors carry text).
 | Numeric/stat/modifier | 13px mono, tabular, right-aligned | ✓ — mono is tabular by nature; `FontFeatures([("tnum",1)])` available for sans numerals |
 | Meta/chips/keys | 11px/500, 20px chips | ✓ |
 
-**[locked] Fonts:** mono = **JetBrains Mono** (already installed
-system-wide). Sans = system stack (Cantarell/Noto via fontconfig) — no new
-font installs.
+**[superseded 2026-12-02, user request] Fonts:** mono = **JetBrains Mono**
+everywhere (`design::MONO` — fields, picker, wizard, forms, dungeon
+canvas, keycaps). Sans/body = **Allo** (OFL, user-supplied; the variable
+face's registered family is **"Allo Variable"**, `design::SANS`, set on
+the app root div and inherited). A missing family degrades through
+gpui's built-in fallback stack (ends in Noto Sans/DejaVu), never a
+crash. Allo ships weights 500-900 only: body text renders at the 500
+default instance, so the 400-weight spec reads slightly heavier.
 
 ---
 
@@ -216,6 +221,9 @@ dot-grid vs canvas (decorative — exempt). Hit targets: chips ≥ 22px, rows
 ## 11. Decisions (locked 2026-12-01)
 
 1. **Fonts:** system sans + JetBrains Mono. No installs.
+   **[revised 2026-12-02]** Allo (user-supplied, OFL, installed to
+   ~/.local/share/fonts) is the body face; JetBrains Mono is the only
+   mono family named in code.
 2. **Bottom chrome:** 24px hotkey tray + 24px status bar. Accepted.
 3. **Icons:** `assets/blackletter-transparent.svg` (currentColor) in-app,
    tinted by the live theme (`accent()` for the nib mark);

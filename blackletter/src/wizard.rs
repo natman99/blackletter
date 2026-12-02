@@ -656,7 +656,7 @@ impl FieldOwner for WizardView {
     }
 
     fn family(&self) -> SharedString {
-        "monospace".into()
+        crate::design::MONO.into()
     }
 
     fn size(&self) -> f32 {

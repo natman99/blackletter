@@ -955,7 +955,7 @@ impl FieldOwner for DungeonView {
     }
 
     fn family(&self) -> SharedString {
-        "monospace".into()
+        crate::design::MONO.into()
     }
 
     fn size(&self) -> f32 {

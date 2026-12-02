@@ -284,7 +284,7 @@ pub fn paint(frame: &Frame, g: Geometry, window: &mut Window, cx: &mut gpui::App
                     let label = format!("DC{dc}");
                     let run = gpui::TextRun {
                         len: label.len(),
-                        font: gpui::font("monospace"),
+                        font: gpui::font(crate::design::MONO),
                         color: theme::text(),
                         background_color: None,
                         underline: None,
@@ -439,7 +439,7 @@ fn paint_label(
 ) {
     let run = gpui::TextRun {
         len: text.len(),
-        font: gpui::font("monospace"),
+        font: gpui::font(crate::design::MONO),
         color,
         background_color: None,
         underline: None,
