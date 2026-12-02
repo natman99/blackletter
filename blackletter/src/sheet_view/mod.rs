@@ -423,6 +423,11 @@ impl SheetView {
         }
     }
 
+    /// Character name for the root status bar.
+    pub fn character_name(&self) -> String {
+        self.doc.character.name.clone()
+    }
+
     fn on_wiki_lookup(&mut self, _: &WikiLookUp, _window: &mut Window, cx: &mut Context<Self>) {
         let Some((kind, name)) = self.wiki_row_name() else {
             self.report("nothing to look up on this row", cx);

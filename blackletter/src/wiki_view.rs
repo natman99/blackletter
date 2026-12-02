@@ -840,6 +840,11 @@ impl WikiView {
     /// Sheet -> wiki: find the row for `name` (optionally kind-gated), select
     /// it, and make the list show it. Name matching folds case and
     /// hyphens/underscores; exact name beats exact index beats substring.
+    /// Insert mode flag, for the root tray/status chrome.
+    pub fn insert_mode(&self) -> bool {
+        self.insert
+    }
+
     pub fn open_by_name(
         &mut self,
         kind: Option<WikiKind>,
@@ -1444,8 +1449,6 @@ impl Render for WikiView {
             .size_full()
             .flex()
             .flex_col()
-            .gap_1()
-            .p_2()
             .on_action(cx.listener(|this, _: &WikiUp, _window, cx| {
                 this.move_sel(-1, cx);
             }))
@@ -1523,82 +1526,93 @@ impl Render for WikiView {
                     this.leave_insert(window, cx);
                 }),
             )
-            // Top: search field + match count.
+            // Top rows (search, DSL, chips, pins) keep padded margins;
+            // the pane row below docks edge-to-edge (§2 docked panes).
             .child(
                 div()
                     .flex()
-                    .gap_2()
-                    .items_center()
+                    .flex_col()
+                    .gap_1()
+                    .px_2()
+                    .pt_2()
+                    .pb_1()
+                    // Top: search field + match count.
                     .child(
                         div()
-                            .id("wiki-search-box")
-                            .w(px(360.))
-                            .on_click(cx.listener(|this, _, window, _cx| {
-                                this.insert = true;
-                                this.dsl_last = false;
-                                let fh = this.focus_handle.clone();
-                                window.focus(&fh, _cx);
-                            }))
-                            .child(FieldElement::new(cx.entity())),
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .id("wiki-search-box")
+                                    .w(px(360.))
+                                    .on_click(cx.listener(|this, _, window, _cx| {
+                                        this.insert = true;
+                                        this.dsl_last = false;
+                                        let fh = this.focus_handle.clone();
+                                        window.focus(&fh, _cx);
+                                    }))
+                                    .child(FieldElement::new(cx.entity())),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(if self.insert {
+                                        theme::good()
+                                    } else {
+                                        theme::faint()
+                                    })
+                                    .child(self.status.clone().unwrap_or_else(|| {
+                                        // Key hints live in the root hotkey tray
+                                        // (design-language.md §2); this line is
+                                        // count + transient status only.
+                                        if self.insert {
+                                            SharedString::default()
+                                        } else {
+                                            format!("{total} matches").into()
+                                        }
+                                    })),
+                            ),
                     )
+                    // DSL bar: the text mirror. Optional — every filter it can
+                    // express, the chips set too; errors never clobber the
+                    // last good filter.
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(if self.insert {
-                                theme::good()
-                            } else {
-                                theme::faint()
-                            })
-                            .child(self.status.clone().unwrap_or_else(|| {
-                                if self.insert {
-                                    "esc done · tab switches bars".into()
-                                } else {
-                                    format!(
-                                        "{total} matches · i search · j/k move · p pin · f2 add"
-                                    )
-                                    .into()
-                                }
-                            })),
-                    ),
-            )
-            // DSL bar: the text mirror. Optional — every filter it can
-            // express, the chips set too; errors never clobber the
-            // last good filter.
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    // Same left edge + width as the search box above; the
-                    // label sits right of the field to mirror the hint line.
-                    .child(div().w(px(360.)).child(dsl.clone()))
-                    .child(div().text_xs().text_color(theme::dim()).child("filter"))
-                    .when_some(dsl_error, |d, e| {
-                        d.child(div().text_xs().text_color(theme::danger()).child(e))
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            // Same left edge + width as the search box above; the
+                            // label sits right of the field to mirror the hint line.
+                            .child(div().w(px(360.)).child(dsl.clone()))
+                            .child(div().text_xs().text_color(theme::dim()).child("filter"))
+                            .when_some(dsl_error, |d, e| {
+                                d.child(div().text_xs().text_color(theme::danger()).child(e))
+                            }),
+                    )
+                    // Facet chips: the primary filter surface.
+                    .child(chip_panel.into_any_element())
+                    // Pinned entries: jump chips with a sibling x to drop them.
+                    .when(!pin_chips.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_1()
+                                .items_center()
+                                .child(div().text_xs().text_color(theme::dim()).child("pinned:"))
+                                .children(pin_chips),
+                        )
                     }),
             )
-            // Facet chips: the primary filter surface.
-            .child(chip_panel.into_any_element())
-            // Pinned entries: jump chips with a sibling x to drop them.
-            .when(!pin_chips.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_1()
-                        .items_center()
-                        .child(div().text_xs().text_color(theme::dim()).child("pinned:"))
-                        .children(pin_chips),
-                )
-            })
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .gap_2()
-                    // Rail: a surface panel floating on the canvas.
+                    // Rail | hairline | hit list | hairline | detail.
                     .child(div().bg(theme::surface()).p_1().child(rail_panel))
+                    .child(div().w(px(1.)).bg(theme::border()))
                     // Hit list: virtualized — only visible rows are
                     // built, laid out, and painted per frame.
                     .child(
@@ -1632,6 +1646,7 @@ impl Render for WikiView {
                                 .size_full(),
                             ),
                     )
+                    .child(div().w(px(1.)).bg(theme::border()))
                     // Detail pane: its own cached entity (see ChipPanel
                     // for the reasoning); repaints only when `sync_detail`
                     // pushes. The elevated fill separates it from the list.
@@ -1756,7 +1771,6 @@ impl Render for ChipPanel {
             .gap_px()
             .bg(theme::surface())
             .p_2()
-            .rounded_lg()
             .overflow_y_scroll()
             .children(rows)
             .into_any()

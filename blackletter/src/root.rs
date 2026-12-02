@@ -4,11 +4,12 @@
 //! open/save/load/import path reports success AND failure here, never stderr.
 
 use gpui::{
-    Context, Entity, FocusHandle, Focusable, KeyBinding, Render, SharedString, Window, actions,
-    div, prelude::*,
+    App, Context, Entity, FocusHandle, Focusable, KeyBinding, Render, SharedString, Window,
+    actions, div, prelude::*, svg,
 };
 
 use crate::autosave::Autosave;
+use crate::design;
 use crate::dungeon_view::{self, DungeonDoc, DungeonView};
 use crate::session::{Session, StoredMode};
 use crate::sheet_view::{self, SheetDoc, SheetView};
@@ -29,9 +30,58 @@ actions!(
         NextDungeon,
         NewCharacter,
         SwitchCharacter,
-        CycleTheme
+        CycleTheme,
+        ToggleHelp,
+        CloseHelp
     ]
 );
+
+/// Static binding reference for the `?` overlay (mirrors the keybinding
+/// tables in root/sheet/dungeon/wiki; keep in sync when rebinding).
+const GLOBAL_KEYS: &[(&str, &str)] = &[
+    ("ctrl-1/2/3", "sheet / dungeon / wiki"),
+    ("ctrl-n", "new campaign"),
+    ("ctrl-o", "open campaign"),
+    ("ctrl-p", "switch character"),
+    ("ctrl-shift-n", "new character"),
+    ("ctrl-t", "cycle theme"),
+    ("?", "this help"),
+    ("esc", "close help"),
+];
+const SHEET_KEYS: &[(&str, &str)] = &[
+    ("j/k", "move"),
+    ("[ ]", "section"),
+    ("enter", "expand"),
+    ("e", "rename"),
+    ("+/-", "level up/down"),
+    ("w", "wiki lookup"),
+    ("/", "add picker"),
+    ("n", "new custom"),
+    ("s / shift-s", "short/long rest"),
+    ("d/f", "damage/heal"),
+    ("z", "restore slot"),
+    ("a/v/c/x", "attack/save/check/damage roll"),
+    ("u", "use charge"),
+    ("shift-d", "delete grant"),
+    ("shift-m", "remove class"),
+    ("ctrl-z / ctrl-shift-z", "undo/redo"),
+    ("ctrl-s", "save"),
+];
+const DUNGEON_KEYS: &[(&str, &str)] = &[
+    ("h/j/k/l y/u/b/n", "move 8-way"),
+    ("shift+dir", "select door"),
+    ("d", "arm door"),
+    ("ctrl-,/.", "prev/next dungeon"),
+];
+const WIKI_KEYS: &[(&str, &str)] = &[
+    ("i", "search"),
+    ("j/k", "move"),
+    ("p", "pin"),
+    ("f2", "add to sheet"),
+    ("[ ]", "cycle kind"),
+    ("tab", "switch bars"),
+    ("esc", "leave insert"),
+];
 
 /// The app-wide keymap. Context-scoped contexts arrive with the modes; these
 /// are global because mode switching and campaign open work from anywhere.
@@ -47,6 +97,10 @@ pub fn keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-.", NextDungeon, None),
         KeyBinding::new("ctrl-p", SwitchCharacter, None),
         KeyBinding::new("ctrl-t", CycleTheme, None),
+        KeyBinding::new("?", ToggleHelp, None),
+        // esc closes the help overlay; context-scoped esc bindings
+        // (wiki insert, picker, form) win over this global one.
+        KeyBinding::new("esc", CloseHelp, None),
     ]
 }
 
@@ -88,6 +142,9 @@ pub struct RootView {
     /// Live OS-appearance follower (system theme); installed once the
     /// window exists (`init_theme`).
     _appearance_sub: Option<gpui::Subscription>,
+    /// The `?` keybinding help overlay (design-language.md §2: global
+    /// keys live here, the hotkey tray shows view keys only).
+    help: bool,
 }
 
 impl RootView {
@@ -117,6 +174,7 @@ impl RootView {
             wizard: None,
             picker: None,
             _appearance_sub: None,
+            help: false,
         };
         // The session's campaign may ship a `corpus/` pack; merge it on
         // top of the base so a reopened campaign restores its content.
@@ -198,6 +256,126 @@ impl RootView {
                 window.refresh();
             }
         }));
+    }
+
+    fn on_toggle_help(&mut self, _: &ToggleHelp, _window: &mut Window, cx: &mut Context<Self>) {
+        self.help = !self.help;
+        cx.notify();
+    }
+
+    fn on_close_help(&mut self, _: &CloseHelp, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.help {
+            self.help = false;
+            cx.notify();
+        }
+    }
+
+    /// View-specific hotkeys for the bottom tray (design-language.md §2:
+    /// globals live behind `?`, the tray shows only the current view's
+    /// keys). Wraps instead of clipping at narrow widths.
+    fn tray_keys(&self, cx: &App) -> Vec<(&'static str, &'static str)> {
+        if self.wizard.is_some() {
+            return vec![("enter", "next"), ("esc", "back")];
+        }
+        match self.mode {
+            Mode::Sheet => vec![
+                ("j/k", "move"),
+                ("[ ]", "section"),
+                ("enter", "expand"),
+                ("w", "wiki"),
+                ("/", "add"),
+                ("shift-d", "delete"),
+            ],
+            Mode::Dungeon => vec![
+                ("h/j/k/l", "move"),
+                ("shift+dir", "door"),
+                ("d", "arm door"),
+                ("ctrl-,/.", "dungeons"),
+            ],
+            Mode::Wiki => {
+                let insert = self.wiki.as_ref().is_some_and(|w| w.read(cx).insert_mode());
+                if insert {
+                    vec![("esc", "done"), ("tab", "switch bars")]
+                } else {
+                    vec![
+                        ("i", "search"),
+                        ("j/k", "move"),
+                        ("p", "pin"),
+                        ("f2", "add"),
+                        ("[ ]", "kind"),
+                    ]
+                }
+            }
+        }
+    }
+
+    /// One tray/help entry: keycap in mono `subtext`, label muted
+    /// (design-language.md §2).
+    fn keycap(key: &'static str, label: &'static str) -> gpui::Div {
+        div()
+            .flex()
+            .gap_1()
+            .items_center()
+            .child(
+                div()
+                    .font_family("JetBrains Mono")
+                    .text_color(theme::subtext())
+                    .child(key),
+            )
+            .child(div().text_color(theme::muted()).child(label))
+    }
+
+    fn keycaps(entries: Vec<(&'static str, &'static str)>) -> Vec<gpui::Div> {
+        entries
+            .into_iter()
+            .map(|(k, l)| Self::keycap(k, l))
+            .collect()
+    }
+
+    fn help_section(title: &'static str, rows: &[(&'static str, &'static str)]) -> gpui::Div {
+        div()
+            .flex()
+            .gap_2()
+            .child(
+                div()
+                    .w(gpui::px(72.))
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .child(title),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(gpui::px(design::SPACE_3))
+                    .gap_y(gpui::px(design::SPACE_1))
+                    .text_xs()
+                    .children(rows.iter().map(|(k, l)| Self::keycap(k, l))),
+            )
+    }
+
+    /// "Campaign · Character" for the status bar's left side.
+    fn campaign_label(&self, cx: &App) -> SharedString {
+        let campaign = self
+            .session
+            .campaign
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let character = self
+            .sheet
+            .as_ref()
+            .map(|s| s.read(cx).character_name())
+            .unwrap_or_default();
+        match (campaign.is_empty(), character.is_empty()) {
+            (true, true) => String::new(),
+            (true, false) => character,
+            (false, true) => campaign,
+            (false, false) => format!("{campaign} · {character}"),
+        }
+        .into()
     }
 
     fn on_cycle_theme(&mut self, _: &CycleTheme, window: &mut Window, cx: &mut Context<Self>) {
@@ -830,14 +1008,16 @@ impl RootView {
         self.mode
     }
 
+    /// Underline tab (design-language.md §2): active = 2px bottom accent
+    /// bar, no pill fill; the bar sits on the top bar's hairline.
     fn tab(&self, label: &'static str, active: bool, cx: &Context<Self>) -> impl IntoElement {
         div()
             .id(label)
             .cursor_pointer()
+            .h(gpui::px(design::TOP_BAR - design::HAIRLINE))
             .px_3()
-            .py_1()
-            .rounded_md()
-            .when(active, |d| d.bg(theme::active()))
+            .flex()
+            .flex_col()
             .text_color(if active { theme::text() } else { theme::dim() })
             .hover(|d| d.text_color(theme::accent_hover()))
             .on_click(cx.listener(move |this, _, window, cx| match label {
@@ -845,7 +1025,13 @@ impl RootView {
                 "Wiki" => this.set_mode(Mode::Wiki, window, cx),
                 _ => this.set_mode(Mode::Dungeon, window, cx),
             }))
-            .child(label)
+            .child(div().flex_1().flex().items_center().child(label))
+            .child(
+                div()
+                    .w_full()
+                    .h(gpui::px(2.))
+                    .when(active, |d| d.bg(theme::accent())),
+            )
     }
 }
 
@@ -869,9 +1055,9 @@ impl Render for RootView {
         div()
             .track_focus(&self.focus_handle)
             .size_full()
+            .relative()
             .flex()
             .flex_col()
-            .gap_1()
             .bg(theme::bg())
             .text_color(theme::text())
             .on_action(cx.listener(Self::on_mode_sheet))
@@ -884,16 +1070,33 @@ impl Render for RootView {
             .on_action(cx.listener(Self::on_new_character))
             .on_action(cx.listener(Self::on_switch_character))
             .on_action(cx.listener(Self::on_cycle_theme))
-            // Top bar: mode tabs.
+            .on_action(cx.listener(Self::on_toggle_help))
+            .on_action(cx.listener(Self::on_close_help))
+            // Top bar: nib mark + mode tabs (design-language.md §2).
             .child(
                 div()
                     .flex()
-                    .gap_1()
-                    .px_1()
-                    .pt_1()
-                    .child(self.tab("Sheet", self.mode == Mode::Sheet, cx))
-                    .child(self.tab("Dungeon", self.mode == Mode::Dungeon, cx))
-                    .child(self.tab("Wiki", self.mode == Mode::Wiki, cx)),
+                    .flex_col()
+                    .bg(theme::surface())
+                    .child(
+                        div()
+                            .h(gpui::px(design::TOP_BAR - design::HAIRLINE))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .child(
+                                svg()
+                                    .path("blackletter-transparent.svg")
+                                    .w(gpui::px(design::MARK))
+                                    .h(gpui::px(design::MARK))
+                                    .text_color(theme::accent()),
+                            )
+                            .child(self.tab("Sheet", self.mode == Mode::Sheet, cx))
+                            .child(self.tab("Dungeon", self.mode == Mode::Dungeon, cx))
+                            .child(self.tab("Wiki", self.mode == Mode::Wiki, cx)),
+                    )
+                    .child(div().h(gpui::px(design::HAIRLINE)).bg(theme::border())),
             )
             // Center: the active mode's view. min_h_0 is load-bearing:
             // flex items default to min-height:auto (content-sized), so
@@ -958,18 +1161,94 @@ impl Render for RootView {
                         )
                     }),
             )
-            // Bottom: the status bar (chonk: 22px + gap).
+            // Bottom chrome (design-language.md §2): hairline, 24px hotkey
+            // tray (view keys only, wraps instead of clipping), hairline,
+            // 24px status bar: mode badge + campaign/character left,
+            // feedback + theme right.
+            .child(div().h(gpui::px(design::HAIRLINE)).bg(theme::border()))
             .child(
                 div()
-                    .h(gpui::px(22.))
+                    .min_h(gpui::px(design::TRAY))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x(gpui::px(design::SPACE_3))
+                    .px_2()
+                    .text_xs()
+                    .bg(theme::surface())
+                    .children(Self::keycaps(self.tray_keys(cx))),
+            )
+            .child(div().h(gpui::px(design::HAIRLINE)).bg(theme::border()))
+            .child(
+                div()
+                    .h(gpui::px(design::STATUS))
                     .flex()
                     .items_center()
+                    .gap_2()
                     .px_2()
                     .text_sm()
                     .bg(theme::surface())
-                    .text_color(theme::muted())
-                    .child(self.status.clone().unwrap_or_default()),
+                    .child({
+                        let insert = self.mode == Mode::Wiki
+                            && self.wiki.as_ref().is_some_and(|w| w.read(cx).insert_mode());
+                        div()
+                            .text_xs()
+                            .text_color(if insert {
+                                theme::good()
+                            } else {
+                                theme::muted()
+                            })
+                            .child(if insert { "INSERT" } else { "NORMAL" })
+                    })
+                    .child(
+                        div()
+                            .text_color(theme::muted())
+                            .child(self.campaign_label(cx)),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_color(theme::muted())
+                            .truncate()
+                            .child(self.status.clone().unwrap_or_default()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::dim())
+                            .child(theme::setting().label()),
+                    ),
             )
+            // `?` help overlay: the full binding list (globals live here,
+            // not in the tray).
+            .when(self.help, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(theme::scrim())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .bg(theme::surface_alt())
+                                .border_1()
+                                .border_color(theme::border_strong())
+                                .rounded(gpui::px(design::R_CARD))
+                                .p_3()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(div().text_sm().text_color(theme::text()).child("Keys"))
+                                .child(Self::help_section("GLOBAL", GLOBAL_KEYS))
+                                .child(Self::help_section("SHEET", SHEET_KEYS))
+                                .child(Self::help_section("DUNGEON", DUNGEON_KEYS))
+                                .child(Self::help_section("WIKI", WIKI_KEYS))
+                                .child(div().text_xs().text_color(theme::dim()).child("esc close")),
+                        ),
+                )
+            })
     }
 }
 
@@ -995,6 +1274,18 @@ mod tests {
 
     fn mode(cx: &TestAppContext, root: &gpui::Entity<RootView>) -> Mode {
         cx.read(|cx| root.read(cx).mode())
+    }
+
+    #[gpui::test]
+    fn question_mark_toggles_help_and_esc_closes_it(cx: &mut TestAppContext) {
+        let (window, root) = open(cx);
+        assert!(!cx.read(|cx| root.read(cx).help));
+        cx.simulate_keystrokes(window.into(), "?");
+        cx.run_until_parked();
+        assert!(cx.read(|cx| root.read(cx).help));
+        cx.simulate_keystrokes(window.into(), "esc");
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| root.read(cx).help));
     }
 
     #[gpui::test]

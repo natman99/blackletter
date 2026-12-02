@@ -323,6 +323,12 @@ pub fn good() -> Hsla {
 pub fn arcane() -> Hsla {
     token(|p| p.arcane)
 }
+
+/// A semantic color at low alpha, for badge fills and the dungeon dot
+/// grid (design-language.md §4: 15% tint under semantic-color text).
+pub fn tint(base: Hsla, alpha: f32) -> Hsla {
+    Hsla { a: alpha, ..base }
+}
 pub fn select() -> Hsla {
     token(|p| p.select)
 }
