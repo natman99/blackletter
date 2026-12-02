@@ -79,6 +79,16 @@ impl<'a> WikiIndex<'a> {
                 .collect()
         };
 
+        // SRD rows are the base corpus; anything a merged pack added or
+        // replaced is Pack — the text on screen is the pack's.
+        let layer_of = |index: &str| {
+            if corpus.from_pack(index) {
+                super::SourceLayer::Pack
+            } else {
+                super::SourceLayer::Srd
+            }
+        };
+
         for s in &corpus.spells {
             let f = SpellFacets {
                 level: s.level.max(0) as u8,
@@ -128,7 +138,7 @@ impl<'a> WikiIndex<'a> {
                 WikiEntry::Spell(s),
                 WikiKind::Spell,
                 s.index,
-                super::SourceLayer::Srd,
+                layer_of(&s.index),
                 FacetBag {
                     spell: Some(f),
                     ..Default::default()
@@ -148,7 +158,7 @@ impl<'a> WikiIndex<'a> {
                 WikiEntry::Feat(f),
                 WikiKind::Feat,
                 f.index,
-                super::SourceLayer::Srd,
+                layer_of(&f.index),
                 FacetBag {
                     feat: Some(ff),
                     ..Default::default()
@@ -182,7 +192,7 @@ impl<'a> WikiIndex<'a> {
                 WikiEntry::Feature(f),
                 WikiKind::Feature,
                 f.index,
-                super::SourceLayer::Srd,
+                layer_of(&f.index),
                 FacetBag {
                     feature: Some(ff),
                     ..Default::default()
@@ -210,7 +220,7 @@ impl<'a> WikiIndex<'a> {
                 WikiEntry::Item(e),
                 WikiKind::Item,
                 e.index,
-                super::SourceLayer::Srd,
+                layer_of(&e.index),
                 FacetBag {
                     item: Some(f),
                     ..Default::default()
@@ -233,7 +243,7 @@ impl<'a> WikiIndex<'a> {
                 WikiEntry::MagicItem(m),
                 WikiKind::MagicItem,
                 m.index,
-                super::SourceLayer::Srd,
+                layer_of(&m.index),
                 FacetBag {
                     magic_item: Some(f),
                     ..Default::default()
@@ -265,7 +275,7 @@ impl<'a> WikiIndex<'a> {
                 WikiEntry::Race(r),
                 WikiKind::Race,
                 r.index,
-                super::SourceLayer::Srd,
+                layer_of(&r.index),
                 FacetBag {
                     race: Some(f),
                     ..Default::default()
@@ -279,7 +289,7 @@ impl<'a> WikiIndex<'a> {
                 WikiEntry::Subrace(s),
                 WikiKind::Subrace,
                 s.index,
-                super::SourceLayer::Srd,
+                layer_of(&s.index),
                 FacetBag::default(),
                 links
             );
@@ -299,7 +309,7 @@ impl<'a> WikiIndex<'a> {
                 WikiEntry::Class(c),
                 WikiKind::Class,
                 c.index,
-                super::SourceLayer::Srd,
+                layer_of(&c.index),
                 FacetBag {
                     class: Some(f),
                     ..Default::default()
@@ -313,7 +323,7 @@ impl<'a> WikiIndex<'a> {
                 WikiEntry::Subclass(s),
                 WikiKind::Subclass,
                 s.index,
-                super::SourceLayer::Srd,
+                layer_of(&s.index),
                 FacetBag::default(),
                 links
             );
@@ -323,7 +333,7 @@ impl<'a> WikiIndex<'a> {
                 WikiEntry::Background(b),
                 WikiKind::Background,
                 b.index,
-                super::SourceLayer::Srd,
+                layer_of(&b.index),
                 FacetBag::default(),
                 Vec::new()
             );
@@ -343,7 +353,7 @@ impl<'a> WikiIndex<'a> {
                 WikiEntry::Trait(t),
                 WikiKind::Trait,
                 t.index,
-                super::SourceLayer::Srd,
+                layer_of(&t.index),
                 FacetBag::default(),
                 links
             );
@@ -353,7 +363,7 @@ impl<'a> WikiIndex<'a> {
                 WikiEntry::Condition(c),
                 WikiKind::Condition,
                 c.index,
-                super::SourceLayer::Srd,
+                layer_of(&c.index),
                 FacetBag::default(),
                 Vec::new()
             );
@@ -363,7 +373,7 @@ impl<'a> WikiIndex<'a> {
                 WikiEntry::Skill(s),
                 WikiKind::Skill,
                 s.index,
-                super::SourceLayer::Srd,
+                layer_of(&s.index),
                 FacetBag::default(),
                 Vec::new()
             );
@@ -373,7 +383,7 @@ impl<'a> WikiIndex<'a> {
                 WikiEntry::RuleSection(r),
                 WikiKind::RuleSection,
                 r.index,
-                super::SourceLayer::Srd,
+                layer_of(&r.index),
                 FacetBag::default(),
                 Vec::new()
             );
@@ -772,6 +782,32 @@ mod tests {
     }
 
     #[test]
+    fn pack_rows_are_tagged_pack() {
+        // A merged pack row must not wear the SRD badge; the SRD rows
+        // around it must not wear the pack badge.
+        let (mut c, l) = fixture();
+        let dir = std::env::temp_dir().join(format!("bl_wiki_tag_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("5e-SRD-Magic-Items.json"),
+            r#"[{"index":"adamantine-armor","name":"Campaign Adamantine","equipment_category":{"index":"armor","name":"Armor","url":""},"rarity":{"name":"Rare"},"variants":[],"variant":false,"desc":["probe"],"image":"","url":""}]"#,
+        )
+        .unwrap();
+        c.merge_dir(&dir).expect("pack merges");
+        let ix = WikiIndex::build(&c, &l);
+        let pack = ix
+            .find(WikiKind::MagicItem, "adamantine-armor")
+            .expect("row");
+        assert_eq!(
+            ix.row(pack).id.layer,
+            super::super::entry::SourceLayer::Pack
+        );
+        let srd = ix.find(WikiKind::Spell, "acid-arrow").expect("srd row");
+        assert_eq!(ix.row(srd).id.layer, super::super::entry::SourceLayer::Srd);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn library_rows_join_with_custom_prefix() {
         let (c, mut l) = fixture();
         l.spells.insert(
@@ -798,11 +834,9 @@ mod tests {
         use super::super::{OwnedIndex, WikiFilter};
         use std::time::Instant;
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en");
-        let corpus = crate::database::corpus::Corpus::load(
-            &dir,
-            crate::database::reference::Edition::Y2014,
-        )
-        .unwrap();
+        let corpus =
+            crate::database::corpus::Corpus::load(&dir, crate::database::reference::Edition::Y2014)
+                .unwrap();
         let lib = crate::library::Library::default();
         let t = Instant::now();
         let ix = WikiIndex::build(&corpus, &lib);

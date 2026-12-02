@@ -82,11 +82,14 @@ impl WikiKind {
     }
 }
 
-/// Provenance layer. `Pack` tagging (which indexes a merged pack touched)
-/// lands with the badges task (wiki Phase L); library rows are Custom.
+/// Provenance layer. `Pack` = the row was added or replaced by a merged
+/// content pack (system or campaign layer — `Corpus::pack_touched`);
+/// library rows are `Custom`. A pack row that shadows an SRD index is
+/// `Pack`: the text on screen is the pack's, not the SRD's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SourceLayer {
     Srd,
+    Pack,
     Custom,
 }
 

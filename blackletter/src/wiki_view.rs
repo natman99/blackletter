@@ -979,6 +979,7 @@ impl WikiView {
             kind_label: row.id.kind.label(),
             layer: match row.id.layer {
                 SourceLayer::Srd => "SRD",
+                SourceLayer::Pack => "pack",
                 SourceLayer::Custom => "custom",
             },
             name: row.name.clone(),

@@ -49,6 +49,11 @@ pub struct Corpus {
     pub magic_items: Vec<MagicItem>,
     pub skills: Vec<Skill>,
     pub rule_sections: Vec<RuleSection>,
+    /// Indexes of rows a merged content pack ADDED or REPLACED (system
+    /// and campaign layers). SRD-only corpora leave this empty; the
+    /// wiki stamps rows `Pack` from it. Indexes are globally unique
+    /// across tables here — `build_indexes` already relies on that.
+    pub pack_touched: std::collections::HashSet<String>,
     indexes: CorpusIndexes,
 }
 
@@ -150,38 +155,117 @@ impl Corpus {
     /// indexes. Runtime-only private data: NEVER commit scraped
     /// non-SRD content into the repo — SRD is CC-BY/OGL, owned books
     /// are not.
+    /// Was this index added or replaced by a merged content pack?
+    #[must_use]
+    pub fn from_pack(&self, index: &str) -> bool {
+        self.pack_touched.contains(index)
+    }
+
     pub fn merge_dir(&mut self, dir: &Path) -> Result<()> {
-        merge_by_index(&mut self.spells, dir, "5e-SRD-Spells.json", |e| &e.index)?;
-        merge_by_index(&mut self.items, dir, "5e-SRD-Equipment.json", |e| &e.index)?;
-        merge_by_index(&mut self.feats, dir, "5e-SRD-Feats.json", |e| &e.index)?;
-        merge_by_index(&mut self.levels, dir, "5e-SRD-Levels.json", |e| &e.index)?;
-        merge_by_index(&mut self.features, dir, "5e-SRD-Features.json", |e| {
-            &e.index
-        })?;
-        merge_by_index(&mut self.races, dir, "5e-SRD-Races.json", |e| &e.index)?;
-        merge_by_index(&mut self.subraces, dir, "5e-SRD-Subraces.json", |e| {
-            &e.index
-        })?;
-        merge_by_index(&mut self.classes, dir, "5e-SRD-Classes.json", |e| &e.index)?;
-        merge_by_index(&mut self.subclasses, dir, "5e-SRD-Subclasses.json", |e| {
-            &e.index
-        })?;
-        merge_by_index(&mut self.backgrounds, dir, "5e-SRD-Backgrounds.json", |e| {
-            &e.index
-        })?;
-        merge_by_index(&mut self.traits, dir, "5e-SRD-Traits.json", |e| &e.index)?;
-        merge_by_index(&mut self.conditions, dir, "5e-SRD-Conditions.json", |e| {
-            &e.index
-        })?;
-        merge_by_index(&mut self.magic_items, dir, "5e-SRD-Magic-Items.json", |e| {
-            &e.index
-        })?;
-        merge_by_index(&mut self.skills, dir, "5e-SRD-Skills.json", |e| &e.index)?;
+        merge_by_index(
+            &mut self.spells,
+            dir,
+            "5e-SRD-Spells.json",
+            |e| &e.index,
+            &mut self.pack_touched,
+        )?;
+        merge_by_index(
+            &mut self.items,
+            dir,
+            "5e-SRD-Equipment.json",
+            |e| &e.index,
+            &mut self.pack_touched,
+        )?;
+        merge_by_index(
+            &mut self.feats,
+            dir,
+            "5e-SRD-Feats.json",
+            |e| &e.index,
+            &mut self.pack_touched,
+        )?;
+        merge_by_index(
+            &mut self.levels,
+            dir,
+            "5e-SRD-Levels.json",
+            |e| &e.index,
+            &mut self.pack_touched,
+        )?;
+        merge_by_index(
+            &mut self.features,
+            dir,
+            "5e-SRD-Features.json",
+            |e| &e.index,
+            &mut self.pack_touched,
+        )?;
+        merge_by_index(
+            &mut self.races,
+            dir,
+            "5e-SRD-Races.json",
+            |e| &e.index,
+            &mut self.pack_touched,
+        )?;
+        merge_by_index(
+            &mut self.subraces,
+            dir,
+            "5e-SRD-Subraces.json",
+            |e| &e.index,
+            &mut self.pack_touched,
+        )?;
+        merge_by_index(
+            &mut self.classes,
+            dir,
+            "5e-SRD-Classes.json",
+            |e| &e.index,
+            &mut self.pack_touched,
+        )?;
+        merge_by_index(
+            &mut self.subclasses,
+            dir,
+            "5e-SRD-Subclasses.json",
+            |e| &e.index,
+            &mut self.pack_touched,
+        )?;
+        merge_by_index(
+            &mut self.backgrounds,
+            dir,
+            "5e-SRD-Backgrounds.json",
+            |e| &e.index,
+            &mut self.pack_touched,
+        )?;
+        merge_by_index(
+            &mut self.traits,
+            dir,
+            "5e-SRD-Traits.json",
+            |e| &e.index,
+            &mut self.pack_touched,
+        )?;
+        merge_by_index(
+            &mut self.conditions,
+            dir,
+            "5e-SRD-Conditions.json",
+            |e| &e.index,
+            &mut self.pack_touched,
+        )?;
+        merge_by_index(
+            &mut self.magic_items,
+            dir,
+            "5e-SRD-Magic-Items.json",
+            |e| &e.index,
+            &mut self.pack_touched,
+        )?;
+        merge_by_index(
+            &mut self.skills,
+            dir,
+            "5e-SRD-Skills.json",
+            |e| &e.index,
+            &mut self.pack_touched,
+        )?;
         merge_by_index(
             &mut self.rule_sections,
             dir,
             "5e-SRD-Rule-Sections.json",
             |e| &e.index,
+            &mut self.pack_touched,
         )?;
         self.build_indexes();
         Ok(())
@@ -381,6 +465,7 @@ fn merge_by_index<T>(
     dir: &Path,
     file: &str,
     index_of: fn(&T) -> &String,
+    touched: &mut std::collections::HashSet<String>,
 ) -> Result<()>
 where
     T: serde::de::DeserializeOwned,
@@ -407,6 +492,7 @@ where
             Some(i) => table[i] = row,
             None => table.push(row),
         }
+        touched.insert(id);
     }
     Ok(())
 }
@@ -476,6 +562,27 @@ mod tests {
             c.magic_item("adamantine-armor").unwrap().name,
             "Campaign Adamantine"
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn merge_dir_records_pack_touched() {
+        // Provenance: both a shadowed SRD index and a brand-new pack
+        // index are pack-touched; untouched SRD rows are not. This is
+        // what stops the wiki from calling pack content SRD.
+        let dir = std::env::temp_dir().join(format!("bl_pack_tag_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("5e-SRD-Magic-Items.json"),
+            r#"[{"index":"adamantine-armor","name":"Campaign Adamantine","equipment_category":{"index":"armor","name":"Armor","url":""},"rarity":{"name":"Rare"},"variants":[],"variant":false,"desc":["probe"],"image":"","url":""},{"index":"probe-plate","name":"Probe Plate","equipment_category":{"index":"armor","name":"Armor","url":""},"rarity":{"name":"Rare"},"variants":[],"variant":false,"desc":["probe"],"image":"","url":""}]"#,
+        )
+        .unwrap();
+        let mut c = corpus();
+        c.merge_dir(&dir).expect("pack merges");
+        assert!(c.from_pack("adamantine-armor"), "shadowed row is pack");
+        assert!(c.from_pack("probe-plate"), "new row is pack");
+        assert!(!c.from_pack("bag-of-trimming"), "pure SRD row is not");
+        assert!(!c.from_pack("acid-arrow"), "pure SRD row is not");
         std::fs::remove_dir_all(&dir).ok();
     }
 
