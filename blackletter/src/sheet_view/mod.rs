@@ -5036,6 +5036,7 @@ mod tests {
                         app.new(|_| blackletter_types::library::Library::default()),
                         Some(weak),
                         None,
+                        None,
                         app,
                     )
                 })

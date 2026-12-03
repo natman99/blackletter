@@ -13,7 +13,10 @@ use gpui::{
     prelude::*,
 };
 
-use crate::field::{Field, FieldCancel, FieldElement, FieldOwner, FieldSubmit, field_keys};
+use crate::field::{
+    Field, FieldBackspace, FieldCancel, FieldDelete, FieldDeleteWordBack, FieldElement, FieldLeft,
+    FieldOwner, FieldRight, FieldSubmit, field_keys,
+};
 use crate::theme;
 
 pub const FORM_CTX: &str = "Form";
@@ -79,6 +82,17 @@ impl Form {
             focus_handle: cx.focus_handle(),
             on_outcome: Some(Box::new(on_outcome)),
         }
+    }
+
+    /// The rows as (label, committed value) pairs — read by tests that
+    /// need to inspect prefill without keystrokes.
+    #[cfg(test)]
+    #[must_use]
+    pub fn row_values(&self) -> Vec<(&'static str, String)> {
+        self.rows
+            .iter()
+            .map(|r| (r.label, r.value.clone()))
+            .collect()
     }
 
     /// Write the field back into the row being edited, if any.
@@ -229,6 +243,10 @@ impl Focusable for Form {
     }
 }
 
+/// `$after` hook for `field_key_actions!`: the form commits edits through
+/// its own row machinery, so the macro's text-change hook is a no-op.
+fn after_form_change(_f: &mut Form, _cx: &mut Context<Form>) {}
+
 impl Render for Form {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editing = self.editing.is_some();
@@ -278,7 +296,7 @@ impl Render for Form {
                 }
             })
             .collect();
-        div()
+        let base = div()
             .track_focus(&self.focus_handle)
             .key_context(FORM_CTX)
             .w(gpui::px(560.))
@@ -323,6 +341,30 @@ impl Render for Form {
                     this.cancel(window, cx);
                 }
             }))
+            // The full FieldOwner handler set (picker lesson): `field_keys`
+            // binds these in FORM_CTX, and an unwired action fires into
+            // the void — backspace in a form row did nothing before.
+            .on_action(cx.listener(|this, _: &FieldBackspace, _window, cx| {
+                this.field.backspace();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &FieldDelete, _window, cx| {
+                this.field.delete_forward();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &FieldDeleteWordBack, _window, cx| {
+                this.field.delete_word_back();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &FieldLeft, _window, cx| {
+                this.field.step_caret(-1);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &FieldRight, _window, cx| {
+                this.field.step_caret(1);
+                cx.notify();
+            }));
+        crate::field_key_actions!(base, cx, after_form_change)
     }
 }
 

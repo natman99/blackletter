@@ -11,11 +11,13 @@ use gpui::{
     StyleRefinement, UniformListScrollHandle, WeakEntity, Window, actions, div, prelude::*, px,
     uniform_list,
 };
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use blackletter_types::campaign::CampaignIndex;
 use blackletter_types::database::corpus::Corpus;
 use blackletter_types::library::Library;
+use blackletter_types::overrides::{Override, Overrides, RuleField};
 use blackletter_types::sheet::Score;
 use blackletter_types::sheet::spells::SpellType;
 use blackletter_types::wiki::entry::WikiEntry;
@@ -29,6 +31,7 @@ use blackletter_types::wiki::{
 
 use crate::design;
 use crate::field::{Field, FieldElement, FieldOwner, field_keys};
+use crate::form::{FORM_CTX, Form, FormOutcome};
 use crate::root::RootView;
 use crate::theme;
 
@@ -43,6 +46,7 @@ actions!(
         WikiUp,
         WikiDown,
         WikiAdd,
+        WikiRule,
         WikiPin,
         WikiPrevKind,
         WikiNextKind,
@@ -109,6 +113,7 @@ pub fn wiki_keys() -> Vec<KeyBinding> {
     kb.push(KeyBinding::new("i", WikiInsert, ctx));
     kb.push(KeyBinding::new("p", WikiPin, ctx));
     kb.push(KeyBinding::new("f2", WikiAdd, ctx));
+    kb.push(KeyBinding::new("r", WikiRule, ctx));
     kb.push(KeyBinding::new("[", WikiPrevKind, ctx));
     kb.push(KeyBinding::new("]", WikiNextKind, ctx));
     kb.push(KeyBinding::new("tab", WikiFieldNext, ctx));
@@ -277,6 +282,11 @@ pub struct WikiView {
     /// plan C2). Kept because the detail pane reads note bodies through
     /// it and wikilink jumps resolve through it — file I/O, vault-rooted.
     campaign: Option<Arc<CampaignIndex>>,
+    /// The open campaign's folder (session.campaign), where the `r`
+    /// rulings feeder writes `house-rules.json`. Never the vault.
+    campaign_root: Option<PathBuf>,
+    /// The `r` ruling form (campaign plan D1), reused custom-entry Form.
+    ruling: Option<Entity<Form>>,
     index: std::sync::Arc<OwnedIndex>,
     filter: WikiFilter,
     /// Indexes into `index.rows()`, best-rank first.
@@ -382,6 +392,7 @@ impl WikiView {
         library: Entity<Library>,
         root: Option<WeakEntity<RootView>>,
         campaign: Option<Arc<CampaignIndex>>,
+        campaign_root: Option<PathBuf>,
         cx: &mut App,
     ) -> Self {
         let index = {
@@ -401,6 +412,8 @@ impl WikiView {
             corpus,
             library,
             campaign,
+            campaign_root,
+            ruling: None,
             index,
             filter: WikiFilter::default(),
             hits: Vec::new(),
@@ -1072,6 +1085,233 @@ impl WikiView {
         cx.notify();
     }
 
+    /// `r` on a selected campaign-note row (campaign plan D1): open the
+    /// ruling form. The note is the citation; the ruling lands in the
+    /// open campaign's `house-rules.json` — never in the vault (Shale
+    /// owns vault writes; blackletter's write-back target is the
+    /// campaign folder).
+    fn on_wiki_rule(&mut self, _: &WikiRule, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ruling.is_some() {
+            return;
+        }
+        let Some(&row_i) = self.hits.get(self.sel) else {
+            return;
+        };
+        let row = self.index.row(row_i);
+        if row.id.layer != SourceLayer::Campaign {
+            self.status = Some("r rules from a campaign note — pick a campaign row first".into());
+            cx.notify();
+            return;
+        }
+        let path = row.id.index.clone();
+        let (pre_kind, pre_index) = self.solo_srd_target(&path);
+        let wiki = cx.entity().downgrade();
+        let form = cx.new(|cx| {
+            Form::new(
+                format!("Ruling from {path}"),
+                &[
+                    ("kind", pre_kind),
+                    ("index", pre_index),
+                    ("field", String::new()),
+                    ("value", String::new()),
+                    ("anchor", String::new()),
+                ],
+                move |outcome, window, cx| {
+                    wiki.update(cx, |v, cx| v.on_ruling_form(outcome, &path, window, cx))
+                        .ok();
+                },
+                cx,
+            )
+        });
+        self.ruling = Some(form.clone());
+        window.focus(&form.read(cx).focus_handle(cx), cx);
+        self.status = Some("ruling: fill the rows, then ctrl-s to save".into());
+        cx.notify();
+    }
+
+    /// Prefill for the ruling form: if the note's title or body links
+    /// resolve to exactly ONE non-campaign wiki entry (folded exact
+    /// name/index, the `open_by_name` passes minus the substring pass),
+    /// that row's kind+index prefill the target. Ambiguity or nothing
+    /// resolves to empty rows — the user types the target.
+    fn solo_srd_target(&self, note_path: &str) -> (String, String) {
+        let fold = |s: &str| s.to_lowercase().replace(['-', '_'], " ");
+        let mut names: Vec<String> = Vec::new();
+        if let Some(ci) = &self.campaign {
+            if let Some(note) = ci.notes().iter().find(|n| n.path == note_path) {
+                names.push(note.title.clone());
+            }
+            names.extend(
+                ci.links()
+                    .iter()
+                    .filter(|(source, _)| source == note_path)
+                    .map(|(_, target)| {
+                        target
+                            .split('#')
+                            .next()
+                            .unwrap_or(target)
+                            .trim()
+                            .to_string()
+                    }),
+            );
+        }
+        let mut found: Vec<(WikiKind, String)> = Vec::new();
+        for name in &names {
+            let needle = fold(name.trim());
+            if needle.is_empty() {
+                continue;
+            }
+            if let Some(r) = self.index.rows().iter().find(|r| {
+                r.id.layer != SourceLayer::Campaign
+                    && (fold(&r.name) == needle || fold(&r.id.index) == needle)
+            }) {
+                let id = (r.id.kind, r.id.index.clone());
+                if !found.contains(&id) {
+                    found.push(id);
+                }
+            }
+        }
+        if found.len() == 1 {
+            (found[0].0.label().to_string(), found[0].1.clone())
+        } else {
+            (String::new(), String::new())
+        }
+    }
+
+    /// The form's answer: dismiss, refocus the wiki, and on save fold
+    /// the ruling into the campaign's house-rules file.
+    fn on_ruling_form(
+        &mut self,
+        outcome: FormOutcome,
+        note_path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ruling = None;
+        window.focus(&self.focus_handle, cx);
+        match outcome {
+            FormOutcome::Saved(pairs) => self.save_ruling(&pairs, note_path, cx),
+            FormOutcome::Cancelled => {
+                self.status = Some("ruling form closed — nothing saved".into());
+                cx.notify();
+            }
+        }
+    }
+
+    /// Validate the form pairs and merge one [`Override`] into
+    /// `<campaign>/house-rules.json`: an existing entry for the same
+    /// (kind, index, field) is REPLACED in place (re-ruling a field is
+    /// the common edit, and `Overrides::apply` is last-wins anyway);
+    /// otherwise the entry is appended. The file is re-serialized
+    /// pretty through `Overrides::save`, so it stays hand-editable and
+    /// validator-clean. A file that won't parse is refused, never
+    /// clobbered.
+    fn save_ruling(&mut self, pairs: &[(String, String)], note_path: &str, cx: &mut Context<Self>) {
+        let get = |label: &str| {
+            pairs
+                .iter()
+                .find(|(l, _)| l == label)
+                .map(|(_, v)| v.trim().to_owned())
+                .unwrap_or_default()
+        };
+        let reject = |this: &mut Self, why: String, cx: &mut Context<Self>| {
+            this.status = Some(format!("ruling not saved: {why}").into());
+            cx.notify();
+        };
+        let (kind_raw, index) = (get("kind"), get("index"));
+        let (field, value, anchor) = (get("field"), get("value"), get("anchor"));
+        let Some(kind) = WikiKind::from_key(&kind_raw) else {
+            reject(
+                self,
+                format!("{kind_raw:?} is not a wiki kind (spell, feat, item…)"),
+                cx,
+            );
+            return;
+        };
+        if index.is_empty() || field.is_empty() || value.is_empty() {
+            reject(
+                self,
+                "kind, index, field and value are all required".to_string(),
+                cx,
+            );
+            return;
+        }
+        let Some(root) = self.campaign_root.clone() else {
+            reject(
+                self,
+                "no campaign open — rulings save to the campaign's house-rules.json (ctrl-O)"
+                    .to_string(),
+                cx,
+            );
+            return;
+        };
+        let rule_field = match parse_rule_field(&field, &value) {
+            Ok(f) => f,
+            Err(e) => {
+                reject(self, e, cx);
+                return;
+            }
+        };
+        let source = if anchor.is_empty() {
+            note_path.to_string()
+        } else {
+            format!("{note_path}#{anchor}")
+        };
+        let path = crate::session::campaign_overrides_path(&root);
+        let mut ov = match Overrides::load(&path) {
+            Ok(ov) => ov,
+            Err(e) => {
+                reject(
+                    self,
+                    format!(
+                        "{} won't parse ({e}) — fix or remove it first",
+                        path.display()
+                    ),
+                    cx,
+                );
+                return;
+            }
+        };
+        let entry = Override {
+            kind,
+            index: index.clone(),
+            field: rule_field,
+            source,
+        };
+        let (f_label, f_value, cited) = (
+            entry.field.label().to_string(),
+            entry.field.value_text(),
+            entry.source.clone(),
+        );
+        let replaced = ov
+            .entries
+            .iter_mut()
+            .find(|o| o.kind == kind && o.index == index && o.field.label() == entry.field.label())
+            .is_some_and(|o| {
+                *o = entry.clone();
+                true
+            });
+        if !replaced {
+            ov.entries.push(entry);
+        }
+        if let Err(e) = ov.save(&path) {
+            reject(self, format!("writing {} failed: {e}", path.display()), cx);
+            return;
+        }
+        self.status = Some(
+            format!(
+                "ruled {}:{index} {} = {} — cited {} (saved to {}; reopen the campaign to fold it in)",
+                kind.label(),
+                f_label,
+                f_value,
+                cited,
+                path.display(),
+            )
+            .into(),
+        );
+        cx.notify();
+    }
+
     pub(crate) fn selected_detail(&self, cx: &App) -> Option<Detail> {
         let &row_i = self.hits.get(self.sel)?;
         let row = self.index.row(row_i);
@@ -1339,6 +1579,51 @@ impl WikiView {
             .on_click(move |_, window, cx| {
                 window.dispatch_action(Box::new(RowSelected { ix: slot }), cx);
             })
+    }
+}
+
+/// Parse a ruling form's (field, value) text pair into a typed
+/// [`RuleField`], mirroring the house-rules JSON shapes so the written
+/// file passes `blackletter house-rules <file>` validation. Errors name
+/// the expected shape.
+fn parse_rule_field(field: &str, value: &str) -> Result<RuleField, String> {
+    let key = field.trim().to_lowercase().replace('_', " ");
+    let text = value.trim();
+    let bool_of = |v: &str| -> Result<bool, String> {
+        match v.to_lowercase().as_str() {
+            "yes" | "true" | "1" => Ok(true),
+            "no" | "false" | "0" => Ok(false),
+            _ => Err(format!("{field:?} wants yes/no, got {v:?}")),
+        }
+    };
+    match key.as_str() {
+        "level" => text
+            .parse::<i64>()
+            .map(RuleField::Level)
+            .map_err(|_| format!("{field:?} wants a spell level (0-9), got {value:?}")),
+        "casting time" => Ok(RuleField::CastingTime(value.to_string())),
+        "range" => Ok(RuleField::Range(value.to_string())),
+        "duration" => Ok(RuleField::Duration(value.to_string())),
+        "concentration" | "conc" => bool_of(text).map(RuleField::Concentration),
+        "ritual" => bool_of(text).map(RuleField::Ritual),
+        "components" => {
+            let comps: Vec<String> = value
+                .split(',')
+                .map(|c| c.trim().to_uppercase())
+                .filter(|c| !c.is_empty())
+                .collect();
+            if comps.is_empty() {
+                Err(format!("{field:?} wants a list like \"V, S, M\""))
+            } else {
+                Ok(RuleField::Components(comps))
+            }
+        }
+        "material" => Ok(RuleField::Material(value.to_string())),
+        "desc" | "description" => Ok(RuleField::Desc(vec![value.to_string()])),
+        _ => Err(format!(
+            "unknown field {field:?} — try level, casting time, range, duration, \
+             concentration, ritual, components, material, description"
+        )),
     }
 }
 
@@ -1735,7 +2020,13 @@ impl Render for WikiView {
         let total = self.hits.len();
         let base = div()
             .track_focus(&self.focus_handle)
-            .key_context(if self.insert {
+            // While the ruling form is open its context replaces both wiki
+            // contexts at the root: a child overlay's key_context does not
+            // shield it from ancestor bindings, and WIKI_CTX's printables
+            // (j/k/i/p/r) would steal the form field's keystrokes.
+            .key_context(if self.ruling.is_some() {
+                FORM_CTX
+            } else if self.insert {
                 WIKI_INSERT_CTX
             } else {
                 WIKI_CTX
@@ -1752,6 +2043,7 @@ impl Render for WikiView {
             .on_action(cx.listener(|this, _: &WikiAdd, _window, cx| {
                 this.add_selected(cx);
             }))
+            .on_action(cx.listener(Self::on_wiki_rule))
             .on_action(cx.listener(|this, _: &WikiPrevKind, _window, cx| {
                 this.cycle_kind(-1, cx);
             }))
@@ -1781,38 +2073,60 @@ impl Render for WikiView {
             // The field_key_actions! macro deliberately omits the
             // destructive/caret keys (the sheet needs custom backspace);
             // the wiki and DSL bar register them like the picker does.
+            // All of them bail while the ruling form owns the keyboard:
+            // FORM_CTX rebinds the same actions, and handlers bubble to
+            // ancestors — unguarded, form keystrokes would edit the
+            // wiki's own search field.
             .on_action(
                 cx.listener(|this, _: &crate::field::FieldBackspace, _window, cx| {
+                    if this.ruling.is_some() {
+                        return;
+                    }
                     this.field_mut().backspace();
                     after_wiki_change(this, cx);
                 }),
             )
             .on_action(
                 cx.listener(|this, _: &crate::field::FieldDelete, _window, cx| {
+                    if this.ruling.is_some() {
+                        return;
+                    }
                     this.field_mut().delete_forward();
                     after_wiki_change(this, cx);
                 }),
             )
             .on_action(
                 cx.listener(|this, _: &crate::field::FieldDeleteWordBack, _window, cx| {
+                    if this.ruling.is_some() {
+                        return;
+                    }
                     this.field_mut().delete_word_back();
                     after_wiki_change(this, cx);
                 }),
             )
             .on_action(
                 cx.listener(|this, _: &crate::field::FieldLeft, _window, cx| {
+                    if this.ruling.is_some() {
+                        return;
+                    }
                     this.field_mut().step_caret(-1);
                     cx.notify();
                 }),
             )
             .on_action(
                 cx.listener(|this, _: &crate::field::FieldRight, _window, cx| {
+                    if this.ruling.is_some() {
+                        return;
+                    }
                     this.field_mut().step_caret(1);
                     cx.notify();
                 }),
             )
             .on_action(
                 cx.listener(|this, _: &crate::field::FieldSubmit, window, cx| {
+                    if this.ruling.is_some() {
+                        return;
+                    }
                     // enter commits like esc leaves: refilter, then back to
                     // normal mode (text stays).
                     this.refilter(cx);
@@ -1821,6 +2135,9 @@ impl Render for WikiView {
             )
             .on_action(
                 cx.listener(|this, _: &crate::field::FieldCancel, window, cx| {
+                    if this.ruling.is_some() {
+                        return;
+                    }
                     // esc leaves insert mode; the text (and chips/DSL) stay.
                     this.leave_insert(window, cx);
                 }),
@@ -1970,7 +2287,25 @@ impl Render for WikiView {
                             .child(detail_panel),
                     ),
             );
-        crate::field_key_actions!(base, cx, after_wiki_change)
+        // The ruling form rides the sheet's scrim treatment. While it is
+        // open the selection/clipboard macro is NOT attached: its
+        // handlers mutate the wiki's own search field, and FORM_CTX
+        // rebinds those same actions for the form's field.
+        if let Some(form) = self.ruling.clone() {
+            base.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(theme::scrim())
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .pt(px(56.))
+                    .child(form),
+            )
+        } else {
+            crate::field_key_actions!(base, cx, after_wiki_change)
+        }
     }
 }
 
@@ -2610,7 +2945,7 @@ mod tests {
     fn spell_detail_carries_save_and_conc(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, None, cx)
+            WikiView::new(corpus(), library, None, None, None, cx)
         });
         view.update(cx, |v, _window, cx| {
             let fb = v.index.find(WikiKind::Spell, "fireball").unwrap();
@@ -2640,7 +2975,7 @@ mod tests {
         };
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus, library, None, None, cx)
+            WikiView::new(corpus, library, None, None, None, cx)
         });
         view.update(cx, |v, _window, cx| {
             let fb = v.index.find(WikiKind::Spell, "fireball").unwrap();
@@ -2667,7 +3002,7 @@ mod tests {
     fn search_ranks_and_links_jump(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, None, cx)
+            WikiView::new(corpus(), library, None, None, None, cx)
         });
         let _ = view.update(cx, |v, _window, cx| {
             // Default gate: spells only.
@@ -2701,7 +3036,7 @@ mod tests {
         cx.update(|cx| cx.bind_keys(wiki_keys()));
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, None, cx)
+            WikiView::new(corpus(), library, None, None, None, cx)
         });
         view.update(cx, |v, window, cx| {
             v.insert = true;
@@ -2731,7 +3066,7 @@ mod tests {
     fn pin_jump_leaves_the_rail_working(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, None, cx)
+            WikiView::new(corpus(), library, None, None, None, cx)
         });
         cx.run_until_parked();
         let _ = view.update(cx, |v, _window, cx| {
@@ -2767,7 +3102,7 @@ mod tests {
         use std::time::Instant;
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, None, cx)
+            WikiView::new(corpus(), library, None, None, None, cx)
         });
         cx.run_until_parked();
         let t = Instant::now();
@@ -2876,7 +3211,7 @@ mod tests {
         cx.update(|cx| cx.bind_keys(wiki_keys()));
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, None, cx)
+            WikiView::new(corpus(), library, None, None, None, cx)
         });
         // Normal mode: j/k scroll the list.
         let _ = view.update(cx, |v, window, cx| window.focus(&v.focus_handle, cx));
@@ -2940,7 +3275,7 @@ mod tests {
     fn sheet_lens_chip_toggles_the_lens_and_the_mirror(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, None, cx)
+            WikiView::new(corpus(), library, None, None, None, cx)
         });
         cx.run_until_parked();
         view.update(cx, |v, window, cx| {
@@ -2967,7 +3302,7 @@ mod tests {
     fn note_sheet_lights_the_lens_row_and_owned_hits(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, None, cx)
+            WikiView::new(corpus(), library, None, None, None, cx)
         });
         cx.run_until_parked();
         view.update(cx, |v, window, cx| {
@@ -3011,7 +3346,7 @@ mod tests {
     fn rail_pick_from_the_cached_panel_gates_the_kind(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, None, cx)
+            WikiView::new(corpus(), library, None, None, None, cx)
         });
         cx.run_until_parked();
         view.update(cx, |v, window, cx| {
@@ -3048,7 +3383,7 @@ mod tests {
     fn detail_panel_tracks_selection_and_filter(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, None, cx)
+            WikiView::new(corpus(), library, None, None, None, cx)
         });
         cx.run_until_parked();
         view.update(cx, |v, window, cx| {
@@ -3081,7 +3416,7 @@ mod tests {
     fn open_by_name_selects_the_entry(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, None, cx)
+            WikiView::new(corpus(), library, None, None, None, cx)
         });
         let _ = view.update(cx, |v, _window, cx| {
             // Kind-gated: a spell name finds the spell row.
@@ -3134,7 +3469,7 @@ mod tests {
     fn chips_mutate_the_same_ast_the_dsl_mirrors(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, None, cx)
+            WikiView::new(corpus(), library, None, None, None, cx)
         });
         let _ = view.update(cx, |v, _window, cx| {
             // Level 3 + evocation chips narrow the spell list exactly.
@@ -3161,7 +3496,8 @@ mod tests {
     #[gpui::test]
     fn dsl_bar_pushes_into_the_same_ast(cx: &mut TestAppContext) {
         let library = cx.new(|_| Library::default());
-        let wiki = cx.add_window(|_window, cx| WikiView::new(corpus(), library, None, None, cx));
+        let wiki =
+            cx.add_window(|_window, cx| WikiView::new(corpus(), library, None, None, None, cx));
         let weak = wiki.entity(cx).unwrap().downgrade();
         let bar = cx.add_window(|_window, cx| DslField::new(weak.clone(), cx));
         let _ = bar.update(cx, |d, _window, cx| {
@@ -3192,7 +3528,7 @@ mod tests {
     fn kind_rail_gates_the_list(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, None, cx)
+            WikiView::new(corpus(), library, None, None, None, cx)
         });
         let _ = view.update(cx, |v, _window, cx| {
             v.select_kind(WikiKind::Condition, cx);
@@ -3220,7 +3556,7 @@ mod tests {
         let (ci, dir) = campaign_layer("body");
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, Some(ci), cx)
+            WikiView::new(corpus(), library, None, Some(ci), None, cx)
         });
         let _ = view.update(cx, |v, _window, cx| {
             v.select_kind(WikiKind::Character, cx);
@@ -3269,7 +3605,7 @@ mod tests {
         let (ci, dir) = campaign_layer("cites");
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, Some(ci), cx)
+            WikiView::new(corpus(), library, None, Some(ci), None, cx)
         });
         let _ = view.update(cx, |v, _window, cx| {
             assert!(v.open_by_name(Some(WikiKind::Spell), "Fire Bolt", cx));
@@ -3295,5 +3631,243 @@ mod tests {
             );
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Campaign layer + an open campaign folder (both tempdir, never
+    /// external paths) for the `r` rulings feeder (plan D1).
+    fn campaign_pair(tag: &str) -> (Arc<CampaignIndex>, std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("bl_wiki_rule_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let vault = dir.join("vault");
+        let campaign = dir.join("campaign");
+        std::fs::create_dir_all(&campaign).unwrap();
+        blackletter_types::campaign::fixture::create_fixture_vault(&vault).expect("fixture vault");
+        (Arc::new(CampaignIndex::load(&vault)), vault, campaign)
+    }
+
+    fn select_wash(v: &mut WikiView, cx: &mut Context<WikiView>) {
+        v.select_kind(WikiKind::Character, cx);
+        v.sel = v
+            .hits
+            .iter()
+            .position(|&i| v.index.row(i).id.index == "Endara/Wash.md")
+            .expect("Wash character row");
+    }
+
+    fn rule_pairs(field: &str, value: &str, anchor: &str) -> Vec<(String, String)> {
+        vec![
+            ("kind".to_string(), "spell".to_string()),
+            ("index".to_string(), "fire-bolt".to_string()),
+            ("field".to_string(), field.to_string()),
+            ("value".to_string(), value.to_string()),
+            ("anchor".to_string(), anchor.to_string()),
+        ]
+    }
+
+    #[gpui::test]
+    fn r_on_a_campaign_row_opens_a_prefilled_ruling_form(cx: &mut TestAppContext) {
+        let (ci, _vault, campaign) = campaign_pair("form");
+        cx.update(|cx| {
+            cx.bind_keys(wiki_keys());
+            cx.bind_keys(crate::form::form_keys());
+        });
+        let view = cx.add_window(|_window, cx| {
+            let library = cx.new(|_| Library::default());
+            WikiView::new(corpus(), library, None, Some(ci), Some(campaign), cx)
+        });
+        view.update(cx, |v, window, cx| {
+            window.focus(&v.focus_handle, cx);
+            select_wash(v, cx);
+        })
+        .unwrap();
+        cx.simulate_keystrokes(view.into(), "r");
+        cx.run_until_parked();
+        // Wash links exactly one SRD entry ([[Fire Bolt]]) — the target
+        // prefills; field/value/anchor start empty.
+        let rows = view
+            .update(cx, |v, _window, cx| {
+                let form = v.ruling.clone().expect("r opens the ruling form");
+                form.read(cx).row_values()
+            })
+            .unwrap();
+        assert_eq!(
+            rows[0],
+            ("kind", "spell".to_string()),
+            "kind prefilled: {rows:?}"
+        );
+        assert_eq!(rows[1], ("index", "fire-bolt".to_string()));
+        assert_eq!(rows[2], ("field", String::new()));
+        // escape closes the form without saving anything.
+        cx.simulate_keystrokes(view.into(), "escape");
+        cx.run_until_parked();
+        assert!(
+            view.update(cx, |v, _window, _cx| v.ruling.is_none())
+                .unwrap(),
+            "escape dismisses the ruling form"
+        );
+        let status = view
+            .update(cx, |v, _, _| v.status.clone().unwrap().to_string())
+            .unwrap();
+        assert!(status.contains("nothing saved"), "{status}");
+    }
+
+    #[gpui::test]
+    fn r_on_a_non_campaign_row_refuses(cx: &mut TestAppContext) {
+        let (ci, _vault, campaign) = campaign_pair("refuse-row");
+        let view = cx.add_window(|_window, cx| {
+            let library = cx.new(|_| Library::default());
+            WikiView::new(corpus(), library, None, Some(ci), Some(campaign), cx)
+        });
+        view.update(cx, |v, _window, cx| {
+            // Default gate is spells: the selection is an SRD row.
+            assert_ne!(v.index.row(v.hits[v.sel]).id.layer, SourceLayer::Campaign);
+            v.on_wiki_rule(&WikiRule, _window, cx);
+            assert!(v.ruling.is_none(), "no form for an SRD row");
+            let status = v.status.clone().unwrap().to_string();
+            assert!(status.contains("campaign row"), "{status}");
+        })
+        .ok();
+    }
+
+    #[gpui::test]
+    fn rulings_append_merge_and_cite_the_note(cx: &mut TestAppContext) {
+        let (ci, _vault, campaign) = campaign_pair("merge");
+        let view = cx.add_window(|_window, cx| {
+            let library = cx.new(|_| Library::default());
+            WikiView::new(
+                corpus(),
+                library,
+                None,
+                Some(ci),
+                Some(campaign.clone()),
+                cx,
+            )
+        });
+        view.update(cx, |v, _window, cx| {
+            select_wash(v, cx);
+            // Empty file: the first ruling lands as one entry, cited to
+            // the note path (no anchor -> no '#').
+            v.save_ruling(&rule_pairs("level", "4", ""), "Endara/Wash.md", cx);
+        })
+        .ok();
+        let path = crate::session::campaign_overrides_path(&campaign);
+        let ov = blackletter_types::overrides::Overrides::load(&path).expect("file written");
+        assert_eq!(ov.entries.len(), 1);
+        assert_eq!(ov.entries[0].kind, WikiKind::Spell);
+        assert_eq!(ov.entries[0].index, "fire-bolt");
+        assert_eq!(
+            ov.entries[0].field,
+            blackletter_types::overrides::RuleField::Level(4)
+        );
+        assert_eq!(ov.entries[0].source, "Endara/Wash.md");
+        view.update(cx, |v, _window, cx| {
+            // A second field appends; the anchor rides the citation.
+            v.save_ruling(
+                &rule_pairs("range", "150 feet", "fireball"),
+                "Endara/Wash.md",
+                cx,
+            );
+        })
+        .ok();
+        let ov = blackletter_types::overrides::Overrides::load(&path).expect("still parses");
+        assert_eq!(ov.entries.len(), 2, "a new field appends");
+        assert_eq!(ov.entries[1].source, "Endara/Wash.md#fireball");
+        view.update(cx, |v, _window, cx| {
+            // Re-ruling the SAME (kind, index, field) replaces in place.
+            v.save_ruling(&rule_pairs("level", "3", ""), "Endara/Wash.md", cx);
+            // A bad field value is refused, file untouched.
+            v.save_ruling(&rule_pairs("level", "huge", ""), "Endara/Wash.md", cx);
+            let status = v.status.clone().unwrap().to_string();
+            assert!(status.contains("not saved"), "{status}");
+        })
+        .ok();
+        let ov = blackletter_types::overrides::Overrides::load(&path).expect("still parses");
+        assert_eq!(ov.entries.len(), 2, "same-key ruling replaces, not appends");
+        assert_eq!(
+            ov.entries[0].field,
+            blackletter_types::overrides::RuleField::Level(3)
+        );
+        assert_eq!(ov.entries[0].source, "Endara/Wash.md");
+        let _ = std::fs::remove_dir_all(campaign.parent().unwrap());
+    }
+
+    #[gpui::test]
+    fn ruling_feeder_refuses_without_an_open_campaign(cx: &mut TestAppContext) {
+        let (ci, _vault, campaign) = campaign_pair("nocampaign");
+        let view = cx.add_window(|_window, cx| {
+            let library = cx.new(|_| Library::default());
+            // campaign_root None: the layer is browsable, but rulings
+            // have nowhere to go — refuse, never write.
+            WikiView::new(corpus(), library, None, Some(ci), None, cx)
+        });
+        view.update(cx, |v, _window, cx| {
+            select_wash(v, cx);
+            v.save_ruling(&rule_pairs("level", "4", ""), "Endara/Wash.md", cx);
+            let status = v.status.clone().unwrap().to_string();
+            assert!(status.contains("no campaign open"), "{status}");
+        })
+        .ok();
+        assert!(
+            !crate::session::campaign_overrides_path(&campaign).exists(),
+            "refusal writes nothing"
+        );
+        let _ = std::fs::remove_dir_all(campaign.parent().unwrap());
+    }
+
+    #[gpui::test]
+    fn ruling_form_keystrokes_fill_and_save_a_ruling(cx: &mut TestAppContext) {
+        // End-to-end: r opens the form, FORM_CTX owns the keyboard (the
+        // wiki's search field stays untouched), ctrl-s writes the file.
+        let (ci, _vault, campaign) = campaign_pair("keys");
+        cx.update(|cx| {
+            cx.bind_keys(wiki_keys());
+            cx.bind_keys(crate::form::form_keys());
+        });
+        let view = cx.add_window(|_window, cx| {
+            let library = cx.new(|_| Library::default());
+            WikiView::new(
+                corpus(),
+                library,
+                None,
+                Some(ci),
+                Some(campaign.clone()),
+                cx,
+            )
+        });
+        view.update(cx, |v, window, cx| {
+            window.focus(&v.focus_handle, cx);
+            select_wash(v, cx);
+        })
+        .unwrap();
+        cx.simulate_keystrokes(view.into(), "r");
+        cx.run_until_parked();
+        // Rows: kind(0) index(1) field(2) value(3) anchor(4). Walk to
+        // the field row, type it, commit, then the value row.
+        cx.simulate_keystrokes(view.into(), "down down enter");
+        cx.run_until_parked();
+        cx.simulate_input(view.into(), "level");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(view.into(), "enter down enter");
+        cx.run_until_parked();
+        cx.simulate_input(view.into(), "4");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(view.into(), "enter ctrl-s");
+        cx.run_until_parked();
+        let path = crate::session::campaign_overrides_path(&campaign);
+        let ov =
+            blackletter_types::overrides::Overrides::load(&path).expect("ctrl-s saved the ruling");
+        assert_eq!(ov.entries.len(), 1, "{ov:?}");
+        assert_eq!(ov.entries[0].index, "fire-bolt", "prefill rode through");
+        assert_eq!(
+            ov.entries[0].field,
+            blackletter_types::overrides::RuleField::Level(4)
+        );
+        assert_eq!(ov.entries[0].source, "Endara/Wash.md");
+        view.update(cx, |v, _window, _cx| {
+            assert!(v.ruling.is_none(), "form dismisses after saving");
+            assert!(v.field.text().is_empty(), "the search field stayed clean");
+        })
+        .ok();
+        let _ = std::fs::remove_dir_all(campaign.parent().unwrap());
     }
 }

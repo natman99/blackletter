@@ -432,6 +432,7 @@ impl RootView {
                         ("j/k", "move"),
                         ("p", "pin"),
                         ("f2", "add"),
+                        ("r", "rule"),
                         ("[ ]", "kind"),
                     ]
                 }
@@ -611,8 +612,16 @@ impl RootView {
         };
         let weak = cx.entity().downgrade();
         let campaign = self.campaign_layer.clone();
+        let campaign_root = self.session.campaign.clone();
         let view = cx.new(|app| {
-            crate::wiki_view::WikiView::new(corpus, self.library.clone(), Some(weak), campaign, app)
+            crate::wiki_view::WikiView::new(
+                corpus,
+                self.library.clone(),
+                Some(weak),
+                campaign,
+                campaign_root,
+                app,
+            )
         });
         self.wiki = Some(view.clone());
         Some(view)
