@@ -379,15 +379,10 @@ impl SheetView {
     /// so they match by name across kinds.
     fn wiki_row_name(&self) -> Option<(Option<WikiKind>, String)> {
         match self.section {
-            Section::Spells => {
-                let slots = self.slot_rows().len();
-                if self.sel < slots {
-                    return None;
-                }
-                self.spell_rows()
-                    .get(self.sel - slots)
-                    .map(|(n, _)| (Some(WikiKind::Spell), n.clone()))
-            }
+            Section::Spells => self
+                .spell_rows()
+                .get(self.sel)
+                .map(|(n, _)| (Some(WikiKind::Spell), n.clone())),
             // Kind-agnostic: the sheet's inventory mixes plain items and
             // magic items, which are separate wiki kinds.
             Section::Inventory => self
@@ -493,7 +488,7 @@ impl SheetView {
             Section::Abilities => 6,
             Section::Skills => 30,
             Section::Combat => COMBAT_ROWS,
-            Section::Spells => self.slot_rows().len() + self.spell_rows().len(),
+            Section::Spells => self.spell_rows().len(),
             Section::Conditions => self.condition_rows(),
             Section::Inventory => self.doc.character.inventory.0.len() + 1,
             Section::Features => self.grant_rows().len(),
@@ -2490,6 +2485,21 @@ impl SheetView {
                 .child(div().text_sm().text_color(theme::muted()).child(label))
                 .child(div().text_sm().child(value))
         };
+        // AC/HP stat header (design-language.md §5): 20px mono values in
+        // a two-column block over a hairline divider.
+        let stat = |label: &'static str, value: String| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_xs().text_color(theme::muted()).child(label))
+                .child(
+                    div()
+                        .font_family(design::MONO)
+                        .text_size(gpui::px(20.))
+                        .child(value),
+                )
+        };
         div()
             .w(gpui::px(220.))
             .flex()
@@ -2499,20 +2509,32 @@ impl SheetView {
             .rounded_md()
             .bg(theme::surface())
             .child(div().text_sm().text_color(theme::dim()).child("SUMMARY"))
-            .child(col("AC", c.armor_class_total().to_string()))
-            .child(col(
-                "HP",
-                format!(
-                    "{} / {}{}",
-                    c.health.current,
-                    c.max_health_total(),
-                    if c.health.bonus > 0 {
-                        format!(" +{}", c.health.bonus)
-                    } else {
-                        String::new()
-                    }
-                ),
-            ))
+            .child(
+                div()
+                    .flex()
+                    .gap_4()
+                    .pt_1()
+                    .child(stat("AC", c.armor_class_total().to_string()))
+                    .child(stat(
+                        "HP",
+                        format!(
+                            "{}/{}{}",
+                            c.health.current,
+                            c.max_health_total(),
+                            if c.health.bonus > 0 {
+                                format!("+{}", c.health.bonus)
+                            } else {
+                                String::new()
+                            }
+                        ),
+                    )),
+            )
+            .child(
+                div()
+                    .h(gpui::px(design::HAIRLINE))
+                    .bg(theme::border())
+                    .my_1(),
+            )
             .child(col("Speed", format!("{} ft", c.speed_total())))
             .child(col("PB", format!("+{}", c.skills.proficiency_bonus)))
             .child(col("Passive Perception", senses.perception.to_string()))
@@ -2612,7 +2634,22 @@ impl SheetView {
                 s => s + 2,
             },
             Section::Combat => self.sel,
-            Section::Spells | Section::Inventory | Section::Features | Section::Conditions => {
+            Section::Spells => {
+                // The CANTRIPS/LEVEL n group headers are scroll children
+                // too: count the distinct level groups up to and
+                // including the cursor row.
+                let spells = self.spell_rows();
+                let mut headers = 0usize;
+                let mut prev: Option<i64> = None;
+                for (_, l) in spells.iter().take(self.sel.saturating_add(1)) {
+                    if prev != Some(*l) {
+                        headers += 1;
+                    }
+                    prev = Some(*l);
+                }
+                self.sel + headers + self.expanded_before()
+            }
+            Section::Inventory | Section::Features | Section::Conditions => {
                 self.sel + self.expanded_before()
             }
             Section::Notes => 0,
@@ -2784,6 +2821,71 @@ impl SheetView {
             .text_xs()
             .text_color(color)
             .child(text)
+            .into_any_element()
+    }
+
+    /// Disclosure drawer (design-language.md §4): expanded prose inset on
+    /// `surface()` with a 2px `border_strong()` left rule (child div — no
+    /// `border_l_*` helpers in pinned gpui) and 8x12 padding.
+    fn drawer(id: (&'static str, usize), text: String) -> AnyElement {
+        div()
+            .id(id)
+            .flex()
+            .max_h(gpui::px(200.))
+            .overflow_y_scroll()
+            .bg(theme::surface())
+            .child(div().w(gpui::px(2.)).bg(theme::border_strong()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .py_2()
+                    .px_3()
+                    .text_sm()
+                    .text_color(theme::subtext())
+                    .child(text),
+            )
+            .into_any_element()
+    }
+
+    /// Action row (`+ add …`, design-language.md §4): 1px `border()` top
+    /// divider, `subtext()` label, `accent()` `+` glyph. Still a selectable
+    /// row — every action stays keyboard-reachable.
+    fn action_row(&self, i: usize, label: String, cx: &mut Context<Self>) -> AnyElement {
+        let selected = i == self.sel;
+        div()
+            .id(("row", i))
+            .border_t_1()
+            .border_color(theme::border())
+            .px_2()
+            .py_1()
+            .when(selected, |d| d.bg(theme::raised()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.sel = i;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(gpui::px(2.))
+                            .h_full()
+                            .when(selected, |d| d.bg(theme::accent())),
+                    )
+                    .child(div().w(gpui::px(design::GUTTER)))
+                    .child(div().text_sm().text_color(theme::accent()).child("+"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme::subtext())
+                            .child(label),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -3051,38 +3153,9 @@ impl SheetView {
     }
 
     fn toggle_spell_row(&mut self, cx: &mut Context<Self>) {
-        let slots = self.slot_rows();
-        if self.sel < slots.len() {
-            let (name, level, pact) = slots[self.sel].clone();
-            self.doc.edit(|c| {
-                if let Some(m) = c.meters.meters.get_mut(&name) {
-                    if m.spent < m.slot_number {
-                        m.spend();
-                    } else {
-                        m.spent = 0;
-                    }
-                }
-            });
-            let m = &self.doc.character.meters.meters[&name];
-            self.report(
-                format!(
-                    "{} L{} slot {} ({}/{})",
-                    if pact { "pact" } else { "spell" },
-                    level,
-                    if m.spent > 0 { "spent" } else { "restored" },
-                    m.slot_number - m.spent,
-                    m.slot_number,
-                ),
-                cx,
-            );
+        let Some((name, _)) = self.spell_rows().get(self.sel).cloned() else {
             return;
-        }
-        let spells = self.spell_rows();
-        let idx = self.sel - slots.len();
-        if idx >= spells.len() {
-            return;
-        }
-        let (name, _) = spells[idx].clone();
+        };
         let prepared_caster = matches!(
             self.doc.character.casting_mechanic(),
             Some(CastingMechanic::Prepared) | Some(CastingMechanic::PreparedWithSpellbook)
@@ -3105,15 +3178,10 @@ impl SheetView {
 
     /// `t` in Spells: spend a slot, start concentration if the spell needs it.
     fn cast_spell(&mut self, cx: &mut Context<Self>) {
-        let slots_n = self.slot_rows().len();
         let spells = self.spell_rows();
-        let Some(idx) = self.sel.checked_sub(slots_n) else {
+        let Some((name, level)) = spells.get(self.sel).cloned() else {
             return;
         };
-        if idx >= spells.len() {
-            return;
-        }
-        let (name, level) = spells[idx].clone();
         let (conc, dc) = {
             let s = &self.doc.character.spells.spells[&name];
             (s.concentration, self.doc.character.save_dc())
@@ -3163,6 +3231,73 @@ impl SheetView {
         }
     }
 
+    /// CANTRIPS / LEVEL n group header (design-language.md §5): the
+    /// level's slot meters merge into the header — right-aligned pip
+    /// circles + `(left/total)` counter — instead of living as rows.
+    fn spell_header(&self, level: i64, slots: &[(String, i64, bool)]) -> AnyElement {
+        let title = if level == 0 {
+            "CANTRIPS".to_string()
+        } else {
+            format!("LEVEL {level}")
+        };
+        let meters: Vec<&(String, i64, bool)> =
+            slots.iter().filter(|(_, l, _)| *l == level).collect();
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px_2()
+            .pt_2()
+            .pb_1()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight(600.))
+                    .text_color(theme::muted())
+                    .child(title),
+            )
+            .when(!meters.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .children(meters.into_iter().map(|(name, _, pact)| {
+                            let Some(m) = self.doc.character.meters.meters.get(name) else {
+                                return div().into_any_element();
+                            };
+                            let left = m.slot_number - m.spent;
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .when(*pact, |d| {
+                                    d.child(
+                                        div().text_xs().text_color(theme::muted()).child("pact"),
+                                    )
+                                })
+                                .children((0..m.slot_number).map(|k| {
+                                    div()
+                                        .size(gpui::px(8.))
+                                        .rounded_full()
+                                        .when(k < left, |d| d.bg(theme::arcane()))
+                                        .when(k >= left, |d| {
+                                            d.border_1().border_color(theme::border_strong())
+                                        })
+                                }))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::muted())
+                                        .child(format!("({left}/{})", m.slot_number)),
+                                )
+                                .into_any_element()
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
     fn spells_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = &self.doc.character;
         let prepared_caster = matches!(
@@ -3170,28 +3305,14 @@ impl SheetView {
             Some(CastingMechanic::Prepared) | Some(CastingMechanic::PreparedWithSpellbook)
         );
         let slots = self.slot_rows();
-        let mut rows: Vec<_> = slots
-            .iter()
-            .enumerate()
-            .map(|(i, (name, level, pact))| {
-                let m = &c.meters.meters[name];
-                let pips: String = "\u{25cf}"
-                    .repeat((m.slot_number - m.spent) as usize)
-                    .chars()
-                    .chain("\u{25cb}".repeat(m.spent as usize).chars())
-                    .collect();
-                self.row_pips(
-                    i,
-                    format!("L{level} {} slots", if *pact { "pact" } else { "classic" }),
-                    pips,
-                    format!("({} left)", m.slot_number - m.spent),
-                    theme::arcane(),
-                    cx,
-                )
-            })
-            .collect();
-        let nslots = slots.len();
-        for (j, (name, level)) in self.spell_rows().iter().enumerate() {
+        let spells = self.spell_rows();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut prev_level: Option<i64> = None;
+        for (j, (name, level)) in spells.iter().enumerate() {
+            if prev_level != Some(*level) {
+                prev_level = Some(*level);
+                rows.push(self.spell_header(*level, &slots));
+            }
             let s = &c.spells.spells[name];
             let mark = if *level == 0 {
                 "c"
@@ -3215,7 +3336,7 @@ impl SheetView {
                 trailing.push(Self::pill("ritual".into(), theme::arcane()));
             }
             rows.push(self.row_gutter(
-                nslots + j,
+                j,
                 Some((
                     mark,
                     match mark {
@@ -3224,23 +3345,12 @@ impl SheetView {
                         _ => theme::subtext(),
                     },
                 )),
-                format!("{name}  L{level}"),
+                name.clone(),
                 trailing,
                 cx,
             ));
-            if self.expanded == Some((Section::Spells, nslots + j)) {
-                rows.push(
-                    div()
-                        .id(("spell-desc", j))
-                        .max_h(gpui::px(200.))
-                        .overflow_y_scroll()
-                        .px_4()
-                        .py_1()
-                        .text_sm()
-                        .text_color(theme::subtext())
-                        .child(s.desc.clone())
-                        .into_any_element(),
-                );
+            if self.expanded == Some((Section::Spells, j)) {
+                rows.push(Self::drawer(("spell-desc", j), s.desc.clone()));
             }
         }
         let mech = match c.casting_mechanic() {
@@ -3249,14 +3359,26 @@ impl SheetView {
             Some(CastingMechanic::Known) => "known",
             None => "no spellcasting",
         };
+        // Casting subheader (design-language.md §5): mono stats left,
+        // legend muted right.
         self.section_frame(
             Some(
                 div()
-                    .text_sm()
-                    .child(format!(
-                        "casting: {mech}   save DC {}   [P] prepared [k] known [c] cantrip",
-                        c.save_dc()
-                    ))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_family(design::MONO)
+                            .text_sm()
+                            .child(format!("casting: {mech}  save DC {}", c.save_dc())),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme::muted())
+                            .child("[P] prepared  [k] known  [c] cantrip"),
+                    )
                     .into_any_element(),
             ),
             rows,
@@ -3463,18 +3585,10 @@ impl SheetView {
                 cx,
             ));
             if self.expanded == Some((Section::Conditions, i)) {
-                rows.push(
-                    div()
-                        .id(("cond-desc", i))
-                        .max_h(gpui::px(200.))
-                        .overflow_y_scroll()
-                        .px_4()
-                        .py_1()
-                        .text_sm()
-                        .text_color(theme::subtext())
-                        .child(self.condition_desc(&cond.kind))
-                        .into_any_element(),
-                );
+                rows.push(Self::drawer(
+                    ("cond-desc", i),
+                    self.condition_desc(&cond.kind),
+                ));
             }
         }
         let customs = rows.len();
@@ -3514,18 +3628,7 @@ impl SheetView {
                 cx,
             ));
             if self.expanded == Some((Section::Conditions, i)) {
-                rows.push(
-                    div()
-                        .id(("cond-desc", i))
-                        .max_h(gpui::px(200.))
-                        .overflow_y_scroll()
-                        .px_4()
-                        .py_1()
-                        .text_sm()
-                        .text_color(theme::subtext())
-                        .child(self.condition_desc(kind))
-                        .into_any_element(),
-                );
+                rows.push(Self::drawer(("cond-desc", i), self.condition_desc(kind)));
             }
         }
         self.section_frame(None, rows, vec![])
@@ -3565,21 +3668,10 @@ impl SheetView {
                     .0
                     .get(&name)
                     .map_or_else(String::new, |it| it.description.clone());
-                rows.push(
-                    div()
-                        .id(("item-desc", i))
-                        .max_h(gpui::px(200.))
-                        .overflow_y_scroll()
-                        .px_4()
-                        .py_1()
-                        .text_sm()
-                        .text_color(theme::subtext())
-                        .child(desc)
-                        .into_any_element(),
-                );
+                rows.push(Self::drawer(("item-desc", i), desc));
             }
         }
-        rows.push(self.row(self.item_rows().len(), "+ add item (space)".into(), cx));
+        rows.push(self.action_row(self.item_rows().len(), "add item (space)".into(), cx));
         self.section_frame(
             Some(
                 div()
@@ -3710,23 +3802,12 @@ impl SheetView {
                 rows.push(self.row(i, text, cx));
             }
             if self.expanded == Some((Section::Features, i)) {
-                rows.push(
-                    div()
-                        .id(("feat-desc", i))
-                        .max_h(gpui::px(200.))
-                        .overflow_y_scroll()
-                        .px_4()
-                        .py_1()
-                        .text_sm()
-                        .text_color(theme::subtext())
-                        .child(self.grant_desc(&name))
-                        .into_any_element(),
-                );
+                rows.push(Self::drawer(("feat-desc", i), self.grant_desc(&name)));
             }
         }
-        rows.push(self.row(grants, "+ add feat (SRD picker)".into(), cx));
-        rows.push(self.row(grants + 1, "+ add feature (SRD picker)".into(), cx));
-        rows.push(self.row(grants + 2, "+ add trait (SRD picker)".into(), cx));
+        rows.push(self.action_row(grants, "add feat (SRD picker)".into(), cx));
+        rows.push(self.action_row(grants + 1, "add feature (SRD picker)".into(), cx));
+        rows.push(self.action_row(grants + 2, "add trait (SRD picker)".into(), cx));
         self.section_frame(None, rows, vec![])
     }
 
@@ -3766,21 +3847,13 @@ impl SheetView {
     /// spellbook (slot meters are derived, not spells, so they're
     /// refused). Undo restores it.
     fn delete_spell_row(&mut self, cx: &mut Context<Self>) {
-        let slots = self.slot_rows().len();
-        let Some(idx) = self.sel.checked_sub(slots) else {
-            self.report(
-                "select a spell row to remove (slot rows are not spells)",
-                cx,
-            );
+        let spells = self.spell_rows();
+        let Some((name, _)) = spells.get(self.sel).cloned() else {
+            self.report("select a spell row to remove", cx);
             return;
         };
-        let spells = self.spell_rows();
-        if idx >= spells.len() {
-            return;
-        }
         if self.armed_delete == Some(self.sel) {
             self.armed_delete = None;
-            let name = spells[idx].0.clone();
             let removed = self
                 .doc
                 .try_edit(|c| Ok::<_, ()>(c.spells.spells.remove(&name).is_some()));
@@ -3794,7 +3867,7 @@ impl SheetView {
             self.sel = self.sel.min(self.rows().saturating_sub(1));
         } else {
             self.armed_delete = Some(self.sel);
-            self.report(format!("D again to remove {}", spells[idx].0), cx);
+            self.report(format!("D again to remove {name}"), cx);
         }
     }
 
@@ -3821,7 +3894,7 @@ impl SheetView {
                     _ => self.toggle_expanded(cx),
                 }
             }
-            Section::Spells if self.sel >= self.slot_rows().len() => self.toggle_expanded(cx),
+            Section::Spells => self.toggle_expanded(cx),
             Section::Inventory if self.sel < self.item_rows().len() => self.toggle_expanded(cx),
             Section::Conditions => self.toggle_expanded(cx),
             _ => {}
@@ -4178,7 +4251,7 @@ impl SheetView {
                  r roll death save  s/S rest  (death-save rows set saves manually)"
             }
             Section::Spells => {
-                "space slot/prepared  t cast  z restore slot  enter read  D remove spell (twice)\n\
+                "space prepared  t cast  z restore slot  enter read  D remove spell (twice)\n\
                  / add spell (SRD)  n custom spell  w look up in wiki"
             }
             Section::Inventory => {
@@ -5663,24 +5736,33 @@ mod tests {
         });
         cx.simulate_keystrokes(window.into(), "] ] ] ]"); // Spells
         cx.run_until_parked();
-        // Row 0 is the L1 slot meter (PHB full casters start with two):
-        // spend both, so the cast below must fail.
-        cx.simulate_keystrokes(window.into(), "space space");
+        // Slot meters live in the LEVEL 1 header now, not in rows: spend
+        // both through the document so the cast below must fail.
+        view.update(cx, |v, _| {
+            v.doc.edit(|c| {
+                if let Some(m) = c.meters.meters.get_mut("spell_slot_1") {
+                    m.spent = 2;
+                }
+            });
+        });
         cx.run_until_parked();
-        let spent = cx.read(|cx| view.read(cx).doc().character.meters.meters["spell_slot_1"].spent);
-        assert_eq!(spent, 2, "space spends slot pips");
-        // Move to the spell row and try to cast: no slots left.
-        cx.simulate_keystrokes(window.into(), "j t");
+        // Row 0 is the shield spell row; cast with no slots left.
+        cx.simulate_keystrokes(window.into(), "t");
         cx.run_until_parked();
         assert!(
             cx.read(|cx| view.read(cx).doc().character.concentrating.is_none()),
             "a failed cast must not start concentration"
         );
-        // Re-press on a full-spent meter restores all pips, then cast:
-        // shield concentrates at DC 13.
-        cx.simulate_keystrokes(window.into(), "k space");
+        // Restore the pips, then cast: shield concentrates at DC 13.
+        view.update(cx, |v, _| {
+            v.doc.edit(|c| {
+                if let Some(m) = c.meters.meters.get_mut("spell_slot_1") {
+                    m.spent = 0;
+                }
+            });
+        });
         cx.run_until_parked();
-        cx.simulate_keystrokes(window.into(), "j t");
+        cx.simulate_keystrokes(window.into(), "t");
         cx.run_until_parked();
         let snap = cx.read(|cx| {
             let c = &view.read(cx).doc().character;
