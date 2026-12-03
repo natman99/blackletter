@@ -358,7 +358,7 @@ mod tests {
     #[test]
     fn text_tokens_and_rank() {
         let (c, l) = fixture();
-        let ix = WikiIndex::build(&c, &l);
+        let ix = WikiIndex::build(&c, &l, None);
         let f = WikiFilter {
             text: vec!["fire".into()],
             ..Default::default()
@@ -373,7 +373,7 @@ mod tests {
     #[test]
     fn spell_facets_filter() {
         let (c, l) = fixture();
-        let ix = WikiIndex::build(&c, &l);
+        let ix = WikiIndex::build(&c, &l, None);
         let f = WikiFilter {
             kinds: vec![WikiKind::Spell],
             facets: FacetQuery {
@@ -397,7 +397,7 @@ mod tests {
     #[test]
     fn facets_do_not_drop_other_kinds() {
         let (c, l) = fixture();
-        let ix = WikiIndex::build(&c, &l);
+        let ix = WikiIndex::build(&c, &l, None);
         // class: wizard with no kind gate: wizard spells AND wizard features
         // both survive; items (no class facet) survive too.
         let f = WikiFilter {
@@ -420,7 +420,7 @@ mod tests {
     #[test]
     fn item_and_magic_item_facets() {
         let (c, l) = fixture();
-        let ix = WikiIndex::build(&c, &l);
+        let ix = WikiIndex::build(&c, &l, None);
         let f = WikiFilter {
             kinds: vec![WikiKind::Item],
             facets: FacetQuery {
@@ -457,7 +457,7 @@ mod tests {
     #[test]
     fn feat_prereq_facets() {
         let (c, l) = fixture();
-        let ix = WikiIndex::build(&c, &l);
+        let ix = WikiIndex::build(&c, &l, None);
         let f = WikiFilter {
             kinds: vec![WikiKind::Feat],
             facets: FacetQuery {

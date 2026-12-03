@@ -127,7 +127,7 @@ pub fn create_fixture_vault(vault: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(vault.join("Endara/Events"))?;
     std::fs::write(
         vault.join("Endara/Wash.md"),
-        "---\ntags: [character]\n---\nWash Ranger\n",
+        "---\ntags: [character]\n---\nWash Ranger. He lit the dark with [[Fire Bolt]].\n",
     )?;
     std::fs::write(
         vault.join("Endara/Characters/Aldric Underwood.md"),
@@ -167,6 +167,7 @@ pub(crate) fn seed(conn: &Connection) -> rusqlite::Result<()> {
             ('Endara/Characters/Aldric Underwood.md', 'aliases', 0, 'Aldric', 'text'),
             ('Endara/Characters/Aldric Underwood.md', 'aliases', 1, 'Carden Bill', 'text');
          INSERT INTO links (source, target, first_seen_at, last_seen_at, line) VALUES
+            ('Endara/Wash.md', 'Fire Bolt', 1, 1, 0),
             ('Endara/Session 17.md', 'Wand of smiles', 1, 1, 0),
             ('Endara/Session 17.md', 'Old Endara#^4', 1, 1, 0),
             ('Endara/Session 17.md', 'Aldric', 1, 1, 0);",

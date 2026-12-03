@@ -346,7 +346,7 @@ impl WikiView {
     ) -> Self {
         let index = {
             let lib = library.read(cx);
-            std::sync::Arc::new(WikiIndex::build(&corpus, lib).into_owned())
+            std::sync::Arc::new(WikiIndex::build(&corpus, lib, None).into_owned())
         };
         let mut counts = Vec::new();
         for k in RAIL {

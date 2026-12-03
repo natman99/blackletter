@@ -52,6 +52,24 @@ pub enum WikiKind {
 }
 
 impl WikiKind {
+    /// The wiki kind a campaign tag claims. `Item` is shared with the
+    /// SRD — `SourceLayer::Campaign` carries the provenance.
+    #[must_use]
+    pub fn from_campaign_kind(k: crate::campaign::CampaignKind) -> Self {
+        use crate::campaign::CampaignKind as C;
+        match k {
+            C::Npc => WikiKind::Npc,
+            C::Character => WikiKind::Character,
+            C::Location => WikiKind::Location,
+            C::Event => WikiKind::Event,
+            C::Group => WikiKind::Group,
+            C::Item => WikiKind::Item,
+            C::Monster => WikiKind::Monster,
+            C::Lore => WikiKind::Lore,
+            C::Dungeon => WikiKind::Dungeon,
+        }
+    }
+
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
@@ -165,6 +183,9 @@ pub enum WikiEntry<'a> {
     CustomRace(&'a crate::sheet::race::Race),
     CustomBackground(&'a crate::sheet::background::Background),
     CustomTrait(&'a crate::sheet::traits::Trait),
+    /// A campaign-vault note; the `WikiKind` is one of the kinds the
+    /// note's tags claim (a `#event #lore` note yields two rows).
+    Campaign(&'a crate::campaign::CampaignNote, WikiKind),
 }
 
 impl<'a> WikiEntry<'a> {
@@ -185,6 +206,7 @@ impl<'a> WikiEntry<'a> {
             WikiEntry::Condition(_) => WikiKind::Condition,
             WikiEntry::Skill(_) => WikiKind::Skill,
             WikiEntry::RuleSection(_) => WikiKind::RuleSection,
+            WikiEntry::Campaign(_, k) => *k,
         }
     }
 
@@ -215,6 +237,9 @@ impl<'a> WikiEntry<'a> {
             WikiEntry::CustomRace(s) => &s.name,
             WikiEntry::CustomBackground(s) => &s.name,
             WikiEntry::CustomTrait(s) => &s.name,
+            // Campaign rows are keyed by the vault-relative note path:
+            // unique inside the layer, stable across rebuilds.
+            WikiEntry::Campaign(n, _) => &n.path,
         }
     }
 
@@ -242,6 +267,7 @@ impl<'a> WikiEntry<'a> {
             WikiEntry::CustomRace(s) => &s.name,
             WikiEntry::CustomBackground(s) => &s.name,
             WikiEntry::CustomTrait(s) => &s.name,
+            WikiEntry::Campaign(n, _) => &n.title,
         }
     }
 
@@ -363,6 +389,17 @@ impl<'a> WikiEntry<'a> {
             WikiEntry::Condition(_) => "condition".to_string(),
             WikiEntry::Skill(s) => format!("{} check", s.ability_score.name),
             WikiEntry::RuleSection(_) => "rules".to_string(),
+            WikiEntry::Campaign(n, _) => {
+                if n.tags.is_empty() {
+                    "campaign note".to_string()
+                } else {
+                    n.tags
+                        .iter()
+                        .map(|t| format!("#{t}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                }
+            }
         }
     }
 
@@ -481,6 +518,10 @@ impl<'a> WikiEntry<'a> {
                 .map(|p| p.replace("##", "").replace("**", ""))
                 .filter(|p| !p.trim().is_empty())
                 .collect(),
+            // The note body lives behind CampaignIndex::body (file I/O,
+            // vault-confined); the detail pane renders it there in
+            // Phase C. The search haystack already carries its head.
+            WikiEntry::Campaign(..) => Vec::new(),
         }
     }
 }

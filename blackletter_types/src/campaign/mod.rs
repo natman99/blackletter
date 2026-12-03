@@ -74,7 +74,7 @@ pub fn fold_name(s: &str) -> String {
 }
 
 /// Strip a wikilink's `#heading` / `^block` anchor, leaving the target.
-fn link_target_base(target: &str) -> &str {
+pub(crate) fn link_target_base(target: &str) -> &str {
     target.split('#').next().unwrap_or(target).trim()
 }
 
@@ -222,6 +222,13 @@ impl CampaignIndex {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.notes.is_empty()
+    }
+
+    /// Every body wikilink as `(source path, raw target)`. The wiki
+    /// merge resolves these against SRD/library names for backlinks.
+    #[must_use]
+    pub fn links(&self) -> &[(String, String)] {
+        &self.links
     }
 
     /// Resolve a name (title or alias, folded) to a note.

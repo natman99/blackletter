@@ -130,7 +130,7 @@ impl RulesTools {
     ) -> anyhow::Result<Self> {
         let corpus = Arc::new(suite::load_corpus(packs, overrides)?);
         let library = Library::default();
-        let index = WikiIndex::build(&corpus, &library).into_owned();
+        let index = WikiIndex::build(&corpus, &library, None).into_owned();
         if let Some(p) = &sheet {
             // Fail fast at startup on an unreadable sheet; per-call reads
             // then stay honest.

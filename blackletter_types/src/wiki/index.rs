@@ -12,6 +12,7 @@ use super::{
         SpellFacets, casting_bucket, duration_bucket, range_bucket,
     },
 };
+use crate::campaign::{CampaignIndex, fold_name, link_target_base};
 use crate::database::corpus::Corpus;
 use crate::library::Library;
 
@@ -37,7 +38,11 @@ pub struct WikiIndex<'a> {
 
 impl<'a> WikiIndex<'a> {
     #[must_use]
-    pub fn build(corpus: &'a Corpus, library: &'a Library) -> Self {
+    pub fn build(
+        corpus: &'a Corpus,
+        library: &'a Library,
+        campaign: Option<&'a CampaignIndex>,
+    ) -> Self {
         let mut rows: Vec<WikiRow<'a>> = Vec::new();
 
         macro_rules! push {
@@ -481,6 +486,75 @@ impl<'a> WikiIndex<'a> {
             );
         }
 
+        // Campaign layer: one row per kind a note claims (a `#event
+        // #lore` note is two rows — rail kinds are gates, dedup happens
+        // per kind view). Notes with no kind tag get no row (v1).
+        if let Some(ci) = campaign.filter(|ci| !ci.is_empty()) {
+            // Folded SRD/library names, for wikilink backlinks: a link
+            // resolves only when the name is unique — never guess.
+            let mut srd_names: HashMap<String, Vec<(WikiKind, String)>> = HashMap::new();
+            for r in &rows {
+                srd_names
+                    .entry(fold_name(r.entry.name()))
+                    .or_default()
+                    .push((r.id.kind, r.id.index.clone()));
+            }
+            for note in ci.notes() {
+                if note.kinds.is_empty() {
+                    continue;
+                }
+                // Haystack: title + aliases + tags + the body head
+                // (bodies are file I/O, read once at build — vaults
+                // are small).
+                let body = ci.body(note).unwrap_or_default();
+                let head: String = body.chars().take(400).collect();
+                let mut hay = note.title.clone();
+                for a in &note.aliases {
+                    hay.push(' ');
+                    hay.push_str(a);
+                }
+                for t in &note.tags {
+                    hay.push(' ');
+                    hay.push_str(t);
+                }
+                hay.push(' ');
+                hay.push_str(&head);
+                let hay = hay.to_ascii_lowercase();
+                // Forward links: the note's wikilinks that name exactly
+                // one SRD/library entry (anchors folded away).
+                let mut links_out: Vec<WikiRef> = Vec::new();
+                for (src, target) in ci.links() {
+                    if src != &note.path {
+                        continue;
+                    }
+                    let folded = fold_name(link_target_base(target));
+                    if let Some([only]) = srd_names.get(&folded).map(Vec::as_slice) {
+                        let edge = only.clone();
+                        if !links_out.contains(&edge) {
+                            links_out.push(edge);
+                        }
+                    }
+                }
+                for &ck in &note.kinds {
+                    let kind = WikiKind::from_campaign_kind(ck);
+                    rows.push(WikiRow {
+                        id: WikiId {
+                            kind,
+                            index: note.path.clone(),
+                            layer: super::SourceLayer::Campaign,
+                        },
+                        entry: WikiEntry::Campaign(note, kind),
+                        hay: hay.clone(),
+                        // Campaign rows carry no SRD facets — an empty
+                        // bag, so facet filters never touch them.
+                        facets: FacetBag::default(),
+                        links_out: links_out.clone(),
+                        house_ruled: corpus.house_rules.contains_key(&note.path),
+                    });
+                }
+            }
+        }
+
         let mut by_ref = HashMap::new();
         for (i, r) in rows.iter().enumerate() {
             by_ref.insert((r.id.kind, r.id.index.clone()), i);
@@ -721,6 +795,164 @@ fn lower(s: &str) -> String {
     s.to_ascii_lowercase()
 }
 
+#[cfg(all(test, feature = "campaign"))]
+mod campaign_rows {
+    use super::*;
+    use crate::campaign::{CampaignIndex, fixture};
+    use crate::wiki::{SourceLayer, WikiFilter, apply, lens::Lens};
+    use std::path::Path;
+
+    fn corpus_fixture() -> (Corpus, Library) {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en");
+        (
+            Corpus::load(&dir, crate::database::reference::Edition::Y2014)
+                .expect("vendored corpus"),
+            Library::default(),
+        )
+    }
+
+    fn campaign_fixture(tag: &str) -> (Corpus, Library, CampaignIndex, std::path::PathBuf) {
+        let (c, l) = corpus_fixture();
+        let dir =
+            std::env::temp_dir().join(format!("bl_wiki_campaign_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        fixture::create_fixture_vault(&dir).expect("fixture vault");
+        (c, l, CampaignIndex::load(&dir), dir)
+    }
+
+    #[test]
+    fn campaign_notes_join_as_one_row_per_claimed_kind() {
+        let (c, l, ci, dir) = campaign_fixture("rows");
+        let ix = WikiIndex::build(&c, &l, Some(&ci));
+        let wash = ix
+            .find(WikiKind::Character, "Endara/Wash.md")
+            .expect("Wash character row");
+        assert_eq!(ix.row(wash).id.layer, SourceLayer::Campaign);
+        assert_eq!(ix.row(wash).entry.name(), "Wash");
+        // Campaign rows carry no SRD facets — an empty bag, never a panic.
+        assert_eq!(ix.row(wash).facets, FacetBag::default());
+        // A note claiming two kinds yields two rows, same path.
+        assert!(
+            ix.find(WikiKind::Event, "Endara/Events/The Conjuring.md")
+                .is_some()
+        );
+        assert!(
+            ix.find(WikiKind::Lore, "Endara/Events/The Conjuring.md")
+                .is_some()
+        );
+        // `#quote` is not a kind: the session note gets no row at all.
+        assert!(
+            ix.find(WikiKind::Character, "Endara/Session 17.md")
+                .is_none()
+        );
+        // `kind:character` answers with the campaign rows.
+        let f = WikiFilter {
+            kinds: vec![WikiKind::Character],
+            ..Default::default()
+        };
+        let names: Vec<String> = apply(&ix, &f, None)
+            .iter()
+            .map(|&i| ix.row(i).entry.name().to_string())
+            .collect();
+        assert!(names.contains(&"Wash".to_string()));
+        assert!(names.contains(&"Aldric Underwood".to_string()));
+        // The SRD side is untouched by the merge.
+        assert_eq!(ix.kind_counts()[&WikiKind::Spell], 319);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn campaign_wikilinks_backlink_the_named_srd_row() {
+        let (c, l, ci, dir) = campaign_fixture("backlinks");
+        let ix = WikiIndex::build(&c, &l, Some(&ci));
+        let wash = ix
+            .find(WikiKind::Character, "Endara/Wash.md")
+            .expect("Wash row");
+        let fb = ix
+            .find(WikiKind::Spell, "fire-bolt")
+            .expect("Fire Bolt row");
+        assert_eq!(ix.row(fb).entry.name(), "Fire Bolt");
+        assert!(
+            ix.row(wash)
+                .links_out
+                .contains(&(WikiKind::Spell, "fire-bolt".to_string()))
+        );
+        // The SRD spell row's backlinks include the campaign row.
+        assert!(
+            ix.backlinks(&(WikiKind::Spell, "fire-bolt".to_string()))
+                .contains(&(wash as u32))
+        );
+        // Links naming no SRD entry ("Wand of smiles", "Old Endara",
+        // "Aldric") resolve to nothing — and nothing dangles anywhere.
+        for r in ix.rows() {
+            for t in &r.links_out {
+                assert!(
+                    ix.find(t.0, &t.1).is_some(),
+                    "dangling link {t:?} from {}",
+                    r.entry.name()
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn campaign_haystack_covers_aliases_tags_and_body() {
+        let (c, l, ci, dir) = campaign_fixture("hay");
+        let ix = WikiIndex::build(&c, &l, Some(&ci));
+        // Alias from frontmatter props.
+        let f = WikiFilter {
+            text: vec!["carden".into()],
+            ..Default::default()
+        };
+        let hits = apply(&ix, &f, None);
+        assert!(hits.iter().any(|&i| {
+            let r = ix.row(i);
+            r.entry.name() == "Aldric Underwood" && r.id.layer == SourceLayer::Campaign
+        }));
+        // Body text (first 400 chars, read at build).
+        let f = WikiFilter {
+            text: vec!["sorcerer".into()],
+            ..Default::default()
+        };
+        let hits = apply(&ix, &f, None);
+        assert!(hits.iter().any(|&i| {
+            let r = ix.row(i);
+            r.entry.name() == "Aldric Underwood" && r.id.layer == SourceLayer::Campaign
+        }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn campaign_rows_are_never_lens_matched() {
+        let (c, l, ci, dir) = campaign_fixture("lens");
+        let ix = WikiIndex::build(&c, &l, Some(&ci));
+        let wash = ix.row(ix.find(WikiKind::Character, "Endara/Wash.md").unwrap());
+        let sheet = crate::sheet::Character::default();
+        assert!(
+            !apply(
+                &ix,
+                &WikiFilter {
+                    kinds: vec![WikiKind::Character],
+                    lens: Some(Lens::Owned),
+                    ..Default::default()
+                },
+                Some(&sheet),
+            )
+            .iter()
+            .any(|&i| ix.row(i).id.layer == SourceLayer::Campaign)
+        );
+        assert!(!super::super::lens::lens_matches(
+            &wash.id,
+            wash.entry.name(),
+            &wash.facets,
+            Lens::Eligible,
+            &sheet,
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -738,7 +970,7 @@ mod tests {
     #[test]
     fn index_covers_every_kind() {
         let (c, l) = fixture();
-        let ix = WikiIndex::build(&c, &l);
+        let ix = WikiIndex::build(&c, &l, None);
         let counts = ix.kind_counts();
         assert_eq!(counts[&WikiKind::Spell], 319);
         assert_eq!(counts[&WikiKind::MagicItem], 362);
@@ -753,7 +985,7 @@ mod tests {
     #[test]
     fn spell_links_land_on_classes_and_conditions() {
         let (c, l) = fixture();
-        let ix = WikiIndex::build(&c, &l);
+        let ix = WikiIndex::build(&c, &l, None);
         let fb = ix.row(ix.find(WikiKind::Spell, "fireball").unwrap());
         assert!(
             fb.links_out
@@ -778,7 +1010,7 @@ mod tests {
     #[test]
     fn feature_and_race_links_resolve() {
         let (c, l) = fixture();
-        let ix = WikiIndex::build(&c, &l);
+        let ix = WikiIndex::build(&c, &l, None);
         let f = ix.row(ix.find(WikiKind::Feature, "action-surge-1-use").unwrap());
         assert!(
             f.links_out
@@ -806,7 +1038,7 @@ mod tests {
         // 3rd slots in; cleric-only and 9th-level out. owned:me: only
         // what's actually in the spellbook.
         let (c, l) = fixture();
-        let ix = WikiIndex::build(&c, &l);
+        let ix = WikiIndex::build(&c, &l, None);
         let mut wiz = crate::sheet::Character::default();
         wiz.classes.classes.push(crate::sheet::class::Class::new(
             crate::sheet::class::Level(5),
@@ -870,7 +1102,7 @@ mod tests {
         )
         .unwrap();
         c.merge_dir(&dir).expect("pack merges");
-        let ix = WikiIndex::build(&c, &l);
+        let ix = WikiIndex::build(&c, &l, None);
         let pack = ix
             .find(WikiKind::MagicItem, "adamantine-armor")
             .expect("row");
@@ -894,7 +1126,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let ix = WikiIndex::build(&c, &l);
+        let ix = WikiIndex::build(&c, &l, None);
         let id = ix.find(WikiKind::Spell, "custom:Probe Bolt");
         assert!(id.is_some());
         assert_eq!(
@@ -915,7 +1147,7 @@ mod tests {
                 .unwrap();
         let lib = crate::library::Library::default();
         let t = Instant::now();
-        let ix = WikiIndex::build(&corpus, &lib);
+        let ix = WikiIndex::build(&corpus, &lib, None);
         let n = ix.rows().len();
         eprintln!("build: {:?} for {n} rows", t.elapsed());
         let owned: OwnedIndex = ix.into_owned();

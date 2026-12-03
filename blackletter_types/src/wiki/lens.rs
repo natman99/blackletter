@@ -5,7 +5,7 @@
 //! state — no live coupling.
 
 use super::{
-    entry::{WikiId, WikiKind},
+    entry::{SourceLayer, WikiId, WikiKind},
     facets::{FacetBag, SpellFacets},
 };
 use std::str::FromStr;
@@ -26,6 +26,12 @@ pub enum Lens {
 
 #[must_use]
 pub fn lens_matches(id: &WikiId, name: &str, facets: &FacetBag, lens: Lens, c: &Character) -> bool {
+    // Campaign rows are vault notes, not sheet objects: never owned,
+    // never eligible — even a campaign `#item` note that shares an
+    // inventory item's name.
+    if id.layer == SourceLayer::Campaign {
+        return false;
+    }
     match lens {
         Lens::Owned => owned(id.kind, name, c),
         Lens::Eligible => eligible(id.kind, name, facets, c),

@@ -14,7 +14,7 @@ pub fn wiki(c: &Corpus, text: &str, json: bool) -> anyhow::Result<()> {
     use blackletter_types::library::Library;
     use blackletter_types::wiki::{WikiIndex, apply, parse_dsl};
     let lib = Library::default();
-    let index = WikiIndex::build(c, &lib);
+    let index = WikiIndex::build(c, &lib, None);
     let filter = parse_dsl(text).map_err(|e| anyhow::anyhow!("query: {}", e.message))?;
     if filter.lens.is_some() {
         anyhow::bail!("owned:/eligible: need an open character sheet — GUI-only lens");
