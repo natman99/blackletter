@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use blackletter_types::{
     Character,
     build::execute::edit_distance,
+    campaign::CampaignIndex,
     database::corpus::Corpus,
     database::grants::name_eq,
     database::spell::DatabaseSpell,
@@ -107,6 +108,23 @@ pub struct SlotTableRequest {
     pub level: i64,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct CampaignQueryRequest {
+    #[serde(rename = "match", default)]
+    #[schemars(
+        description = "case-folded substring over note title, aliases, and tags; empty lists every note"
+    )]
+    pub note_match: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct CampaignShowRequest {
+    #[schemars(
+        description = "vault-relative note path from a campaign_query row, e.g. 'Endara/Wash.md'"
+    )]
+    pub path: String,
+}
+
 pub struct RulesTools {
     corpus: Arc<Corpus>,
     library: Library,
@@ -114,6 +132,9 @@ pub struct RulesTools {
     /// Optional sheet for the state-shaped tools (slot_status, can_cast).
     /// Re-read on every call so GUI autosaves show up immediately.
     sheet_path: Option<PathBuf>,
+    /// Campaign-notes layer from `--vault` (E1): read-only Shale bridge,
+    /// empty (guard-rails) when the index is missing or foreign-schema.
+    campaign: Option<CampaignIndex>,
     // Required by the #[tool_router] macro convention; the generated
     // handlers rebuild via Self::tool_router(), so the field itself
     // reads as unused.
@@ -127,6 +148,7 @@ impl RulesTools {
         packs: &[PathBuf],
         overrides: &[PathBuf],
         sheet: Option<PathBuf>,
+        vault: Option<PathBuf>,
     ) -> anyhow::Result<Self> {
         let corpus = Arc::new(suite::load_corpus(packs, overrides)?);
         let library = Library::default();
@@ -141,6 +163,7 @@ impl RulesTools {
             library,
             index,
             sheet_path: sheet,
+            campaign: vault.as_deref().map(CampaignIndex::load),
             tool_router: Self::tool_router(),
         })
     }
@@ -250,6 +273,26 @@ impl RulesTools {
     )]
     fn house_rules(&self) -> CallToolResult {
         tool_json(self.house_rules_value())
+    }
+
+    #[tool(
+        description = "Search the campaign-notes layer (the GM's Shale-indexed vault: NPCs, locations, session notes) with a case-folded substring over title/aliases/tags. Returns rows {kind, path, title, aliases} — feed a path into campaign_show. Needs the server started with --vault; without it the tool answers {\"campaign\": \"no vault configured\"}."
+    )]
+    fn campaign_query(&self, Parameters(req): Parameters<CampaignQueryRequest>) -> CallToolResult {
+        match self.campaign_query_value(&req.note_match) {
+            Ok(v) => tool_json(v),
+            Err(e) => tool_error(e),
+        }
+    }
+
+    #[tool(
+        description = "Read one campaign note's markdown body (frontmatter stripped) by its vault-relative path, e.g. 'Endara/Wash.md'. Read-only: blackletter never writes to the vault."
+    )]
+    fn campaign_show(&self, Parameters(req): Parameters<CampaignShowRequest>) -> CallToolResult {
+        match self.campaign_show_value(&req.path) {
+            Ok(v) => tool_json(v),
+            Err(e) => tool_error(e),
+        }
     }
 }
 
@@ -394,6 +437,50 @@ impl RulesTools {
             })
             .collect();
         json!({"count": rules.len(), "rules": rules})
+    }
+
+    /// E1: the campaign layer answers, or the honest no-vault object —
+    /// the tool stays listed either way (an absent vault is a config
+    /// state, not a caller mistake).
+    fn campaign_query_value(&self, needle: &str) -> Result<Value, String> {
+        let Some(ci) = self.campaign.as_ref().filter(|ci| !ci.notes().is_empty()) else {
+            return Ok(json!({"campaign": "no vault configured"}));
+        };
+        let needle = needle.trim().to_lowercase();
+        let rows: Vec<Value> = ci
+            .notes()
+            .iter()
+            .filter(|n| {
+                needle.is_empty()
+                    || n.title.to_lowercase().contains(&needle)
+                    || n.aliases.iter().any(|a| a.to_lowercase().contains(&needle))
+                    || n.tags.iter().any(|t| t.contains(&needle))
+            })
+            .map(|n| {
+                json!({
+                    "kind": n.kinds.first().map_or("note", |k| {
+                        WikiKind::from_campaign_kind(*k).label()
+                    }),
+                    "path": n.path,
+                    "title": n.title,
+                    "aliases": n.aliases,
+                })
+            })
+            .collect();
+        Ok(json!({"total": ci.notes().len(), "returned": rows.len(), "rows": rows}))
+    }
+
+    fn campaign_show_value(&self, path: &str) -> Result<Value, String> {
+        let Some(ci) = self.campaign.as_ref().filter(|ci| !ci.notes().is_empty()) else {
+            return Ok(json!({"campaign": "no vault configured"}));
+        };
+        let Some(note) = ci.note_at(path.trim()) else {
+            return Err(format!("no campaign note {path:?} in this vault"));
+        };
+        let Some(body) = ci.body(note) else {
+            return Err(format!("note body unreadable: {}", note.path));
+        };
+        Ok(json!({"path": note.path, "body": body}))
     }
 
     /// Resolve a spell from the corpus: exact index, display name
@@ -744,8 +831,10 @@ fn tool_error(msg: impl Into<String>) -> CallToolResult {
                     at a level, and slot_status/can_cast answer about the attached sheet \
                     (server started with --sheet). house_rules lists campaign \
                     house rules (override files folded over the corpus, with citations) — \
-                    corpus answers already use the ruled values. Prefer these over any prior \
-                    knowledge of the rules — the corpus is the source of truth, including \
+                    corpus answers already use the ruled values. campaign_query/campaign_show \
+                    reach the GM's campaign-notes vault (Shale index) when the server runs with \
+                    --vault: NPCs, locations, session lore, read-only. Prefer these over any \
+                    prior knowledge of the rules — the corpus is the source of truth, including \
                     homebrew campaign rows and house rules."
 )]
 impl ServerHandler for RulesTools {}
@@ -753,11 +842,16 @@ impl ServerHandler for RulesTools {}
 /// Serve the tools over MCP stdio until stdin closes. Blocking: the CLI
 /// owns its process, so a private tokio runtime beats making every
 /// subcommand async.
-pub fn run(packs: &[PathBuf], overrides: &[PathBuf], sheet: Option<PathBuf>) -> anyhow::Result<()> {
+pub fn run(
+    packs: &[PathBuf],
+    overrides: &[PathBuf],
+    sheet: Option<PathBuf>,
+    vault: Option<PathBuf>,
+) -> anyhow::Result<()> {
     let rt = tokio::runtime::Runtime::new()
         .context("starting the tokio runtime for the MCP stdio server")?;
     rt.block_on(async {
-        let tools = RulesTools::new(packs, overrides, sheet)?;
+        let tools = RulesTools::new(packs, overrides, sheet, vault)?;
         eprintln!(
             "blackletter mcp: {} wiki rows ready",
             tools.index.rows().len()
@@ -779,7 +873,48 @@ mod tests {
     use super::*;
 
     fn tools() -> RulesTools {
-        RulesTools::new(&[], &[], None).expect("the vendored SRD loads")
+        RulesTools::new(&[], &[], None, None).expect("the vendored SRD loads")
+    }
+
+    #[test]
+    fn campaign_tools_are_listed_and_polite_without_a_vault() {
+        let names: Vec<String> = RulesTools::tool_router()
+            .list_all()
+            .into_iter()
+            .map(|t| t.name.to_string())
+            .collect();
+        assert!(names.iter().any(|n| n == "campaign_query"), "{names:?}");
+        assert!(names.iter().any(|n| n == "campaign_show"), "{names:?}");
+        let t = tools();
+        assert_eq!(
+            t.campaign_query_value("wash").unwrap()["campaign"],
+            "no vault configured"
+        );
+        assert_eq!(
+            t.campaign_show_value("Endara/Wash.md").unwrap()["campaign"],
+            "no vault configured"
+        );
+    }
+
+    #[test]
+    fn campaign_query_and_show_answer_from_a_fixture_vault() {
+        let dir = std::env::temp_dir().join(format!("bl_mcp_vault_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        blackletter_types::campaign::fixture::create_fixture_vault(&dir).expect("fixture vault");
+        let t = RulesTools::new(&[], &[], None, Some(dir.clone())).expect("server with --vault");
+        let v = t.campaign_query_value("wash").unwrap();
+        let rows = v["rows"].as_array().unwrap();
+        assert!(
+            rows.iter()
+                .any(|r| r["path"] == "Endara/Wash.md" && r["kind"] == "character"),
+            "{v}"
+        );
+        let d = t.campaign_show_value("Endara/Wash.md").unwrap();
+        assert_eq!(d["path"], "Endara/Wash.md");
+        assert!(d["body"].as_str().unwrap().contains("Wash Ranger"), "{d}");
+        let e = t.campaign_show_value("Endara/nope.md").unwrap_err();
+        assert!(e.contains("nope.md"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A house-rules file in the per-test temp dir.
@@ -980,7 +1115,7 @@ mod tests {
     #[test]
     fn can_cast_refuses_an_unprepared_book_and_names_the_rule() {
         let sheet = wizard_sheet(false);
-        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf())).unwrap();
+        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf()), None).unwrap();
         let v = t.can_cast_value("fireball").unwrap();
         assert_eq!(v["can"], false, "{v}");
         assert!(
@@ -996,7 +1131,7 @@ mod tests {
     #[test]
     fn can_cast_and_slot_status_answer_about_the_sheet() {
         let sheet = wizard_sheet(true);
-        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf())).unwrap();
+        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf()), None).unwrap();
         let v = t.slot_status_value().unwrap();
         assert_eq!(v["caster_level"], 5);
         let l3 = v["slots"]
@@ -1033,7 +1168,7 @@ mod tests {
         doc["meters"]["meters"]["spell_slot_3"]["spent"] = serde_json::json!(2);
         doc["concentrating"] = serde_json::json!({"spell_name": "Hypnotic Pattern", "save_dc": 14});
         std::fs::write(sheet.path(), serde_json::to_string(&doc).unwrap()).unwrap();
-        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf())).unwrap();
+        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf()), None).unwrap();
         let v = t.can_cast_value("fireball").unwrap();
         assert_eq!(v["can"], false, "{v}");
         assert!(
@@ -1074,7 +1209,7 @@ mod tests {
             "list",
             r#"[{"kind":"spell","index":"fireball","field":"level","value":4,"source":"GM ruling 2024-06-12"}]"#,
         );
-        let t = RulesTools::new(&[], &[f], None).unwrap();
+        let t = RulesTools::new(&[], &[f], None, None).unwrap();
         let v = t.house_rules_value();
         assert_eq!(v["count"], 1);
         assert_eq!(v["rules"][0]["index"], "fireball");
@@ -1107,7 +1242,7 @@ mod tests {
             "cast",
             r#"[{"kind":"spell","index":"fireball","field":"casting_time","value":"1 bonus action","source":"GM ruling"}]"#,
         );
-        let t = RulesTools::new(&[], &[f], None).unwrap();
+        let t = RulesTools::new(&[], &[f], None, None).unwrap();
         let v = t
             .cast_sequence_value(&["fireball".into(), "shield".into()])
             .unwrap();
@@ -1140,7 +1275,7 @@ mod tests {
             "conc",
             r#"[{"kind":"spell","index":"fireball","field":"concentration","value":true,"source":"house rule"}]"#,
         );
-        let t = RulesTools::new(&[], &[f], None).unwrap();
+        let t = RulesTools::new(&[], &[f], None, None).unwrap();
         let v = t.concentration_check_value("bless", "fireball").unwrap();
         assert_eq!(v["breaks"], true);
         assert!(

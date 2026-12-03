@@ -142,6 +142,10 @@ enum Command {
         /// House-rules JSON files, applied over the packs in order.
         #[arg(long)]
         overrides: Vec<PathBuf>,
+        /// Shale vault root: enables the campaign_query/campaign_show
+        /// tools over the campaign-notes layer (read-only).
+        #[arg(long)]
+        vault: Option<PathBuf>,
         /// Character sheet to attach for the state-shaped tools
         /// (slot_status / can_cast). Re-read on every call, so GUI
         /// autosaves show up immediately.
@@ -304,8 +308,9 @@ fn main() -> anyhow::Result<()> {
         Command::Mcp {
             pack,
             overrides,
+            vault,
             sheet,
-        } => mcp::run(&pack, &overrides, sheet),
+        } => mcp::run(&pack, &overrides, sheet, vault),
         Command::Print { sheet, pack } => {
             let _pack = pack; // reserved: pack-aware names in a future dump refinement
             let c = read_sheet(&sheet)?;
