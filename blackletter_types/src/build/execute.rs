@@ -1957,8 +1957,7 @@ mod tests {
             "sorcerer fixed kit is dagger x2"
         );
         assert!(
-            c.inventory.0.contains_key("Clothes, common")
-                && c.inventory.0.contains_key("Pouch"),
+            c.inventory.0.contains_key("Clothes, common") && c.inventory.0.contains_key("Pouch"),
             "acolyte fixed kit lands in inventory: {:?}",
             c.inventory.0.keys().collect::<Vec<_>>()
         );

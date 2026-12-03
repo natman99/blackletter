@@ -46,9 +46,9 @@ impl SpellGrant {
     #[must_use]
     pub fn covers_spell(&self, level: i64, school: &str, classes: &[String]) -> bool {
         (self.max_level == 0 || level <= self.max_level)
-            && self.schools.is_none_or(|sch| {
-                sch.iter().any(|k| k.eq_ignore_ascii_case(school))
-            })
+            && self
+                .schools
+                .is_none_or(|sch| sch.iter().any(|k| k.eq_ignore_ascii_case(school)))
             && classes
                 .iter()
                 .any(|cls| self.lists.iter().any(|l| l.eq_ignore_ascii_case(cls)))

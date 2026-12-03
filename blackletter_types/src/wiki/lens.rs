@@ -157,8 +157,8 @@ mod tests {
             Character,
             ability_score::AbilityScore,
             class::{Class, Level},
-            feature::Feature,
             condition::{Condition, ConditionKind},
+            feature::Feature,
             meter::{Meter, RestoreTime},
             skills::Skill,
             spells::Spell as SheetSpell,
@@ -198,11 +198,22 @@ mod tests {
     fn eligible_spells_gate_on_class_list_and_slot_budget() {
         let wiz = wizard(5); // slots through 3rd
         let f = |n: &str, lvl: u8, cls: &[&str]| {
-            eligible(WikiKind::Spell, n, &spell_facets(lvl, cls, "evocation"), &wiz)
+            eligible(
+                WikiKind::Spell,
+                n,
+                &spell_facets(lvl, cls, "evocation"),
+                &wiz,
+            )
         };
-        assert!(f("Acid Arrow", 3, &["wizard"]), "3rd-level wizard spell at 5th");
+        assert!(
+            f("Acid Arrow", 3, &["wizard"]),
+            "3rd-level wizard spell at 5th"
+        );
         assert!(f("Fire Bolt", 0, &["wizard"]), "cantrips fit any budget");
-        assert!(!f("Cure Wounds", 3, &["cleric"]), "cleric list is not wizard-eligible");
+        assert!(
+            !f("Cure Wounds", 3, &["cleric"]),
+            "cleric list is not wizard-eligible"
+        );
         assert!(!f("Wish", 9, &["wizard"]), "no 9th-level slots at 5");
         assert!(!f("Alias", 3, &[]), "no class list, no eligibility");
     }
@@ -300,8 +311,20 @@ mod tests {
         let table = [
             (1u8, 1u8, "Alarm", &["ranger", "wizard"][..], "abjuration"),
             (3, 2, "Aid", &["cleric", "paladin"], "abjuration"),
-            (5, 3, "Dispel Magic", &["cleric", "druid", "sorcerer", "wizard"], "abjuration"),
-            (7, 4, "Freedom of Movement", &["cleric", "druid", "ranger"], "abjuration"),
+            (
+                5,
+                3,
+                "Dispel Magic",
+                &["cleric", "druid", "sorcerer", "wizard"],
+                "abjuration",
+            ),
+            (
+                7,
+                4,
+                "Freedom of Movement",
+                &["cleric", "druid", "ranger"],
+                "abjuration",
+            ),
             (9, 5, "Wall of Force", &["sorcerer", "wizard"], "evocation"),
         ];
         for (gain, spell_level, name, classes, school) in table {
@@ -329,9 +352,7 @@ mod tests {
         // Swap clause caps at the table's top level (5th): a 6th-level
         // transmutation is not a legal replacement at 13th.
         let mut high = Character::default();
-        high.classes
-            .classes
-            .push(Class::new(Level(13), "sorcerer"));
+        high.classes.classes.push(Class::new(Level(13), "sorcerer"));
         high.classes.classes[0].subclass = "Clockwork Soul".into();
         for n in 1..=7 {
             high.meters.meters.insert(
@@ -415,7 +436,10 @@ mod tests {
             ..Default::default()
         };
         assert!(eligible(WikiKind::Feat, "", &with, &c), "STR 15 meets 13");
-        assert!(eligible(WikiKind::Feat, "", &open, &c), "no prereqs is open");
+        assert!(
+            eligible(WikiKind::Feat, "", &open, &c),
+            "no prereqs is open"
+        );
         c.ability_scores.str = AbilityScore::new(12, 0);
         assert!(!eligible(WikiKind::Feat, "", &with, &c), "STR 12 fails 13");
     }
