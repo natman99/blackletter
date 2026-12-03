@@ -83,6 +83,15 @@ struct OpenLink {
     index: SharedString,
 }
 
+/// Click on a `[[wikilink]]` span in a campaign note's body: the wiki
+/// resolves it campaign-first (campaign→campaign jump), then through
+/// the SRD/library name path.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = wiki_view, no_json, no_register)]
+struct CampaignLink {
+    target: SharedString,
+}
+
 /// Keys the wiki answers: the shared field table plus list navigation.
 /// Printable characters reach the field through the input handler, so
 /// `j`/`k` stay typeable in the search box.
@@ -267,7 +276,6 @@ pub struct WikiView {
     /// The campaign-notes layer this index was built with (campaign
     /// plan C2). Kept because the detail pane reads note bodies through
     /// it and wikilink jumps resolve through it — file I/O, vault-rooted.
-    #[allow(dead_code)] // consumed by the C3 detail pane / link jumps
     campaign: Option<Arc<CampaignIndex>>,
     index: std::sync::Arc<OwnedIndex>,
     filter: WikiFilter,
@@ -329,6 +337,21 @@ pub(crate) struct Detail {
     /// value, citation - the "what did WE rule" badge in the detail
     /// header. Empty when the row follows the SRD/pack as written.
     house_rules: Vec<(String, String, String)>,
+    /// Campaign-note rows: the note body as lines of spans (campaign
+    /// plan C3). A span with `link` Some is a resolved `[[wikilink]]`
+    /// (click dispatches `CampaignLink`); unresolved links stay plain.
+    campaign_body: Vec<Vec<BodySpan>>,
+    /// SRD/library rows: campaign notes that link this entry's name
+    /// (`mentioned in: <note path>`, max 5; click jumps to the row).
+    citations: Vec<(WikiKind, String)>,
+}
+
+/// One run of body text: plain, or a clickable wikilink (the `link`
+/// is the anchor-stripped target, as `CampaignIndex::resolve` takes it).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BodySpan {
+    pub(crate) text: String,
+    pub(crate) link: Option<String>,
 }
 
 /// One row of a class/subclass 1-20 progression table.
@@ -931,6 +954,45 @@ impl WikiView {
         true
     }
 
+    /// A body `[[wikilink]]` is clickable when it resolves somewhere:
+    /// a campaign note (title/alias) or an index row by folded name —
+    /// the same passes `open_by_name` uses. Unresolved links stay plain.
+    #[must_use]
+    fn wikilink_resolvable(&self, target: &str) -> bool {
+        if self
+            .campaign
+            .as_ref()
+            .is_some_and(|ci| ci.resolve(target).is_some())
+        {
+            return true;
+        }
+        let fold = |s: &str| s.to_lowercase().replace(['-', '_'], " ");
+        let needle = fold(target.trim());
+        !needle.is_empty()
+            && self
+                .index
+                .rows()
+                .iter()
+                .any(|r| fold(&r.name) == needle || fold(&r.id.index) == needle)
+    }
+
+    /// Body-wikilink click: campaign notes jump first (campaign→campaign
+    /// through `CampaignIndex::resolve`), SRD/library names take the
+    /// `open_by_name` path.
+    fn open_campaign_link(&mut self, target: &str, cx: &mut Context<Self>) {
+        if let Some(note) = self.campaign.as_ref().and_then(|ci| ci.resolve(target))
+            && let Some(row) = self
+                .index
+                .rows()
+                .iter()
+                .find(|r| r.id.layer == SourceLayer::Campaign && r.id.index == note.path)
+        {
+            self.jump(&(row.id.kind, note.path.clone()), cx);
+            return;
+        }
+        self.open_by_name(None, target, cx);
+    }
+
     fn jump(&mut self, target: &WikiRef, cx: &mut Context<Self>) {
         let Some(row) = self.index.find(target.0, &target.1) else {
             return;
@@ -1047,15 +1109,37 @@ impl WikiView {
                 .collect()
         };
         let links = resolve(&row.links_out);
-        let back = self
-            .index
-            .backlinks(&(row.id.kind, row.id.index.clone()))
-            .iter()
-            .map(|&j| {
-                let r = self.index.row(j as usize);
-                (r.id.kind, r.id.index.clone(), r.name.clone())
-            })
-            .collect();
+        // Backlinks split by layer: campaign rows become the citation
+        // block on SRD/library rows (`mentioned in: <path>`, max 5),
+        // everything else stays a 'linked from' chip.
+        let mut back: Vec<(WikiKind, String, String)> = Vec::new();
+        let mut citations: Vec<(WikiKind, String)> = Vec::new();
+        for &j in self.index.backlinks(&(row.id.kind, row.id.index.clone())) {
+            let r = self.index.row(j as usize);
+            if r.id.layer == SourceLayer::Campaign && row.id.layer != SourceLayer::Campaign {
+                if citations.len() < 5 {
+                    citations.push((r.id.kind, r.id.index.clone()));
+                }
+            } else {
+                back.push((r.id.kind, r.id.index.clone(), r.name.clone()));
+            }
+        }
+        // Campaign rows: the note body, rendered from the vault through
+        // the layer (file I/O, frontmatter-stripped, path-confined).
+        let campaign_body = if row.id.layer == SourceLayer::Campaign {
+            self.campaign
+                .as_ref()
+                .and_then(|ci| {
+                    ci.notes()
+                        .iter()
+                        .find(|n| n.path == row.id.index)
+                        .and_then(|n| ci.body(n))
+                })
+                .map(|body| split_body_spans(&body, |target| self.wikilink_resolvable(target)))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         // Class/subclass rows carry the 1-20 progression matrix.
         let mut progression: Vec<ProgressRow> = match row.id.kind {
             WikiKind::Class | WikiKind::Subclass => self
@@ -1151,7 +1235,8 @@ impl WikiView {
                 SourceLayer::Srd => "SRD",
                 SourceLayer::Pack => "pack",
                 SourceLayer::Custom => "custom",
-                // Phase C: campaign badge styling + note detail pane.
+                // The badge carries the provenance; the pane renders
+                // the note body (campaign_body) instead of SRD prose.
                 SourceLayer::Campaign => "campaign",
             },
             name: row.name.clone(),
@@ -1162,6 +1247,8 @@ impl WikiView {
             links,
             back,
             house_rules,
+            campaign_body,
+            citations,
         })
     }
 
@@ -1269,6 +1356,62 @@ fn pill(text: impl Into<SharedString>, color: gpui::Hsla) -> gpui::Div {
         .text_xs()
         .text_color(color)
         .child(text.into())
+}
+
+/// Split a note body into lines of spans, marking `[[wikilink]]` runs
+/// clickable when `clickable` accepts their anchor-stripped target.
+/// Everything else (markdown, unresolved links) renders as plain text.
+fn split_body_spans(body: &str, clickable: impl Fn(&str) -> bool) -> Vec<Vec<BodySpan>> {
+    let mut lines: Vec<Vec<BodySpan>> = Vec::new();
+    for raw_line in body.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut spans: Vec<BodySpan> = Vec::new();
+        let mut rest = line;
+        while let Some(open) = rest.find("[[") {
+            if open > 0 {
+                spans.push(BodySpan {
+                    text: rest[..open].to_string(),
+                    link: None,
+                });
+            }
+            let after = &rest[open + 2..];
+            let Some(close) = after.find("]]") else {
+                spans.push(BodySpan {
+                    text: rest[open..].to_string(),
+                    link: None,
+                });
+                rest = "";
+                break;
+            };
+            let inner = &after[..close];
+            let target = inner.split('#').next().unwrap_or(inner).trim();
+            if !target.is_empty() && clickable(target) {
+                spans.push(BodySpan {
+                    text: format!("[[{inner}]]"),
+                    link: Some(target.to_string()),
+                });
+            } else {
+                spans.push(BodySpan {
+                    text: format!("[[{inner}]]"),
+                    link: None,
+                });
+            }
+            rest = &after[close + 2..];
+        }
+        if !rest.is_empty() {
+            spans.push(BodySpan {
+                text: rest.to_string(),
+                link: None,
+            });
+        }
+        if !spans.is_empty() {
+            lines.push(spans);
+        }
+    }
+    lines
 }
 
 /// "dex" -> "Dex" for save pills.
@@ -1628,6 +1771,9 @@ impl Render for WikiView {
             }))
             .on_action(cx.listener(|this, ev: &OpenLink, _window, cx| {
                 this.jump(&(ev.kind, ev.index.to_string()), cx);
+            }))
+            .on_action(cx.listener(|this, ev: &CampaignLink, _window, cx| {
+                this.open_campaign_link(&ev.target, cx);
             }))
             .on_action(cx.listener(|this, ev: &RailPick, _window, cx| {
                 this.select_kind(ev.kind, cx);
@@ -2042,6 +2188,62 @@ impl Render for DetailPanel {
                 .text_color(theme::muted())
                 .child(d.summary.clone()),
         )
+        // Campaign-note body (campaign plan C3): lines of spans; a
+        // resolved [[wikilink]] dispatches CampaignLink, everything
+        // else (markdown, unresolved links) is plain text.
+        .children(d.campaign_body.iter().enumerate().map(|(li, spans)| {
+            div()
+                .flex()
+                .flex_wrap()
+                .text_sm()
+                .children(spans.iter().enumerate().map(|(si, s)| {
+                    match &s.link {
+                        Some(target) => {
+                            let target = target.clone();
+                            div()
+                                .id(("wiki-body-link", li * 1_000 + si))
+                                .cursor_pointer()
+                                .text_color(theme::arcane())
+                                .child(s.text.clone())
+                                .on_click(move |_, window, cx| {
+                                    window.dispatch_action(
+                                        Box::new(CampaignLink {
+                                            target: target.clone().into(),
+                                        }),
+                                        cx,
+                                    );
+                                })
+                                .into_any_element()
+                        }
+                        None => div()
+                            .text_color(theme::text())
+                            .child(s.text.clone())
+                            .into_any_element(),
+                    }
+                }))
+        }))
+        // Campaign citations on SRD/library rows: notes in the vault
+        // that link this entry's name (max 5; click jumps to the row).
+        .when(!d.citations.is_empty(), |dd| {
+            dd.children(d.citations.iter().enumerate().map(|(slot, (k, path))| {
+                let (kind, path) = (*k, path.clone());
+                div()
+                    .id(("wiki-cite", slot))
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(theme::arcane())
+                    .child(format!("mentioned in: {path}"))
+                    .on_click(move |_, window, cx| {
+                        window.dispatch_action(
+                            Box::new(OpenLink {
+                                kind,
+                                index: path.clone().into(),
+                            }),
+                            cx,
+                        );
+                    })
+            }))
+        })
         .when(!d.house_rules.is_empty(), |dd| {
             // The house-rule join: ruled fields above the SRD prose,
             // each with its citation (roadmap item 3).
@@ -2999,5 +3201,99 @@ mod tests {
             v.select_kind(WikiKind::Condition, cx);
             assert!(v.hits.len() > 1_000);
         });
+    }
+
+    /// A fixture vault (Shale v7 index + note bodies) as the campaign
+    /// layer — temp-dir only, never external paths.
+    fn campaign_layer(tag: &str) -> (Arc<CampaignIndex>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "bl_wiki_view_campaign_{tag}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        blackletter_types::campaign::fixture::create_fixture_vault(&dir).expect("fixture vault");
+        (Arc::new(CampaignIndex::load(&dir)), dir)
+    }
+
+    #[gpui::test]
+    fn campaign_detail_renders_body_with_clickable_wikilinks(cx: &mut TestAppContext) {
+        let (ci, dir) = campaign_layer("body");
+        let view = cx.add_window(|_window, cx| {
+            let library = cx.new(|_| Library::default());
+            WikiView::new(corpus(), library, None, Some(ci), cx)
+        });
+        let _ = view.update(cx, |v, _window, cx| {
+            v.select_kind(WikiKind::Character, cx);
+            let wash = v
+                .hits
+                .iter()
+                .position(|&i| v.index.row(i).id.index == "Endara/Wash.md")
+                .expect("Wash character row");
+            v.sel = wash;
+            let d = v.selected_detail(cx).unwrap();
+            let text: String = d
+                .campaign_body
+                .iter()
+                .flatten()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(text.contains("Wash Ranger"), "body text renders: {text}");
+            assert!(
+                !d.campaign_body
+                    .iter()
+                    .flatten()
+                    .any(|s| s.text.contains("---")),
+                "frontmatter stripped"
+            );
+            assert!(
+                d.campaign_body
+                    .iter()
+                    .flatten()
+                    .any(|s| s.link.as_deref() == Some("Fire Bolt")),
+                "[[Fire Bolt]] is a clickable span: {text}"
+            );
+            // Clicking the body wikilink moves the cursor: the SRD spell
+            // row takes the selection (open_by_name path).
+            v.open_campaign_link("Fire Bolt", cx);
+            assert_eq!(
+                v.selected_entry(),
+                Some((WikiKind::Spell, "fire-bolt".to_string()))
+            );
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn srd_detail_lists_campaign_citations_and_jumps(cx: &mut TestAppContext) {
+        let (ci, dir) = campaign_layer("cites");
+        let view = cx.add_window(|_window, cx| {
+            let library = cx.new(|_| Library::default());
+            WikiView::new(corpus(), library, None, Some(ci), cx)
+        });
+        let _ = view.update(cx, |v, _window, cx| {
+            assert!(v.open_by_name(Some(WikiKind::Spell), "Fire Bolt", cx));
+            let d = v.selected_detail(cx).unwrap();
+            assert!(
+                d.citations
+                    .iter()
+                    .any(|(k, path)| *k == WikiKind::Character && path == "Endara/Wash.md"),
+                "the campaign mention shows as a citation: {:?}",
+                d.citations
+            );
+            // Campaign backlines ride the citations block, not the
+            // 'linked from' chips (no duplicate surface).
+            assert!(
+                !d.back.iter().any(|(_, index, _)| index == "Endara/Wash.md"),
+                "campaign backlinks moved to citations"
+            );
+            // The citation click jumps to the campaign row.
+            v.jump(&(WikiKind::Character, "Endara/Wash.md".to_string()), cx);
+            assert_eq!(
+                v.selected_entry(),
+                Some((WikiKind::Character, "Endara/Wash.md".to_string()))
+            );
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

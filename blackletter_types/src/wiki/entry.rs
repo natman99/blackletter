@@ -519,8 +519,8 @@ impl<'a> WikiEntry<'a> {
                 .filter(|p| !p.trim().is_empty())
                 .collect(),
             // The note body lives behind CampaignIndex::body (file I/O,
-            // vault-confined); the detail pane renders it there in
-            // Phase C. The search haystack already carries its head.
+            // vault-confined): the GUI detail pane renders it through
+            // the layer, not here. The search haystack carries its head.
             WikiEntry::Campaign(..) => Vec::new(),
         }
     }

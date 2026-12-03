@@ -778,7 +778,7 @@ pub fn find_entry<'a>(
             .find(|r| r.index == index)
             .map(WikiEntry::RuleSection),
         // Campaign kinds live only in the campaign layer, which
-        // find_entry (corpus + library) cannot reach. Phase C routes
+        // find_entry (corpus + library) cannot reach: the GUI routes
         // campaign rows through CampaignIndex for the detail pane.
         WikiKind::Npc
         | WikiKind::Character
