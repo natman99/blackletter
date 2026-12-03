@@ -200,7 +200,7 @@ dot-grid vs canvas (decorative — exempt). Hit targets: chips ≥ 22px, rows
 
 ---
 
-## 10. Implementation order (what's left, in sequence)
+## 10. Implementation order (all closed 2026-12-02)
 
 0. ✅ `design.rs`: spacing/size/radius consts + `tint()` helper.
 1. ✅ Shell: 36px top bar + nib mark (AssetSource), underline tabs, hairline
@@ -209,14 +209,27 @@ dot-grid vs canvas (decorative — exempt). Hit targets: chips ≥ 22px, rows
 2. ✅ Primitives: selection cursor (2px bar), chip/badge/secondary-button
    specs, PipMeter (rounded_full divs — no custom paint needed), input
    focus underline (already in FieldElement; doc corrected to match).
-3. ✅ Sheet sub-views: unified 28px status gutter (◆/◇, P/K/c, condition
-   dots), conc/ritual pills, trailing stat columns. Still open: SUMMARY
-   stat header, spell-level slot-meter headers, drawers, action rows.
+3. ✅ Sheet sub-views (ba06bf2): unified 28px status gutter, conc/ritual
+   pills, trailing stat columns, SUMMARY AC/HP stat header (20px mono over
+   a hairline), slot meters merged into CANTRIPS / LEVEL n headers
+   (right-aligned pips + counter; slot rows are gone — casting spends,
+   `z` restores), drawer primitive on all expanded prose, `+ add …`
+   action rows.
 4. ✅ Wiki: 2-line rows, 88px label column. Still open: full-width DSL
    bar (deferred — user's 360px alignment request wins for now).
-5. Dungeon: node state contrast fields, dot grid, docked inspector.
-6. Sweep: hover/disabled everywhere, WCAG test extension, card edges on
-   picker/ASI/level-up/class modals, wizard step check in light mode.
+5. ✅ Dungeon (46b8e1c): node states are palette fill+ink PAIRS
+   (room_text / *_visited / *_active — Light inverts active nodes and
+   the ink inverts with them); 24px dot grid at 40% border() alpha
+   (one batched path/frame); room inspector docked top-right,
+   surface_alt + border_strong, labeled TRAPS/ENEMIES/LOOT/STATUS
+   badge rows.
+6. ✅ Sweep (d144df6 + 46b8e1c): hover on rows/chips/rail (surface step,
+   border step, accent_hover text); disabled already honored (wizard
+   granted rows use `disabled()` text); card edges on all modals
+   (landed with the primitives phase); WCAG test extended — node pairs,
+   badge-on-tint (RGB-blended, 4.5), accent left bar vs panel fills
+   (3.0), dot grid exempt as decorative; palettes re-tuned to hold the
+   tint floor (slate arcane, gold/Light good+warn+arcane).
 
 ## 11. Decisions (locked 2026-12-01)
 
