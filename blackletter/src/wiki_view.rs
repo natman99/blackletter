@@ -826,6 +826,11 @@ impl WikiView {
             } else {
                 theme::border()
             })
+            // Hover rule (design-language.md §4): an off chip's border
+            // steps border() -> border_strong().
+            .when(!active, |d| {
+                d.hover(|d| d.border_color(theme::border_strong()))
+            })
             .text_color(if active {
                 theme::accent()
             } else {
@@ -1164,6 +1169,7 @@ impl WikiView {
             .py_1()
             .rounded_md()
             .when(active, |d| d.bg(theme::raised()))
+            .when(!active, |d| d.hover(|d| d.bg(theme::surface_alt())))
             .child(
                 div()
                     .flex()

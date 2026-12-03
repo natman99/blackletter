@@ -717,6 +717,7 @@ impl Render for Picker {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .when(selected, |d| d.bg(theme::raised()))
+                    .when(!selected, |d| d.hover(|d| d.bg(theme::surface_alt())))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.sel = i;
                         this.confirm(window, cx);

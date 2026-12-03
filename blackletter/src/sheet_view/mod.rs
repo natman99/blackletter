@@ -2466,6 +2466,7 @@ impl SheetView {
                     } else {
                         theme::muted()
                     })
+                    .hover(|d| d.text_color(theme::accent_hover()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.section = *s;
                         this.sel = 0;
@@ -2690,6 +2691,7 @@ impl SheetView {
                     .py_1()
                     .rounded_md()
                     .when(selected, |d| d.bg(theme::raised()))
+                    .when(!selected, |d| d.hover(|d| d.bg(theme::surface_alt())))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.class_sel = i;
                         cx.notify();
@@ -2776,6 +2778,9 @@ impl SheetView {
             .py_1()
             .rounded_md()
             .when(selected, |d| d.bg(theme::raised()))
+            // Hover rule (design-language.md §4): an unselected row
+            // steps one surface up under the pointer.
+            .when(!selected, |d| d.hover(|d| d.bg(theme::surface_alt())))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.sel = i;
                 cx.notify();
@@ -2860,6 +2865,9 @@ impl SheetView {
             .px_2()
             .py_1()
             .when(selected, |d| d.bg(theme::raised()))
+            // Hover rule (design-language.md §4): an unselected row
+            // steps one surface up under the pointer.
+            .when(!selected, |d| d.hover(|d| d.bg(theme::surface_alt())))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.sel = i;
                 cx.notify();
@@ -2908,6 +2916,9 @@ impl SheetView {
             .py_1()
             .rounded_md()
             .when(selected, |d| d.bg(theme::raised()))
+            // Hover rule (design-language.md §4): an unselected row
+            // steps one surface up under the pointer.
+            .when(!selected, |d| d.hover(|d| d.bg(theme::surface_alt())))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.sel = i;
                 cx.notify();
