@@ -214,6 +214,51 @@ impl CampaignIndex {
         })
     }
 
+    /// A copy of the layer restricted to notes under `prefix` (e.g.
+    /// `"Endara/"`): the GUI scopes the vault to the open campaign's
+    /// folder. Links keep only rows whose *source* is in scope — link
+    /// targets may point out of scope, that's fine (mentions resolve
+    /// against SRD/library names, not note paths). The vault root
+    /// carries over, so `body()` still reads.
+    #[must_use]
+    pub fn scoped(&self, prefix: &str) -> Self {
+        let notes: Vec<CampaignNote> = self
+            .notes
+            .iter()
+            .filter(|n| n.path.starts_with(prefix))
+            .cloned()
+            .collect();
+        let by_path: HashMap<String, usize> = notes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.path.clone(), i))
+            .collect();
+        // Same seeding rule as load: titles first, aliases never steal
+        // another note's name.
+        let mut by_name: HashMap<String, usize> = HashMap::new();
+        for (i, n) in notes.iter().enumerate() {
+            by_name.entry(fold_name(&n.title)).or_insert(i);
+        }
+        for (i, n) in notes.iter().enumerate() {
+            for a in &n.aliases {
+                by_name.entry(fold_name(a)).or_insert(i);
+            }
+        }
+        let links: Vec<(String, String)> = self
+            .links
+            .iter()
+            .filter(|(source, _)| by_path.contains_key(source.as_str()))
+            .cloned()
+            .collect();
+        Self {
+            vault: self.vault.clone(),
+            notes,
+            by_path,
+            by_name,
+            links,
+        }
+    }
+
     #[must_use]
     pub fn notes(&self) -> &[CampaignNote] {
         &self.notes
@@ -381,6 +426,33 @@ mod load_tests {
         assert_eq!(hits[0].path, "Endara/Session 17.md");
         let hits = idx.mentions("Aldric");
         assert_eq!(hits.len(), 1, "link written by alias still mentions");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scoped_filters_notes_and_links_by_path_prefix() {
+        let dir = fixture_dir("scoped");
+        fixture::create_fixture_vault(&dir).expect("fixture");
+        let idx = CampaignIndex::load(&dir);
+        let scoped = idx.scoped("Endara/");
+        assert_eq!(
+            scoped.notes().len(),
+            4,
+            "every fixture note lives under Endara/"
+        );
+        // Lookups work inside the scoped copy.
+        let aldric = scoped.resolve("Aldric").expect("alias resolves in scope");
+        assert_eq!(aldric.path, "Endara/Characters/Aldric Underwood.md");
+        let hits = scoped.mentions("Wand of Smiles");
+        assert_eq!(hits.len(), 1, "links whose source is in scope survive");
+        // The vault root carries over: bodies still read from disk.
+        assert!(scoped.body(aldric).unwrap().contains("Sorcerer Level 5"));
+        // A prefix that matches nothing yields an empty layer, not a panic.
+        let none = idx.scoped("Nope/");
+        assert!(none.is_empty() && none.resolve("Wash").is_none());
+        // Scoping an already-scoped layer by a deeper folder narrows it.
+        let chars = idx.scoped("Endara/Characters/");
+        assert_eq!(chars.notes().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
