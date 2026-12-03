@@ -264,6 +264,13 @@ impl CampaignIndex {
         &self.notes
     }
 
+    /// The note at an exact vault-relative path (a wiki campaign row's
+    /// `index`), if the index claims one.
+    #[must_use]
+    pub fn note_at(&self, path: &str) -> Option<&CampaignNote> {
+        self.by_path.get(path).map(|&i| &self.notes[i])
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.notes.is_empty()
@@ -453,6 +460,19 @@ mod load_tests {
         // Scoping an already-scoped layer by a deeper folder narrows it.
         let chars = idx.scoped("Endara/Characters/");
         assert_eq!(chars.notes().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn note_at_finds_rows_by_exact_path() {
+        let dir = fixture_dir("note_at");
+        fixture::create_fixture_vault(&dir).expect("fixture");
+        let idx = CampaignIndex::load(&dir);
+        assert_eq!(
+            idx.note_at("Endara/Wash.md").map(|n| n.title.as_str()),
+            Some("Wash")
+        );
+        assert!(idx.note_at("Endara/nope.md").is_none(), "paths are exact");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

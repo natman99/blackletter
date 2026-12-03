@@ -10,11 +10,16 @@ fn contains(hay: &str, needle: &str) -> bool {
 
 /// Wiki query: the GUI's DSL answered headlessly, over the SRD plus
 /// any packs. Text rows by default; `--json` for agents.
-pub fn wiki(c: &Corpus, text: &str, json: bool) -> anyhow::Result<()> {
+pub fn wiki(
+    c: &Corpus,
+    text: &str,
+    json: bool,
+    campaign: Option<&blackletter_types::campaign::CampaignIndex>,
+) -> anyhow::Result<()> {
     use blackletter_types::library::Library;
     use blackletter_types::wiki::{WikiIndex, apply, parse_dsl};
     let lib = Library::default();
-    let index = WikiIndex::build(c, &lib, None);
+    let index = WikiIndex::build(c, &lib, campaign);
     let filter = parse_dsl(text).map_err(|e| anyhow::anyhow!("query: {}", e.message))?;
     if filter.lens.is_some() {
         anyhow::bail!("owned:/eligible: need an open character sheet — GUI-only lens");
@@ -46,6 +51,35 @@ pub fn wiki(c: &Corpus, text: &str, json: bool) -> anyhow::Result<()> {
         }
         eprintln!("{} matches", hits.len());
     }
+    Ok(())
+}
+
+/// B3: print one campaign note's body. TARGET is `<kind>:<note path>`
+/// as listed by `wiki query --vault`; the kind must be a campaign kind
+/// (Item is shared between the corpus and the vault).
+pub fn wiki_show(
+    ci: &blackletter_types::campaign::CampaignIndex,
+    target: &str,
+) -> anyhow::Result<()> {
+    use blackletter_types::wiki::WikiKind;
+    let (kind_s, path) = target.split_once(':').ok_or_else(|| {
+        anyhow::anyhow!("show wants <kind>:<note path>, e.g. character:Endara/Wash.md")
+    })?;
+    let Some(kind) = WikiKind::from_key(kind_s) else {
+        anyhow::bail!("unknown kind {kind_s:?} in {target:?}");
+    };
+    if !kind.is_campaign() && kind != WikiKind::Item {
+        anyhow::bail!(
+            "show reads campaign notes; {kind:?} rows come from the corpus — use `wiki query`"
+        );
+    }
+    let Some(note) = ci.note_at(path) else {
+        anyhow::bail!("no campaign note {path:?} in this vault");
+    };
+    let Some(body) = ci.body(note) else {
+        anyhow::bail!("note body unreadable: {path}");
+    };
+    print!("{body}");
     Ok(())
 }
 

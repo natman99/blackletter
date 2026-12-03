@@ -83,18 +83,10 @@ enum Command {
     /// Compare two character sheets field-by-field.
     Diff { a: PathBuf, b: PathBuf },
     /// Query the wiki index with the GUI's filter grammar (the same DSL
-    /// the Wiki tab's bar speaks).
+    /// the Wiki tab's bar speaks), or print one campaign note's body.
     Wiki {
-        /// DSL text, e.g. 'kind:spell class:wizard level:<=3 conc:yes'.
-        query: String,
-        /// Emit JSON rows instead of a text table.
-        #[arg(long)]
-        json: bool,
-        #[arg(long)]
-        pack: Vec<PathBuf>,
-        /// House-rules JSON files, applied over the packs in order.
-        #[arg(long)]
-        overrides: Vec<PathBuf>,
+        #[command(subcommand)]
+        action: WikiAction,
     },
     /// Search every corpus table by name/index substring.
     Lookup {
@@ -165,6 +157,36 @@ enum Command {
     },
 }
 
+#[derive(clap::Subcommand)]
+enum WikiAction {
+    /// Run a DSL query, e.g. 'kind:spell class:wizard level:<=3 conc:yes'.
+    Query {
+        /// DSL text.
+        query: String,
+        /// Emit JSON rows instead of a text table.
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        pack: Vec<PathBuf>,
+        /// House-rules JSON files, applied over the packs in order.
+        #[arg(long)]
+        overrides: Vec<PathBuf>,
+        /// Shale vault root: merge the campaign-notes layer (read-only,
+        /// unscoped) into the index before querying.
+        #[arg(long)]
+        vault: Option<PathBuf>,
+    },
+    /// Print a campaign note's body. TARGET is <kind>:<note path>,
+    /// e.g. character:Endara/Wash.md (the kind/index of a campaign
+    /// row from `wiki query --vault`).
+    Show {
+        target: String,
+        /// Shale vault root holding the note.
+        #[arg(long)]
+        vault: PathBuf,
+    },
+}
+
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.subcommand {
@@ -214,15 +236,27 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Diff { a, b } => suite::diff(&a, &b),
-        Command::Wiki {
-            query,
-            json,
-            pack,
-            overrides,
-        } => {
-            let corpus = suite::load_corpus(&pack, &overrides)?;
-            query::wiki(&corpus, &query, json)
-        }
+        Command::Wiki { action } => match action {
+            WikiAction::Query {
+                query,
+                json,
+                pack,
+                overrides,
+                vault,
+            } => {
+                let corpus = suite::load_corpus(&pack, &overrides)?;
+                // Unscoped by design (B3): the CLI shows the whole vault;
+                // the GUI is what scopes to the open campaign folder.
+                let campaign = vault
+                    .as_deref()
+                    .map(blackletter_types::campaign::CampaignIndex::load);
+                query::wiki(&corpus, &query, json, campaign.as_ref())
+            }
+            WikiAction::Show { target, vault } => {
+                let campaign = blackletter_types::campaign::CampaignIndex::load(&vault);
+                query::wiki_show(&campaign, &target)
+            }
+        },
         Command::Lookup {
             term,
             pack,

@@ -100,7 +100,23 @@ impl WikiKind {
         }
     }
 
-    /// Parse a `kind:` DSL token (hyphens and underscores folded).
+    /// True for the kinds only campaign notes produce (`Item` is
+    /// shared, so it is NOT included — check the row's layer there).
+    #[must_use]
+    pub fn is_campaign(&self) -> bool {
+        matches!(
+            self,
+            WikiKind::Npc
+                | WikiKind::Character
+                | WikiKind::Location
+                | WikiKind::Event
+                | WikiKind::Group
+                | WikiKind::Monster
+                | WikiKind::Lore
+                | WikiKind::Dungeon
+        )
+    }
+
     #[must_use]
     pub fn from_key(s: &str) -> Option<Self> {
         let k = s.trim().to_ascii_lowercase().replace(['-', '_'], " ");
