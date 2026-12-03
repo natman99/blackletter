@@ -1639,9 +1639,11 @@ impl Render for WikiView {
                 }),
             )
             .on_action(
-                cx.listener(|this, _: &crate::field::FieldSubmit, _window, cx| {
+                cx.listener(|this, _: &crate::field::FieldSubmit, window, cx| {
+                    // enter commits like esc leaves: refilter, then back to
+                    // normal mode (text stays).
                     this.refilter(cx);
-                    cx.notify();
+                    this.leave_insert(window, cx);
                 }),
             )
             .on_action(
@@ -2330,6 +2332,20 @@ impl Render for DslField {
             .on_action(
                 cx.listener(|this, _: &crate::field::FieldRight, _window, cx| {
                     this.field_mut().step_caret(1);
+                    cx.notify();
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::field::FieldSubmit, window, cx| {
+                    // enter commits like esc leaves: the bar keeps its
+                    // text, the wiki drops back to normal mode.
+                    if let Some(wiki) = this.wiki.upgrade() {
+                        let fh = wiki.update(cx, |v, _cx| {
+                            v.insert = false;
+                            v.focus_handle.clone()
+                        });
+                        window.focus(&fh, cx);
+                    }
                     cx.notify();
                 }),
             )
