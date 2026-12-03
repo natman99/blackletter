@@ -317,6 +317,29 @@ mod tests {
     }
 
     #[test]
+    fn note_citation_sources_flow_through_unchanged() {
+        // D2: the rulings feeder cites campaign notes ("<vault path>"
+        // or "<vault path>#<anchor>"). The provenance surface treats
+        // `source` as free text end to end: the HouseRuleNote join and
+        // the wiki row's house_ruled flag (what drives the GUI's HOUSE
+        // RULE badge + citation line) must carry it verbatim.
+        let mut c = corpus_with(fireball());
+        let ov: Overrides = serde_json::from_str(
+            r#"[{"kind":"spell","index":"fireball","field":"level","value":4,
+                "source":"Endara/House Rules.md#fireball"}]"#,
+        )
+        .unwrap();
+        let report = ov.apply(&mut c).unwrap();
+        assert_eq!(report[0].source, "Endara/House Rules.md#fireball");
+        let note = &c.house_rules["fireball"][0];
+        assert_eq!(note.source, "Endara/House Rules.md#fireball");
+        assert_eq!(note.field, "level");
+        assert_eq!(note.value, "4");
+        // The wiki row flag the badge reads is keyed off the same index.
+        assert!(c.is_house_ruled("fireball"));
+    }
+
+    #[test]
     fn apply_rewrites_the_row_and_records_the_citation() {
         let mut c = corpus_with(fireball());
         let ov: Overrides = serde_json::from_str(
