@@ -139,6 +139,16 @@ pub struct RootView {
     /// The reference wiki (plan wiki Phase C); rebuilt whenever the
     /// effective corpus changes.
     wiki: Option<Entity<crate::wiki_view::WikiView>>,
+    /// The campaign-notes layer (campaign plan C2): loaded from
+    /// `session.vault` (Shale's index, read-only), scoped to the open
+    /// campaign's folder name when a vault subfolder matches.
+    campaign_layer: Option<Arc<blackletter_types::campaign::CampaignIndex>>,
+    /// `vault: <dir name>` / `vault: <dir name> (unscoped)` for the
+    /// status bar; None when no layer is loaded (nothing shown).
+    vault_label: Option<String>,
+    /// Cheap layer identity (vault, campaign, note count, unscoped);
+    /// on Wiki-tab entry a changed identity rebuilds the open wiki.
+    campaign_layer_sig: Option<(PathBuf, Option<PathBuf>, usize, bool)>,
     /// The new-character wizard (plan Task 5.1), open as a full view.
     wizard: Option<Entity<crate::wizard::WizardView>>,
     /// The character-switch picker (ctrl-p).
@@ -177,6 +187,9 @@ impl RootView {
             dungeon: None,
             sheet: None,
             wiki: None,
+            campaign_layer: None,
+            vault_label: None,
+            campaign_layer_sig: None,
             wizard: None,
             picker: None,
             _appearance_sub: None,
@@ -198,8 +211,11 @@ impl RootView {
     /// duplicate indexes). Returns the pack's error text when the merge
     /// failed; the base corpus stays usable either way.
     fn refresh_campaign_corpus(&mut self) -> Result<(), String> {
-        // The wiki indexes the effective corpus; force a rebuild.
+        // The wiki indexes the effective corpus AND the campaign layer;
+        // force both rebuilds (the vault index is hundreds of rows —
+        // reloading here is microseconds, and there is no watcher).
         self.wiki = None;
+        self.refresh_campaign_layer();
         let Some(root) = self.session.campaign.clone() else {
             let Some(base) = self.corpus_base.clone() else {
                 self.corpus = None;
@@ -239,6 +255,66 @@ impl RootView {
                 Err(format!("{e:#}"))
             }
         }
+    }
+
+    /// (Re)load the campaign-notes layer from `session.vault`. Never
+    /// errors: a missing DB, unreadable DB, or schema mismatch already
+    /// degrades to an empty layer inside `CampaignIndex::load`. When a
+    /// campaign folder is open, scope the layer to the vault subfolder
+    /// of the same name (`Endara/…` when `campaign/Endara` is open);
+    /// if that prefix matches nothing, keep the whole vault and say so
+    /// in the status bar (a renamed campaign must not blank the layer).
+    fn refresh_campaign_layer(&mut self) {
+        self.campaign_layer = None;
+        self.vault_label = None;
+        self.campaign_layer_sig = None;
+        let Some(vault) = self.session.vault.clone() else {
+            return;
+        };
+        let full = blackletter_types::campaign::CampaignIndex::load(&vault);
+        if full.is_empty() {
+            return;
+        }
+        let prefix = self
+            .session
+            .campaign
+            .as_ref()
+            .and_then(|c| c.file_name())
+            .map(|n| format!("{}/", n.to_string_lossy()));
+        let (layer, unscoped) = match &prefix {
+            Some(p) => {
+                let scoped = full.scoped(p);
+                if scoped.is_empty() {
+                    (full, true)
+                } else {
+                    (scoped, false)
+                }
+            }
+            None => (full, false),
+        };
+        let name = vault.file_name().map_or_else(
+            || vault.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        self.vault_label = Some(if unscoped {
+            format!("vault: {name} (unscoped)")
+        } else {
+            format!("vault: {name}")
+        });
+        self.campaign_layer_sig = Some((
+            vault,
+            self.session.campaign.clone(),
+            layer.notes().len(),
+            unscoped,
+        ));
+        self.campaign_layer = Some(Arc::new(layer));
+    }
+
+    /// The status-bar campaign-layer line (`vault: <name>`), for tests;
+    /// the render path reads the same field.
+    #[allow(dead_code)] // read by tests; the status bar renders it
+    pub fn vault_status(&self) -> Option<String> {
+        self.vault_label.clone()
     }
 
     /// Fold the house-rules files (system first, campaign last — same
@@ -478,6 +554,15 @@ impl RootView {
                 }
             }
             Mode::Wiki => {
+                // Reload the layer on Wiki-tab entry (staleness contract):
+                // if its identity moved since the open wiki was built,
+                // drop the wiki so ensure_wiki rebuilds it with the
+                // fresh layer.
+                let before = self.campaign_layer_sig.clone();
+                self.refresh_campaign_layer();
+                if self.wiki.is_some() && self.campaign_layer_sig != before {
+                    self.wiki = None;
+                }
                 self.ensure_wiki(window, cx);
                 if let Some(view) = self.wiki.clone() {
                     window.focus(&view.read(cx).focus_handle(cx), cx);
@@ -525,8 +610,9 @@ impl RootView {
             return None;
         };
         let weak = cx.entity().downgrade();
+        let campaign = self.campaign_layer.clone();
         let view = cx.new(|app| {
-            crate::wiki_view::WikiView::new(corpus, self.library.clone(), Some(weak), app)
+            crate::wiki_view::WikiView::new(corpus, self.library.clone(), Some(weak), campaign, app)
         });
         self.wiki = Some(view.clone());
         Some(view)
@@ -1262,6 +1348,12 @@ impl Render for RootView {
                             .text_color(theme::muted())
                             .child(self.campaign_label(cx)),
                     )
+                    // Campaign-layer line: `vault: <name>` when scoped,
+                    // `vault: <name> (unscoped)` on the fallback, absent
+                    // when no layer is loaded (the only feedback channel).
+                    .when_some(self.vault_label.clone(), |d, v| {
+                        d.child(div().text_xs().text_color(theme::dim()).child(v))
+                    })
                     .child(div().flex_1())
                     .child(
                         div()
@@ -1503,5 +1595,107 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    /// A root with the fixture vault configured, a campaign folder of
+    /// `campaign_name` open, and the SRD corpus loaded (the wiki needs
+    /// it). Everything lives under one temp dir — never external paths.
+    fn wiki_layer_env(
+        cx: &mut TestAppContext,
+        campaign_name: &str,
+    ) -> (
+        gpui::WindowHandle<RootView>,
+        gpui::Entity<RootView>,
+        PathBuf,
+    ) {
+        let dir = std::env::temp_dir().join(format!(
+            "bl_wiki_layer_{}_{}",
+            std::process::id(),
+            campaign_name
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let vault = dir.join("Dnd");
+        blackletter_types::campaign::fixture::create_fixture_vault(&vault).expect("fixture vault");
+        let campaign = dir.join(campaign_name);
+        crate::campaign::Campaign::create(campaign.clone()).expect("campaign folder");
+        let srd = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en");
+        let corpus = Arc::new(
+            Corpus::load(&srd, blackletter_types::database::reference::Edition::Y2014)
+                .expect("vendored corpus loads"),
+        );
+        cx.update(|cx| {
+            cx.bind_keys(keybindings());
+            crate::autosave::Autosave::init(cx);
+        });
+        let window = cx.add_window(|_, cx| {
+            RootView::new(
+                cx,
+                Session {
+                    vault: Some(vault.clone()),
+                    ..Session::default()
+                },
+                None,
+                Some(corpus),
+                Library::default(),
+                None,
+                None,
+            )
+        });
+        window
+            .update(cx, |view, window, cx| window.focus(&view.focus_handle, cx))
+            .unwrap();
+        let root = window.root(cx).unwrap();
+        root.update(cx, |view, cx| view.open_campaign(campaign.clone(), cx));
+        (window, root, dir)
+    }
+
+    #[gpui::test]
+    fn wiki_tab_loads_the_campaign_layer_scoped_to_the_campaign(cx: &mut TestAppContext) {
+        let (window, root, dir) = wiki_layer_env(cx, "Endara");
+        // Enter the Wiki tab: the wiki builds with the campaign layer,
+        // scoped by the campaign folder's name ("Endara/").
+        cx.simulate_keystrokes(window.into(), "ctrl-3");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let root = root.read(cx);
+            assert_eq!(root.vault_status().as_deref(), Some("vault: Dnd"));
+            let wiki = root.wiki().expect("wiki built on tab entry");
+            let counts = wiki.read(cx).rail_counts();
+            assert!(
+                counts.contains(&(blackletter_types::wiki::WikiKind::Character, 2)),
+                "rail counts must include the campaign Character rows: {counts:?}"
+            );
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn campaign_without_a_matching_vault_folder_falls_back_unscoped(cx: &mut TestAppContext) {
+        let (window, root, dir) = wiki_layer_env(cx, "Menocht");
+        cx.simulate_keystrokes(window.into(), "ctrl-3");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let root = root.read(cx);
+            assert_eq!(
+                root.vault_status().as_deref(),
+                Some("vault: Dnd (unscoped)"),
+                "a campaign named differently than its vault folder keeps the whole layer"
+            );
+            let wiki = root.wiki().expect("wiki built");
+            let counts = wiki.read(cx).rail_counts();
+            assert!(
+                counts.contains(&(blackletter_types::wiki::WikiKind::Character, 2)),
+                "the unscoped fallback still feeds the layer: {counts:?}"
+            );
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn no_vault_key_means_no_campaign_layer_and_no_status(cx: &mut TestAppContext) {
+        let (window, root) = open(cx);
+        cx.simulate_keystrokes(window.into(), "ctrl-3");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| root.read(cx).vault_status()), None);
     }
 }

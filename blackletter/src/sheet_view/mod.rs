@@ -5035,6 +5035,7 @@ mod tests {
                         test_corpus(),
                         app.new(|_| blackletter_types::library::Library::default()),
                         Some(weak),
+                        None,
                         app,
                     )
                 })

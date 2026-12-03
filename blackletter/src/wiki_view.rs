@@ -13,6 +13,7 @@ use gpui::{
 };
 use std::sync::Arc;
 
+use blackletter_types::campaign::CampaignIndex;
 use blackletter_types::database::corpus::Corpus;
 use blackletter_types::library::Library;
 use blackletter_types::sheet::Score;
@@ -123,6 +124,16 @@ const RAIL: &[WikiKind] = &[
     WikiKind::Condition,
     WikiKind::Skill,
     WikiKind::RuleSection,
+    // Campaign-note kinds (campaign plan C3): always present so the
+    // rail is stable; the counts read 0 when no vault layer is loaded.
+    WikiKind::Npc,
+    WikiKind::Character,
+    WikiKind::Location,
+    WikiKind::Event,
+    WikiKind::Group,
+    WikiKind::Monster,
+    WikiKind::Lore,
+    WikiKind::Dungeon,
 ];
 
 /// One row of clickable filter chips. Every group maps straight onto a
@@ -253,6 +264,11 @@ pub struct WikiView {
     list_scroll: UniformListScrollHandle,
     corpus: Arc<Corpus>,
     library: Entity<Library>,
+    /// The campaign-notes layer this index was built with (campaign
+    /// plan C2). Kept because the detail pane reads note bodies through
+    /// it and wikilink jumps resolve through it — file I/O, vault-rooted.
+    #[allow(dead_code)] // consumed by the C3 detail pane / link jumps
+    campaign: Option<Arc<CampaignIndex>>,
     index: std::sync::Arc<OwnedIndex>,
     filter: WikiFilter,
     /// Indexes into `index.rows()`, best-rank first.
@@ -342,11 +358,12 @@ impl WikiView {
         corpus: Arc<Corpus>,
         library: Entity<Library>,
         root: Option<WeakEntity<RootView>>,
+        campaign: Option<Arc<CampaignIndex>>,
         cx: &mut App,
     ) -> Self {
         let index = {
             let lib = library.read(cx);
-            std::sync::Arc::new(WikiIndex::build(&corpus, lib, None).into_owned())
+            std::sync::Arc::new(WikiIndex::build(&corpus, lib, campaign.as_deref()).into_owned())
         };
         let mut counts = Vec::new();
         for k in RAIL {
@@ -360,6 +377,7 @@ impl WikiView {
             list_scroll: UniformListScrollHandle::new(),
             corpus,
             library,
+            campaign,
             index,
             filter: WikiFilter::default(),
             hits: Vec::new(),
@@ -868,6 +886,13 @@ impl WikiView {
     /// Insert mode flag, for the root tray/status chrome.
     pub fn insert_mode(&self) -> bool {
         self.insert
+    }
+
+    /// The rail's (kind, count) badges — read by the root's campaign-
+    /// layer tests to prove the merged rows reach the rail.
+    #[cfg(test)]
+    pub fn rail_counts(&self) -> &[(WikiKind, usize)] {
+        &self.counts
     }
 
     pub fn open_by_name(
@@ -2383,7 +2408,7 @@ mod tests {
     fn spell_detail_carries_save_and_conc(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, cx)
+            WikiView::new(corpus(), library, None, None, cx)
         });
         view.update(cx, |v, _window, cx| {
             let fb = v.index.find(WikiKind::Spell, "fireball").unwrap();
@@ -2413,7 +2438,7 @@ mod tests {
         };
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus, library, None, cx)
+            WikiView::new(corpus, library, None, None, cx)
         });
         view.update(cx, |v, _window, cx| {
             let fb = v.index.find(WikiKind::Spell, "fireball").unwrap();
@@ -2440,7 +2465,7 @@ mod tests {
     fn search_ranks_and_links_jump(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, cx)
+            WikiView::new(corpus(), library, None, None, cx)
         });
         let _ = view.update(cx, |v, _window, cx| {
             // Default gate: spells only.
@@ -2474,7 +2499,7 @@ mod tests {
         cx.update(|cx| cx.bind_keys(wiki_keys()));
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, cx)
+            WikiView::new(corpus(), library, None, None, cx)
         });
         view.update(cx, |v, window, cx| {
             v.insert = true;
@@ -2504,7 +2529,7 @@ mod tests {
     fn pin_jump_leaves_the_rail_working(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, cx)
+            WikiView::new(corpus(), library, None, None, cx)
         });
         cx.run_until_parked();
         let _ = view.update(cx, |v, _window, cx| {
@@ -2540,7 +2565,7 @@ mod tests {
         use std::time::Instant;
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, cx)
+            WikiView::new(corpus(), library, None, None, cx)
         });
         cx.run_until_parked();
         let t = Instant::now();
@@ -2649,7 +2674,7 @@ mod tests {
         cx.update(|cx| cx.bind_keys(wiki_keys()));
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, cx)
+            WikiView::new(corpus(), library, None, None, cx)
         });
         // Normal mode: j/k scroll the list.
         let _ = view.update(cx, |v, window, cx| window.focus(&v.focus_handle, cx));
@@ -2713,7 +2738,7 @@ mod tests {
     fn sheet_lens_chip_toggles_the_lens_and_the_mirror(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, cx)
+            WikiView::new(corpus(), library, None, None, cx)
         });
         cx.run_until_parked();
         view.update(cx, |v, window, cx| {
@@ -2740,7 +2765,7 @@ mod tests {
     fn note_sheet_lights_the_lens_row_and_owned_hits(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, cx)
+            WikiView::new(corpus(), library, None, None, cx)
         });
         cx.run_until_parked();
         view.update(cx, |v, window, cx| {
@@ -2784,7 +2809,7 @@ mod tests {
     fn rail_pick_from_the_cached_panel_gates_the_kind(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, cx)
+            WikiView::new(corpus(), library, None, None, cx)
         });
         cx.run_until_parked();
         view.update(cx, |v, window, cx| {
@@ -2821,7 +2846,7 @@ mod tests {
     fn detail_panel_tracks_selection_and_filter(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, cx)
+            WikiView::new(corpus(), library, None, None, cx)
         });
         cx.run_until_parked();
         view.update(cx, |v, window, cx| {
@@ -2854,7 +2879,7 @@ mod tests {
     fn open_by_name_selects_the_entry(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, cx)
+            WikiView::new(corpus(), library, None, None, cx)
         });
         let _ = view.update(cx, |v, _window, cx| {
             // Kind-gated: a spell name finds the spell row.
@@ -2907,7 +2932,7 @@ mod tests {
     fn chips_mutate_the_same_ast_the_dsl_mirrors(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, cx)
+            WikiView::new(corpus(), library, None, None, cx)
         });
         let _ = view.update(cx, |v, _window, cx| {
             // Level 3 + evocation chips narrow the spell list exactly.
@@ -2934,7 +2959,7 @@ mod tests {
     #[gpui::test]
     fn dsl_bar_pushes_into_the_same_ast(cx: &mut TestAppContext) {
         let library = cx.new(|_| Library::default());
-        let wiki = cx.add_window(|_window, cx| WikiView::new(corpus(), library, None, cx));
+        let wiki = cx.add_window(|_window, cx| WikiView::new(corpus(), library, None, None, cx));
         let weak = wiki.entity(cx).unwrap().downgrade();
         let bar = cx.add_window(|_window, cx| DslField::new(weak.clone(), cx));
         let _ = bar.update(cx, |d, _window, cx| {
@@ -2965,7 +2990,7 @@ mod tests {
     fn kind_rail_gates_the_list(cx: &mut TestAppContext) {
         let view = cx.add_window(|_window, cx| {
             let library = cx.new(|_| Library::default());
-            WikiView::new(corpus(), library, None, cx)
+            WikiView::new(corpus(), library, None, None, cx)
         });
         let _ = view.update(cx, |v, _window, cx| {
             v.select_kind(WikiKind::Condition, cx);
