@@ -17,3 +17,8 @@ pub mod library;
 // serde feature because the corpus types do.
 #[cfg(feature = "serde")]
 pub mod wiki;
+
+// Campaign-notes bridge: read-only consumer of a Shale vault index.
+// The types compile always (the wiki engine names them); only the
+// rusqlite loader and the SQLite fixture ride the `campaign` feature.
+pub mod campaign;
