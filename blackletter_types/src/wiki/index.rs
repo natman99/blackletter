@@ -703,6 +703,17 @@ pub fn find_entry<'a>(
             .iter()
             .find(|r| r.index == index)
             .map(WikiEntry::RuleSection),
+        // Campaign kinds live only in the campaign layer, which
+        // find_entry (corpus + library) cannot reach. Phase C routes
+        // campaign rows through CampaignIndex for the detail pane.
+        WikiKind::Npc
+        | WikiKind::Character
+        | WikiKind::Location
+        | WikiKind::Event
+        | WikiKind::Group
+        | WikiKind::Monster
+        | WikiKind::Lore
+        | WikiKind::Dungeon => None,
     }
 }
 

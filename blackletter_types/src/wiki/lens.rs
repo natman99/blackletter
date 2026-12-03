@@ -81,8 +81,19 @@ fn owned(kind: WikiKind, name: &str, c: &Character) -> bool {
             .map(|s| c.skills.proficiencies.contains(s))
             .unwrap_or(false),
         // The sheet folds subrace/background into grants; rule sections
-        // are never "on" a sheet.
-        WikiKind::Subrace | WikiKind::Background | WikiKind::RuleSection => false,
+        // are never "on" a sheet. Campaign kinds only ever ride campaign
+        // rows, which `lens_matches` refuses before reaching here.
+        WikiKind::Subrace
+        | WikiKind::Background
+        | WikiKind::RuleSection
+        | WikiKind::Npc
+        | WikiKind::Character
+        | WikiKind::Location
+        | WikiKind::Event
+        | WikiKind::Group
+        | WikiKind::Monster
+        | WikiKind::Lore
+        | WikiKind::Dungeon => false,
     }
 }
 

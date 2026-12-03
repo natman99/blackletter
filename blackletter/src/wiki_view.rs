@@ -1126,6 +1126,8 @@ impl WikiView {
                 SourceLayer::Srd => "SRD",
                 SourceLayer::Pack => "pack",
                 SourceLayer::Custom => "custom",
+                // Phase C: campaign badge styling + note detail pane.
+                SourceLayer::Campaign => "campaign",
             },
             name: row.name.clone(),
             save,

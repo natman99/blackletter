@@ -521,6 +521,33 @@ mod tests {
     }
 
     #[test]
+    fn campaign_kinds_round_trip() {
+        // The campaign vocabulary parses and prints lowercase, exactly
+        // like the SRD kinds (the badge carries the layer, not the kind).
+        let src = "kind:npc kind:character kind:location kind:event kind:group \
+                   kind:monster kind:lore kind:dungeon kind:item";
+        let f = parse_dsl(src).unwrap();
+        assert_eq!(
+            f.kinds,
+            vec![
+                WikiKind::Npc,
+                WikiKind::Character,
+                WikiKind::Location,
+                WikiKind::Event,
+                WikiKind::Group,
+                WikiKind::Monster,
+                WikiKind::Lore,
+                WikiKind::Dungeon,
+                WikiKind::Item,
+            ]
+        );
+        let printed = print_filter(&f);
+        let f2 = parse_dsl(&printed).unwrap();
+        assert_eq!(f, f2, "printed: {printed}");
+        assert_eq!(printed, src);
+    }
+
+    #[test]
     fn unknown_key_errors_with_hint() {
         let e = parse_dsl("colour:red").unwrap_err();
         assert!(e.message.contains("unknown filter `colour:`"));

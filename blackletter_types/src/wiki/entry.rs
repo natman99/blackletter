@@ -38,6 +38,17 @@ pub enum WikiKind {
     Condition,
     Skill,
     RuleSection,
+    // Campaign-note kinds (campaign plan B1). Campaign `#item` notes
+    // reuse `Item` — the `SourceLayer::Campaign` badge carries the
+    // provenance, the kind stays shared.
+    Npc,
+    Character,
+    Location,
+    Event,
+    Group,
+    Monster,
+    Lore,
+    Dungeon,
 }
 
 impl WikiKind {
@@ -58,6 +69,16 @@ impl WikiKind {
             WikiKind::Condition => "condition",
             WikiKind::Skill => "skill",
             WikiKind::RuleSection => "rule section",
+            // Lowercase like every other label: the DSL prints
+            // `kind:{label}` and must round-trip through `from_key`.
+            WikiKind::Npc => "npc",
+            WikiKind::Character => "character",
+            WikiKind::Location => "location",
+            WikiKind::Event => "event",
+            WikiKind::Group => "group",
+            WikiKind::Monster => "monster",
+            WikiKind::Lore => "lore",
+            WikiKind::Dungeon => "dungeon",
         }
     }
 
@@ -80,6 +101,14 @@ impl WikiKind {
             "condition" => WikiKind::Condition,
             "skill" => WikiKind::Skill,
             "rule section" | "rule" | "rules" | "rulesection" => WikiKind::RuleSection,
+            "npc" => WikiKind::Npc,
+            "character" => WikiKind::Character,
+            "location" => WikiKind::Location,
+            "event" => WikiKind::Event,
+            "group" => WikiKind::Group,
+            "monster" => WikiKind::Monster,
+            "lore" => WikiKind::Lore,
+            "dungeon" => WikiKind::Dungeon,
             _ => return None,
         })
     }
@@ -94,6 +123,9 @@ pub enum SourceLayer {
     Srd,
     Pack,
     Custom,
+    /// A campaign-vault note (Shale index bridge). `WikiId.index` for
+    /// these rows is the vault-relative note path.
+    Campaign,
 }
 
 /// Globally-unique wiki identity: kind + SRD slug (or `custom:<name>`).
