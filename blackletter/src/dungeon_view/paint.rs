@@ -98,23 +98,35 @@ fn hsla(h: f32, s: f32, l: f32, a: f32) -> Hsla {
     Hsla { h, s, l, a }
 }
 
-/// Room fill/border for its state.
-pub fn room_colors(room: &Room, selected: bool, party: bool) -> (Hsla, Hsla, f32) {
+/// Room fill/border/ink for its state. Node states are fill+ink PAIRS
+/// (design-language.md §5): the label ink follows the fill's state, so
+/// a palette that inverts a node inverts the foreground with it — the
+/// per-state pairs are what hold the WCAG floors in `theme.rs`.
+pub fn room_colors(room: &Room, selected: bool, party: bool) -> (Hsla, Hsla, f32, Hsla) {
     let mut fill = theme::room_fill();
+    let mut text = theme::room_text();
     let mut border = theme::room_border();
     let mut bw: f32 = 1.0;
     if room.secret && !room.searched {
         border = hsla(0.58, 0.35, 0.55, 1.0); // muted violet
     }
     if room.searched {
-        fill = hsla(0.62, 0.12, 0.16, 1.0); // dimmed slate
+        fill = theme::room_fill_visited();
+        text = theme::room_text_visited();
     }
     match room.enemies {
         EnemyState::Active => {
+            fill = theme::room_fill_active();
+            text = theme::room_text_active();
             border = theme::danger();
             bw = 2.0;
         }
-        EnemyState::Cleared => fill = hsla(0.36, 0.25, 0.18, 1.0),
+        EnemyState::Cleared => {
+            fill = theme::room_fill_visited();
+            text = theme::room_text_visited();
+            border = theme::good();
+            bw = 2.0;
+        }
         EnemyState::Unknown => {}
     }
     if room.trap == TrapState::Active {
@@ -133,7 +145,7 @@ pub fn room_colors(room: &Room, selected: bool, party: bool) -> (Hsla, Hsla, f32
         border = theme::select();
         bw = bw.max(3.0);
     }
-    (fill, border, bw)
+    (fill, border, bw, text)
 }
 
 /// Paint everything for one frame. `frame` is an owned snapshot taken in
@@ -149,12 +161,46 @@ pub struct Frame {
     pub path_safe: bool,
 }
 
-pub fn paint(frame: &Frame, g: Geometry, window: &mut Window, cx: &mut gpui::App) {
+pub fn paint(
+    frame: &Frame,
+    g: Geometry,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    // 24px dot grid (design-language.md §5): decorative, `border()` at
+    // 40% alpha, batched into ONE fill path so the cost is a single
+    // paint call per frame.
+    {
+        let mut dots = PathBuilder::fill();
+        let mut y = 12.0;
+        while y < f32::from(bounds.size.height) {
+            let mut x = 12.0;
+            while x < f32::from(bounds.size.width) {
+                let p = bounds.origin + gpui::point(px(x), px(y));
+                dots.add_polygon(
+                    &[
+                        gpui::point(p.x - px(1.0), p.y - px(1.0)),
+                        gpui::point(p.x + px(1.0), p.y - px(1.0)),
+                        gpui::point(p.x + px(1.0), p.y + px(1.0)),
+                        gpui::point(p.x - px(1.0), p.y + px(1.0)),
+                    ],
+                    true,
+                );
+                x += 24.0;
+            }
+            y += 24.0;
+        }
+        if let Ok(path) = dots.build() {
+            window.paint_path(path, theme::tint(theme::border(), 0.4));
+        }
+    }
+
     // Rooms (current floor only).
     for room in frame.d.rooms.iter().filter(|r| r.floor == frame.floor) {
         let rect = cell_rect(g, room.position);
         let party = frame.d.party_position == Some(room.id);
-        let (fill, border, bw) = room_colors(room, frame.cursor_room == Some(room.id), party);
+        let (fill, border, bw, text) = room_colors(room, frame.cursor_room == Some(room.id), party);
         window.paint_quad(gpui::PaintQuad {
             bounds: rect,
             corner_radii: Corners::all(px(6.0)),
@@ -180,7 +226,7 @@ pub fn paint(frame: &Frame, g: Geometry, window: &mut Window, cx: &mut gpui::App
             rect.origin.y + px(5.0),
             &label,
             11.0,
-            theme::text(),
+            text,
         );
 
         // State glyphs (bottom strip): E nemies / T rap / L oot / X exit / S ecret.
@@ -219,7 +265,7 @@ pub fn paint(frame: &Frame, g: Geometry, window: &mut Window, cx: &mut gpui::App
                 rect.origin.y + rect.size.height - px(18.0),
                 &glyphs,
                 11.0,
-                theme::muted(),
+                text,
             );
         }
     }

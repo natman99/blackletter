@@ -34,11 +34,55 @@ pub const DUNGEON_CTX: &str = "Dungeon";
 /// field keys take over (shale's context-scoped chord scheme).
 pub const FIELD_CTX: &str = "Field";
 
-/// The right-hand room panel: name, notes, state flags (discoverability —
-/// the plan asks for the flags as text, not just key letters), and the
-/// one-line editor when one is open.
+/// One room's inspector content: labeled badge rows, not shorthand.
+/// The one-line editor rides in the panel when one is open.
+struct PanelRoom {
+    name: String,
+    trap: (&'static str, gpui::Hsla),
+    enemies: (&'static str, gpui::Hsla),
+    loot: (&'static str, gpui::Hsla),
+    status: Vec<(String, gpui::Hsla)>,
+    notes: String,
+}
+
+/// 18px badge for the inspector rows (design-language.md §4): tint fill,
+/// semantic text; a bare "-" stays plain muted text.
+fn state_badge(value: &str, color: gpui::Hsla) -> gpui::AnyElement {
+    if value == "-" {
+        return div()
+            .text_color(theme::muted())
+            .child("-")
+            .into_any_element();
+    }
+    div()
+        .h(gpui::px(crate::design::BADGE))
+        .px(gpui::px(6.0))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .bg(theme::tint(color, 0.15))
+        .text_color(color)
+        .child(value.to_string())
+        .into_any_element()
+}
+
+/// Labeled inspector row: fixed muted label column + badge(s).
+fn badge_row(label: &'static str, value: (&str, gpui::Hsla)) -> gpui::AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .py_1()
+        .child(div().w(px(56.0)).text_color(theme::muted()).child(label))
+        .child(state_badge(value.0, value.1))
+        .into_any_element()
+}
+
+/// Room inspector, docked top-right (design-language.md §5):
+/// `surface_alt()` card with a 1px `border_strong()` edge and labeled
+/// badge rows for Traps/Enemies/Loot/Status.
 fn room_panel(
-    data: (Option<(String, String, String, String)>, bool),
+    data: (Option<PanelRoom>, bool),
     entity: gpui::Entity<DungeonView>,
 ) -> impl IntoElement {
     let (room, field_open) = data;
@@ -48,20 +92,32 @@ fn room_panel(
         .right_2()
         .w(px(240.0))
         .p_3()
-        .rounded(px(6.0))
-        .bg(theme::room_fill())
+        .bg(theme::surface_alt())
         .border_1()
-        .border_color(theme::room_border())
+        .border_color(theme::border_strong())
         .text_xs()
         .text_color(theme::text());
     match room {
-        Some((name, flags, tags, notes)) => {
+        Some(r) => {
             this = this
-                .child(div().text_color(theme::accent()).child(name))
-                .child(div().text_color(theme::muted()).child(flags))
-                .child(div().child(tags));
-            if !notes.is_empty() && !field_open {
-                this = this.child(div().text_color(theme::muted()).child(notes));
+                .child(div().text_color(theme::accent()).child(r.name))
+                .child(badge_row("TRAPS", r.trap))
+                .child(badge_row("ENEMIES", r.enemies))
+                .child(badge_row("LOOT", r.loot))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .py_1()
+                        .child(div().w(px(56.0)).text_color(theme::muted()).child("STATUS"))
+                        .when(r.status.is_empty(), |d| {
+                            d.child(div().text_color(theme::muted()).child("-"))
+                        })
+                        .children(r.status.iter().map(|(v, c)| state_badge(v, *c))),
+                );
+            if !r.notes.is_empty() && !field_open {
+                this = this.child(div().pt_1().text_color(theme::muted()).child(r.notes));
             }
         }
         None => {
@@ -380,9 +436,12 @@ impl DungeonView {
         self.doc.dungeon.room_at(self.active_floor, self.cursor)
     }
 
-    /// What the room panel shows, gathered before the element chain so the
-    /// chain's `cx.listener` borrows don't collide with the panel's.
-    fn panel_data(&self) -> (Option<(String, String, String, String)>, bool) {
+    /// What the room inspector shows, gathered before the element chain so
+    /// the chain's `cx.listener` borrows don't collide with the panel's.
+    /// States come out as (label, color) pairs for the panel's labeled
+    /// badge rows (design-language.md §5) — no `trap:-` shorthand.
+    fn panel_data(&self) -> (Option<PanelRoom>, bool) {
+        use blackletter_dungeon::model::{EnemyState, LootState, TrapState};
         let field_open = self.field.is_some();
         let Some(r) = self
             .cursor_room()
@@ -391,40 +450,43 @@ impl DungeonView {
             return (None, field_open);
         };
         let name = r.name.clone().unwrap_or_else(|| format!("Room {}", r.id.0));
-        let flags = format!(
-            "trap:{}  enemies:{}  loot:{}",
-            match r.trap {
-                blackletter_dungeon::model::TrapState::None => "-",
-                blackletter_dungeon::model::TrapState::Active => "ACTIVE",
-                blackletter_dungeon::model::TrapState::Disarmed => "disarmed",
-            },
-            match r.enemies {
-                blackletter_dungeon::model::EnemyState::Unknown => "-",
-                blackletter_dungeon::model::EnemyState::Active => "ACTIVE",
-                blackletter_dungeon::model::EnemyState::Cleared => "cleared",
-            },
-            match r.loot {
-                blackletter_dungeon::model::LootState::Unknown => "-",
-                blackletter_dungeon::model::LootState::Present => "there",
-                blackletter_dungeon::model::LootState::Taken => "taken",
-                blackletter_dungeon::model::LootState::None => "-",
-            },
-        );
-        let mut tags: Vec<String> = Vec::new();
+        let trap = match r.trap {
+            TrapState::None => ("-", theme::muted()),
+            TrapState::Active => ("ACTIVE", theme::warn()),
+            TrapState::Disarmed => ("disarmed", theme::good()),
+        };
+        let enemies = match r.enemies {
+            EnemyState::Unknown => ("-", theme::muted()),
+            EnemyState::Active => ("ACTIVE", theme::danger()),
+            EnemyState::Cleared => ("cleared", theme::good()),
+        };
+        let loot = match r.loot {
+            LootState::Unknown | LootState::None => ("-", theme::muted()),
+            LootState::Present => ("present", theme::accent()),
+            LootState::Taken => ("taken", theme::muted()),
+        };
+        let mut status: Vec<(String, gpui::Hsla)> = Vec::new();
         if r.secret {
-            tags.push("secret".into());
+            status.push(("secret".into(), theme::muted()));
         }
         if r.searched {
-            tags.push("searched".into());
+            status.push(("searched".into(), theme::muted()));
         }
         if r.is_exit {
-            tags.push("exit".into());
+            status.push(("exit".into(), theme::accent()));
         }
         if let Some(p) = r.parent {
-            tags.push(format!("child of #{}", p.0));
+            status.push((format!("child of #{}", p.0), theme::muted()));
         }
         (
-            Some((name, flags, tags.join("  "), r.notes.clone())),
+            Some(PanelRoom {
+                name,
+                trap,
+                enemies,
+                loot,
+                status,
+                notes: r.notes.clone(),
+            }),
             field_open,
         )
     }
@@ -1243,7 +1305,7 @@ impl Render for DungeonView {
                     move |_, _, _| frame,
                     move |bounds, frame, window, cx| {
                         let geo = paint::fit(bounds, fit_bounds.0, fit_bounds.1, zoom, pan);
-                        paint::paint(&frame, geo, window, cx);
+                        paint::paint(&frame, geo, bounds, window, cx);
                     },
                 )
                 .size_full(),

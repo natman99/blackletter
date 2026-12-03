@@ -46,8 +46,15 @@ pub struct Palette {
     pub arcane: Hsla,
     pub select: Hsla,
     pub scrim: Hsla,
-    // Dungeon map roles.
+    // Dungeon map roles. Node states come in fill+ink PAIRS: a node may
+    // never invert its fill without inverting its foreground too
+    // (design-language.md §5), and each pair holds the WCAG floor.
     pub room_fill: Hsla,
+    pub room_text: Hsla,
+    pub room_fill_visited: Hsla,
+    pub room_text_visited: Hsla,
+    pub room_fill_active: Hsla,
+    pub room_text_active: Hsla,
     pub room_border: Hsla,
     pub party: Hsla,
 }
@@ -91,10 +98,16 @@ impl Palette {
                 danger: gpui::rgb(0xf3_8b_8b).into(),
                 warn: gpui::rgb(0xe0_af_68).into(),
                 good: gpui::rgb(0x8f_c8_6a).into(),
-                arcane: gpui::rgb(0x89_b4_fa).into(),
+                arcane: gpui::rgb(0x91_b9_fb).into(),
                 select: gpui::rgb(0x91_d1_d1).into(),
                 scrim: hsla(0., 0., 0., 0.45),
                 room_fill: hsla(0.63, 0.22, 0.20, 1.0),
+                room_text: gpui::rgb(0xcd_d6_f4).into(),
+                // The old hardcoded searched/cleared dims, now tokens.
+                room_fill_visited: hsla(0.62, 0.12, 0.16, 1.0),
+                room_text_visited: gpui::rgb(0xcd_d6_f4).into(),
+                room_fill_active: hsla(0.66, 0.28, 0.26, 1.0),
+                room_text_active: gpui::rgb(0xcd_d6_f4).into(),
                 room_border: hsla(0.62, 0.18, 0.38, 1.0),
                 party: hsla(0.33, 0.55, 0.60, 1.0),
             },
@@ -120,12 +133,20 @@ impl Palette {
                 accent_hover: gpui::rgb(0xe0_b8_5c).into(),
                 accent_text: gpui::rgb(0x121216).into(),
                 danger: gpui::rgb(0xda_66_66).into(),
-                warn: gpui::rgb(0xd9_8a_36).into(),
-                good: gpui::rgb(0x52_9e_77).into(),
-                arcane: gpui::rgb(0x6f_89_cc).into(),
+                // Warn/arcane/good re-tuned for the badge-on-tint floor
+                // (§8): semantic text on its own 15% tint must hold AA
+                // on every panel fill, not just the bare fills.
+                warn: gpui::rgb(0xe5_a0_55).into(),
+                good: gpui::rgb(0x6f_b8_92).into(),
+                arcane: gpui::rgb(0x8a_a6_ea).into(),
                 select: gpui::rgb(0xe0_b8_5c).into(),
                 scrim: hsla(0., 0., 0., 0.55),
                 room_fill: gpui::rgb(0x1f_1f_26).into(),
+                room_text: gpui::rgb(0xec_e8_df).into(),
+                room_fill_visited: gpui::rgb(0x17_17_1c).into(),
+                room_text_visited: gpui::rgb(0xec_e8_df).into(),
+                room_fill_active: gpui::rgb(0x33_29_1b).into(),
+                room_text_active: gpui::rgb(0xec_e8_df).into(),
                 room_border: gpui::rgb(0x3e_3e_4c).into(),
                 party: gpui::rgb(0x52_9e_77).into(),
             },
@@ -150,12 +171,21 @@ impl Palette {
                 accent_hover: gpui::rgb(0x63_43_0d).into(),
                 accent_text: gpui::rgb(0xfa_f8_f4).into(),
                 danger: gpui::rgb(0xb33232).into(),
-                warn: gpui::rgb(0x96_52_0a).into(),
-                good: gpui::rgb(0x27_6b_47).into(),
-                arcane: gpui::rgb(0x3e_59_9c).into(),
+                // good/warn/arcane re-tuned for the badge-on-tint
+                // floor (§8), same as the Gold palette above.
+                warn: gpui::rgb(0x80_44_06).into(),
+                good: gpui::rgb(0x22_60_3f).into(),
+                arcane: gpui::rgb(0x35_50_8e).into(),
                 select: gpui::rgb(0x63_43_0d).into(),
                 scrim: hsla(0., 0., 0., 0.35),
                 room_fill: gpui::rgb(0xea_e4_d6).into(),
+                room_text: gpui::rgb(0x1c_1a_17).into(),
+                room_fill_visited: gpui::rgb(0xd8_d1_c3).into(),
+                room_text_visited: gpui::rgb(0x1c_1a_17).into(),
+                // The light palette INVERTS active-encounter nodes — and
+                // the ink inverts with them (the §5 contrast rule).
+                room_fill_active: gpui::rgb(0x3a_35_2e).into(),
+                room_text_active: gpui::rgb(0xfa_f8_f4).into(),
                 room_border: gpui::rgb(0xb8_af_9e).into(),
                 party: gpui::rgb(0x27_6b_47).into(),
             },
@@ -338,6 +368,21 @@ pub fn scrim() -> Hsla {
 pub fn room_fill() -> Hsla {
     token(|p| p.room_fill)
 }
+pub fn room_text() -> Hsla {
+    token(|p| p.room_text)
+}
+pub fn room_fill_visited() -> Hsla {
+    token(|p| p.room_fill_visited)
+}
+pub fn room_text_visited() -> Hsla {
+    token(|p| p.room_text_visited)
+}
+pub fn room_fill_active() -> Hsla {
+    token(|p| p.room_fill_active)
+}
+pub fn room_text_active() -> Hsla {
+    token(|p| p.room_text_active)
+}
 pub fn room_border() -> Hsla {
     token(|p| p.room_border)
 }
@@ -425,6 +470,11 @@ mod tests {
                 p.select,
                 p.scrim,
                 p.room_fill,
+                p.room_text,
+                p.room_fill_visited,
+                p.room_text_visited,
+                p.room_fill_active,
+                p.room_text_active,
                 p.room_border,
                 p.party,
             ] {
@@ -485,7 +535,7 @@ mod tests {
     fn every_palette_holds_wcag_contrast_floors() {
         type Tok = fn(&Palette) -> Hsla;
         // (label, fg, bg, floor)
-        let pairs: [(&str, Tok, Tok, f32); 27] = [
+        let pairs: [(&str, Tok, Tok, f32); 30] = [
             ("text/bg", |p| p.text, |p| p.bg, 4.5),
             ("text/surface", |p| p.text, |p| p.surface, 4.5),
             ("text/elevated", |p| p.text, |p| p.surface_alt, 4.5),
@@ -513,12 +563,63 @@ mod tests {
             ("good/surface", |p| p.good, |p| p.surface, 4.5),
             ("arcane/surface", |p| p.arcane, |p| p.surface, 4.5),
             ("accent_text/accent", |p| p.accent_text, |p| p.accent, 4.5),
+            // Dungeon node states are fill+ink PAIRS (design-language.md
+            // §5): whichever way a palette inverts a node, the label
+            // ink must clear the floor on that node's fill.
+            ("room_text/room_fill", |p| p.room_text, |p| p.room_fill, 4.5),
+            (
+                "room_text_visited/room_fill_visited",
+                |p| p.room_text_visited,
+                |p| p.room_fill_visited,
+                4.5,
+            ),
+            (
+                "room_text_active/room_fill_active",
+                |p| p.room_text_active,
+                |p| p.room_fill_active,
+                4.5,
+            ),
         ];
         for kind in [PaletteKind::Slate, PaletteKind::Gold, PaletteKind::Light] {
             let p = Palette::build(kind);
             for (name, fg, bg, floor) in pairs {
                 let c = contrast(fg(&p), bg(&p));
                 assert!(c >= floor, "{kind:?} {name}: {c:.2} < {floor}");
+            }
+            // Badge text on its own 15% tint (design-language.md §4/§8):
+            // the tint pulls the fill toward the ink, so the pair must
+            // hold against the BLENDED background, computed in RGB.
+            fn rgb(c: Hsla) -> (f32, f32, f32) {
+                hsl_rgb(c.h, c.s, c.l)
+            }
+            fn lum_rgb(c: (f32, f32, f32)) -> f32 {
+                0.2126 * lin(c.0) + 0.7152 * lin(c.1) + 0.0722 * lin(c.2)
+            }
+            fn contrast_rgb(a: (f32, f32, f32), b: (f32, f32, f32)) -> f32 {
+                let (x, y) = (lum_rgb(a), lum_rgb(b));
+                let (hi, lo) = if x > y { (x, y) } else { (y, x) };
+                (hi + 0.05) / (lo + 0.05)
+            }
+            for (name, fg) in [("good", p.good), ("warn", p.warn), ("arcane", p.arcane)] {
+                for (bgname, bg) in [("surface", p.surface), ("elevated", p.surface_alt)] {
+                    let f = rgb(fg);
+                    let b = rgb(bg);
+                    let tinted = (
+                        f.0 * 0.15 + b.0 * 0.85,
+                        f.1 * 0.15 + b.1 * 0.85,
+                        f.2 * 0.15 + b.2 * 0.85,
+                    );
+                    let c = contrast_rgb(f, tinted);
+                    assert!(c >= 4.5, "{kind:?} badge {name} on tint/{bgname}: {c:.2}");
+                }
+            }
+            // The selection cursor's 2px accent left bar must read as a
+            // graphic (3.0) on BOTH panel fills it sits on (design-
+            // language.md §8). The dot grid vs canvas is decorative —
+            // exempt by ruling.
+            for (bgname, bg) in [("surface", p.surface), ("elevated", p.surface_alt)] {
+                let c = contrast(p.accent, bg);
+                assert!(c >= 3.0, "{kind:?} accent left bar on {bgname}: {c:.2}");
             }
             // UI graphics (pips/selection) on every fill: 3.0.
             for (bgname, bg) in [("bg", p.bg), ("surface", p.surface), ("raised", p.raised)] {
