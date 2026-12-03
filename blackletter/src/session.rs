@@ -46,6 +46,11 @@ impl From<StoredMode> for Mode {
 pub struct Session {
     /// The campaign folder the app last had open.
     pub campaign: Option<PathBuf>,
+    /// The Shale vault root for the campaign-notes bridge (campaign
+    /// plan C1): `<vault>/.shale/shale.db` is read-only input for the
+    /// wiki's campaign layer. Runtime config only — set by editing the
+    /// session file; no picker UI yet (YAGNI). `None` disables the layer.
+    pub vault: Option<PathBuf>,
     /// Sheet files inside the campaign, by path.
     pub sheets: Vec<PathBuf>,
     /// Dungeon files inside the campaign, by path.
@@ -126,6 +131,7 @@ mod tests {
 
         let s = Session {
             campaign: Some(dir.clone()),
+            vault: Some(dir.join("vault")),
             sheets: vec![dir.join("a.json")],
             dungeons: vec![dir.join("d.json")],
             mode: StoredMode::Dungeon,
@@ -134,6 +140,19 @@ mod tests {
         };
         save(&path, &s).unwrap();
         assert_eq!(load(&path), s);
+
+        // The vault key round-trips; absent means None (campaign layer
+        // disabled), never a guess.
+        assert_eq!(
+            load(&path).vault.as_deref(),
+            Some(dir.join("vault").as_path())
+        );
+        std::fs::write(&path, r#"{"mode": "sheet"}"#).unwrap();
+        assert_eq!(
+            load(&path).vault,
+            None,
+            "no vault key means no campaign layer"
+        );
 
         // An older/partial file still loads (every field defaulted).
         std::fs::write(&path, r#"{"mode": "dungeon"}"#).unwrap();
