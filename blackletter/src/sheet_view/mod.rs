@@ -2958,40 +2958,12 @@ impl SheetView {
 
     fn abilities_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = &self.doc.character;
-        // Provenance (Phase 2): how much of each base came from ASI
-        // bumps on the level-up ledger.
-        let asi_total = |score: &Score| -> i64 {
-            c.level_grants
-                .iter()
-                .flat_map(|g| g.deltas.iter())
-                .filter(|(s, _)| s == score)
-                .map(|(_, n)| *n)
-                .sum()
-        };
         self.section_frame(
             None,
             SCORE_ROWS
                 .iter()
                 .enumerate()
-                .map(|(i, score)| {
-                    let base = c.ability_scores.get(score).base;
-                    let from_asi = asi_total(score);
-                    self.row(
-                        i,
-                        format!(
-                            "{:<14} {:>3}  ({:+}){}",
-                            format!("{score}"),
-                            base,
-                            c.ability_modifier_for(*score),
-                            if from_asi > 0 {
-                                format!("  [ASI +{from_asi}]")
-                            } else {
-                                String::new()
-                            }
-                        ),
-                        cx,
-                    )
-                })
+                .map(|(i, score)| self.row(i, ability_row_text(c, *score), cx))
                 .collect::<Vec<_>>(),
             vec![],
         )
@@ -4728,6 +4700,38 @@ fn diff_list<T: PartialEq + std::fmt::Debug>(
     }
 }
 
+/// One Abilities row: the EFFECTIVE score beside the effective modifier,
+/// with provenance tags. The row used to print `base` beside the
+/// effective modifier, so a Human's +1 (a `modifiers()` bonus, never in
+/// base) read as "19 (+5)" — score and bonus disagreed on screen
+/// (2026-12-04, Aldric's sheet). `[ASI +n]` marks level-up bumps baked
+/// into base; `[+m bonus]` marks the modifiers() layer (racial, item,
+/// feature) that base does not show.
+fn ability_row_text(c: &blackletter_types::Character, score: Score) -> String {
+    let from_asi: i64 = c
+        .level_grants
+        .iter()
+        .flat_map(|g| g.deltas.iter())
+        .filter(|(s, _)| *s == score)
+        .map(|(_, n)| *n)
+        .sum();
+    let bonus = c.modifiers().score_bonus(score);
+    let effective = c.ability_scores.get(&score).get() + bonus;
+    let mut tag = String::new();
+    if from_asi > 0 {
+        tag.push_str(&format!("  [ASI +{from_asi}]"));
+    }
+    if bonus != 0 {
+        tag.push_str(&format!("  [{bonus:+} bonus]"));
+    }
+    format!(
+        "{:<14} {:>3}  ({:+}){tag}",
+        format!("{score}"),
+        effective,
+        c.ability_modifier_for(score),
+    )
+}
+
 /// Human-readable diff of two modifier aggregates: only what changed.
 /// Text-first lines; `{:?}` on the list entries is deliberate (Score and
 /// Skill debug forms read fine).
@@ -5702,6 +5706,27 @@ mod tests {
             (c.health.current, c.max_health_total())
         });
         assert_eq!(full.0, full.1);
+    }
+
+    #[test]
+    fn ability_row_shows_the_effective_score_with_racial_bonus() {
+        use blackletter_types::sheet::{feature::AbilityScoreBonus, race::Race};
+        // Aldric's shape: cha base 19 (17 + ASI 2) + Human's +1 living in
+        // modifiers(), never in base.
+        let mut c = blackletter_types::Character::default();
+        c.ability_scores.cha.base = 19;
+        c.race = Some(Race {
+            name: "Human".into(),
+            ability_bonuses: vec![AbilityScoreBonus {
+                score: Score::Cha,
+                bonus: 1,
+            }],
+            ..Default::default()
+        });
+        let row = ability_row_text(&c, Score::Cha);
+        assert!(row.contains("20"), "effective 19+1 shown: {row}");
+        assert!(row.contains("(+5)"), "{row}");
+        assert!(row.contains("+1 bonus"), "{row}");
     }
 
     #[gpui::test]
