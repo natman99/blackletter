@@ -95,7 +95,7 @@ enum Step {
     /// Starting-spells prompts driven by the class's level-1 row
     /// (cantrips_known / spells_known; the wizard's spellbook six is
     /// prose-only and special-cased in `spell_prompts`).
-    SpellChoice(SpellPrompt),
+    Spells,
     Confirm,
 }
 
@@ -109,8 +109,7 @@ impl Step {
             Step::Background => "background",
             Step::Scores => "ability scores",
             Step::Choice(_) => "starting choices",
-            Step::SpellChoice(SpellPrompt::Cantrips) => "cantrips",
-            Step::SpellChoice(SpellPrompt::Known) => "spells",
+            Step::Spells => "spells",
             Step::Confirm => "confirm",
         }
     }
@@ -133,6 +132,9 @@ pub struct WizardView {
     /// Row selection for the scores / choice steps.
     sel: usize,
     picker: Option<Entity<Picker>>,
+    /// The slot the open spell picker is filling (prompt, index within
+    /// the prompt's list); None while the slot overview shows.
+    spell_picking: Option<(SpellPrompt, usize)>,
     field: Field,
     status: Option<SharedString>,
     focus_handle: FocusHandle,
@@ -165,6 +167,7 @@ impl WizardView {
             idx: 0,
             sel: 0,
             picker: None,
+            spell_picking: None,
             field,
             status: None,
             focus_handle: cx.focus_handle(),
@@ -215,10 +218,10 @@ impl WizardView {
         for i in 0..self.pending_options().len() {
             steps.push(Step::Choice(i));
         }
-        if let Some(ci) = self.draft.class.as_deref() {
-            for (p, _) in spell_prompts(self.corpus.as_ref(), ci) {
-                steps.push(Step::SpellChoice(p));
-            }
+        if let Some(ci) = self.draft.class.as_deref()
+            && !spell_prompts(self.corpus.as_ref(), ci).is_empty()
+        {
+            steps.push(Step::Spells);
         }
         steps.push(Step::Confirm);
         self.steps = steps;
@@ -261,6 +264,74 @@ impl WizardView {
         window.focus(&self.focus_handle, cx);
     }
 
+    /// The class's spell prompts (cantrips, 1st-level, …) with counts.
+    fn class_prompts(&self) -> Vec<(SpellPrompt, usize)> {
+        self.draft
+            .class
+            .as_deref()
+            .map(|ci| spell_prompts(self.corpus.as_ref(), ci))
+            .unwrap_or_default()
+    }
+
+    fn spell_len(&self, p: SpellPrompt) -> usize {
+        match p {
+            SpellPrompt::Cantrips => self.draft.cantrips.len(),
+            SpellPrompt::Known => self.draft.known.len(),
+        }
+    }
+
+    /// Flattened slot list position -> (prompt, index within prompt).
+    fn slot_at(&self, sel: usize) -> Option<(SpellPrompt, usize)> {
+        let mut off = 0;
+        for (p, n) in self.class_prompts() {
+            if sel < off + n {
+                return Some((p, sel - off));
+            }
+            off += n;
+        }
+        None
+    }
+
+    fn total_slots(&self) -> usize {
+        self.class_prompts().iter().map(|(_, n)| *n).sum()
+    }
+
+    /// First unfilled slot in reading order (cantrips first).
+    fn first_empty_slot(&self) -> Option<usize> {
+        let mut off = 0;
+        for (p, n) in self.class_prompts() {
+            if self.spell_len(p) < n {
+                return Some(off + self.spell_len(p));
+            }
+            off += n;
+        }
+        None
+    }
+
+    /// Row index of slot `sel` in the rendered list (each prompt adds
+    /// a group header row before its slots).
+    fn spell_row(&self, sel: usize) -> usize {
+        let mut off = 0;
+        let mut row = 0;
+        for (_p, n) in self.class_prompts() {
+            if sel < off + n {
+                return row + 1 + (sel - off);
+            }
+            off += n;
+            row += 1 + n;
+        }
+        row
+    }
+
+    fn spell_counts_status(&self) -> String {
+        let parts: Vec<String> = self
+            .class_prompts()
+            .iter()
+            .map(|(p, n)| format!("{} {}/{}", p.label(), self.spell_len(*p), n))
+            .collect();
+        parts.join(" · ")
+    }
+
     /// The step's row list becomes a scroll viewport at short window
     /// heights (same pattern as the sheet sections, Task ruling
     /// 2026-11-24). One tracked div per frame: only one step renders.
@@ -295,7 +366,19 @@ impl WizardView {
                     None => self.say("choose", cx),
                 }
             }
-            Step::SpellChoice(p) => self.open_spell_picker(p, window, cx),
+            Step::Spells => {
+                // The overview is the default face of the step: slots
+                // listed, picker closed until a slot is chosen.
+                self.spell_picking = None;
+                self.sel = self.first_empty_slot().unwrap_or(0);
+                self.say(
+                    format!(
+                        "{} — enter picks the highlighted slot · j/k move",
+                        self.spell_counts_status()
+                    ),
+                    cx,
+                );
+            }
             Step::Confirm => self.say("enter creates the character · [ walks back to edit", cx),
             Step::Name => self.say("start with a name — enter continues", cx),
         }
@@ -330,14 +413,14 @@ impl WizardView {
         cx.notify();
     }
 
-    /// Spell pickers are searchable one-pick-at-a-time: the class spell
-    /// list is too long for the inline toggle list, and the picker's
-    /// filter is the fastest way through 200+ rows. Already-chosen
-    /// spells are excluded, and the picker reopens until the count is
-    /// met.
-    fn open_spell_picker(
+    /// Open the searchable picker for one slot. Already-chosen spells
+    /// are excluded; picking fills the slot (or replaces it when the
+    /// slot already holds a spell), then the picker auto-advances to
+    /// the next empty slot. esc returns to the slot overview.
+    fn open_slot_picker(
         &mut self,
         prompt: SpellPrompt,
+        slot: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -348,27 +431,6 @@ impl WizardView {
             SpellPrompt::Cantrips => &self.draft.cantrips,
             SpellPrompt::Known => &self.draft.known,
         };
-        let need = spell_prompts(self.corpus.as_ref(), &ci)
-            .into_iter()
-            .find(|(p, _)| *p == prompt)
-            .map(|(_, n)| n)
-            .unwrap_or(0);
-        if chosen.len() >= need {
-            // Walking BACK into a filled spell step: the quota is met,
-            // so there is nothing to pick. Picking more here used to
-            // overfill the draft and lock confirm (cantrips (4/3)).
-            self.picker = None;
-            self.say(
-                format!(
-                    "{} {}s picked — enter continues, [ / ] walk steps",
-                    need,
-                    prompt.label()
-                ),
-                cx,
-            );
-            cx.notify();
-            return;
-        }
         let allowed: Vec<String> = self
             .corpus
             .class_spell_list(&ci, prompt.spell_level())
@@ -376,12 +438,12 @@ impl WizardView {
             .map(|sp| sp.index.clone())
             .filter(|idx| !chosen.contains(idx))
             .collect();
+        self.spell_picking = Some((prompt, slot));
         self.say(
             format!(
-                "choose {} {}s — {} of {need} picked · type to search, enter picks",
-                need,
+                "picking {} slot {} — type to search, enter picks, esc back to the list",
                 prompt.label(),
-                chosen.len()
+                slot + 1
             ),
             cx,
         );
@@ -402,7 +464,18 @@ impl WizardView {
         self.picker = None;
         match outcome {
             PickerOutcome::Cancelled => {
-                self.say("picker closed — enter reopens it", cx);
+                self.spell_picking = None;
+                if matches!(self.step(), Step::Spells) {
+                    self.say(
+                        format!(
+                            "{} — enter picks the highlighted slot",
+                            self.spell_counts_status()
+                        ),
+                        cx,
+                    );
+                } else {
+                    self.say("picker closed — enter reopens it", cx);
+                }
             }
             PickerOutcome::Chosen(index) => match kind {
                 PickKind::Race => {
@@ -432,32 +505,51 @@ impl WizardView {
                     self.advance(window, cx);
                 }
                 PickKind::Spell => {
-                    let Step::SpellChoice(p) = self.step() else {
+                    let Step::Spells = self.step() else {
                         self.say("that pick does not belong here", cx);
                         return;
                     };
-                    match p {
-                        SpellPrompt::Cantrips => self.draft.cantrips.push(index),
-                        SpellPrompt::Known => self.draft.known.push(index),
-                    }
-                    let Some(ci) = self.draft.class.clone() else {
+                    let Some((p, slot)) = self.spell_picking else {
                         return;
                     };
-                    let need = spell_prompts(self.corpus.as_ref(), &ci)
-                        .into_iter()
-                        .find(|(q, _)| *q == p)
-                        .map(|(_, n)| n)
-                        .unwrap_or(0);
-                    let have = match p {
-                        SpellPrompt::Cantrips => self.draft.cantrips.len(),
-                        SpellPrompt::Known => self.draft.known.len(),
+                    self.spell_picking = None;
+                    let replacing = match p {
+                        SpellPrompt::Cantrips => {
+                            if slot < self.draft.cantrips.len() {
+                                self.draft.cantrips[slot] = index;
+                                true
+                            } else {
+                                self.draft.cantrips.push(index);
+                                false
+                            }
+                        }
+                        SpellPrompt::Known => {
+                            if slot < self.draft.known.len() {
+                                self.draft.known[slot] = index;
+                                true
+                            } else {
+                                self.draft.known.push(index);
+                                false
+                            }
+                        }
                     };
-                    if have >= need {
-                        self.say(format!("{}s chosen", p.label()), cx);
-                        self.advance(window, cx);
+                    if replacing {
+                        // An edit returns to the overview; only filling
+                        // an empty slot chains into the next one.
+                        self.say(
+                            format!("{} replaced — {}", p.label(), self.spell_counts_status()),
+                            cx,
+                        );
+                        cx.notify();
+                    } else if let Some(next) = self.first_empty_slot() {
+                        // Auto-advance: the next empty slot's picker.
+                        self.sel = next;
+                        if let Some((p2, i2)) = self.slot_at(next) {
+                            self.open_slot_picker(p2, i2, window, cx);
+                        }
                     } else {
-                        // Reopen for the next pick, minus what's taken.
-                        self.open_spell_picker(p, window, cx);
+                        self.say("all spells picked — enter continues", cx);
+                        cx.notify();
                     }
                 }
                 _ => self.say("that pick does not belong here", cx),
@@ -489,6 +581,7 @@ impl WizardView {
     fn move_sel(&mut self, dir: isize, cx: &mut Context<Self>) {
         let last = match self.step() {
             Step::Scores => 5,
+            Step::Spells => self.total_slots().saturating_sub(1),
             Step::Choice(i) => {
                 let opts = self.pending_options();
                 match opts.get(i) {
@@ -501,7 +594,11 @@ impl WizardView {
         let next = (self.sel as isize + dir).clamp(0, last as isize) as usize;
         if next != self.sel {
             self.sel = next;
-            self.scroll.scroll_to_item(next);
+            let row = match self.step() {
+                Step::Spells => self.spell_row(next),
+                _ => next,
+            };
+            self.scroll.scroll_to_item(row);
             cx.notify();
         }
     }
@@ -815,21 +912,110 @@ impl Render for WizardView {
                         .w(gpui::px(360.))
                         .child(FieldElement::new(cx.entity())),
                 ),
-            Step::SpellChoice(p) => {
+            Step::Spells => {
                 if picker_open {
                     div().child("")
                 } else {
+                    // Slot overview: one row per spell slot, grouped by
+                    // prompt. Scrolls (the wizard class lists nine).
+                    let names: std::collections::BTreeMap<&str, &str> = self
+                        .class_prompts()
+                        .iter()
+                        .flat_map(|(p, _)| {
+                            self.corpus
+                                .class_spell_list(
+                                    self.draft.class.as_deref().unwrap_or(""),
+                                    p.spell_level(),
+                                )
+                                .into_iter()
+                                .map(|sp| (sp.index.as_str(), sp.name.as_str()))
+                        })
+                        .collect();
+                    let mut rows = Vec::new();
+                    let mut gslot = 0usize;
+                    for (gi, (p, need)) in self.class_prompts().iter().enumerate() {
+                        let have = self.spell_len(*p);
+                        rows.push(
+                            div()
+                                .id(("sphdr", gi))
+                                .text_sm()
+                                .text_color(theme::faint())
+                                .pt_1()
+                                .child(format!(
+                                    "{} — {} of {need}",
+                                    p.label().to_uppercase(),
+                                    have
+                                )),
+                        );
+                        let list: &[String] = match p {
+                            SpellPrompt::Cantrips => &self.draft.cantrips,
+                            SpellPrompt::Known => &self.draft.known,
+                        };
+                        for i in 0..*need {
+                            let cursor = gslot == self.sel;
+                            let filled = list.get(i);
+                            let label = match filled {
+                                Some(idx) => names
+                                    .get(idx.as_str())
+                                    .map(|n| (*n).to_string())
+                                    .unwrap_or_else(|| idx.clone()),
+                                None => "— empty —".into(),
+                            };
+                            rows.push(
+                                div()
+                                    .id(("slot", gslot))
+                                    .px_2()
+                                    .rounded_sm()
+                                    .flex()
+                                    .gap_3()
+                                    .when(cursor, |d| d.bg(theme::raised()))
+                                    .on_click(cx.listener(move |this, _, _window, _cx| {
+                                        this.sel = gslot;
+                                    }))
+                                    .child(
+                                        div()
+                                            .w(gpui::px(24.))
+                                            .text_color(theme::faint())
+                                            .child(format!("{}", i + 1)),
+                                    )
+                                    .child(
+                                        div()
+                                            .when(filled.is_none(), |d| {
+                                                d.text_color(theme::faint())
+                                            })
+                                            .child(label),
+                                    )
+                                    .when(cursor, |d| {
+                                        d.child(
+                                            div()
+                                                .ml_auto()
+                                                .text_xs()
+                                                .text_color(theme::faint())
+                                                .child(if filled.is_some() {
+                                                    "space re-picks"
+                                                } else {
+                                                    "enter picks"
+                                                }),
+                                        )
+                                    }),
+                            );
+                            gslot += 1;
+                        }
+                    }
                     div()
+                        .flex_1()
+                        .min_h_0()
                         .flex()
                         .flex_col()
-                        .gap_2()
-                        .child(format!("Pick {}s.", p.label()))
+                        .gap_1()
+                        .child(div().text_lg().child("Spells"))
                         .child(
                             div()
                                 .text_sm()
                                 .text_color(theme::faint())
-                                .child("enter reopens the picker"),
+                                .child(self.spell_counts_status()),
                         )
+                        .child(self.scrollable(div().gap_1()).children(rows))
                 }
             }
             Step::Race | Step::Subrace | Step::Class | Step::Background => {
@@ -1043,29 +1229,13 @@ impl Render for WizardView {
                         }
                     }
                     Step::Confirm => this.finish(window, cx),
-                    Step::SpellChoice(p) => {
-                        // A filled spell step advances on enter; only an
-                        // unfinished one reopens the picker.
-                        let have = match p {
-                            SpellPrompt::Cantrips => this.draft.cantrips.len(),
-                            SpellPrompt::Known => this.draft.known.len(),
-                        };
-                        let need = this
-                            .draft
-                            .class
-                            .as_deref()
-                            .map(|ci| {
-                                spell_prompts(this.corpus.as_ref(), ci)
-                                    .into_iter()
-                                    .find(|(q, _)| *q == p)
-                                    .map(|(_, n)| n)
-                                    .unwrap_or(0)
-                            })
-                            .unwrap_or(0);
-                        if have >= need {
+                    Step::Spells => {
+                        // All slots filled: enter continues the wizard.
+                        // Otherwise enter acts on the highlighted slot.
+                        if this.first_empty_slot().is_none() {
                             this.advance(window, cx);
-                        } else if this.picker.is_none() {
-                            this.open_spell_picker(p, window, cx);
+                        } else if let Some((p, idx)) = this.slot_at(this.sel) {
+                            this.open_slot_picker(p, idx, window, cx);
                         }
                     }
                     Step::Race | Step::Subrace | Step::Class | Step::Background => {
@@ -1088,7 +1258,17 @@ impl Render for WizardView {
             .on_action(cx.listener(|this, _: &WizardDown, _window, cx| {
                 this.move_sel(1, cx);
             }))
-            .on_action(cx.listener(|this, _: &WizardToggle, _window, cx| {
+            .on_action(cx.listener(|this, _: &WizardToggle, window, cx| {
+                if matches!(this.step(), Step::Spells) {
+                    // space = edit the highlighted slot even when every
+                    // slot is filled (enter would advance instead).
+                    if this.picker.is_none()
+                        && let Some((p, idx)) = this.slot_at(this.sel)
+                    {
+                        this.open_slot_picker(p, idx, window, cx);
+                    }
+                    return;
+                }
                 if matches!(this.step(), Step::Choice(_)) {
                     this.toggle_choice(cx);
                 }
@@ -1401,37 +1581,55 @@ mod tests {
             vec![0, 1],
             "Arcana + History picked instead"
         );
-        assert_eq!(
-            wiz.read_with(cx, |w, _| w.step()),
-            Step::SpellChoice(SpellPrompt::Cantrips)
+        assert_eq!(wiz.read_with(cx, |w, _| w.step()), Step::Spells);
+        assert!(
+            wiz.read_with(cx, |w, _| w.picker.is_none()),
+            "the spells step opens on the slot overview, picker closed"
         );
 
-        // Cantrip picker (3 picks, one searchable picker per pick).
+        // Enter on the highlighted (first empty) slot opens the picker;
+        // each pick auto-advances to the next empty slot.
+        cx.simulate_keystrokes(window.into(), "enter");
+        cx.run_until_parked();
+        assert!(
+            wiz.read_with(cx, |w, _| w.picker.is_some()),
+            "enter on an empty slot opened its picker"
+        );
         cx.simulate_keystrokes(window.into(), "f i r e enter l i g h t enter m a g e enter");
         cx.run_until_parked();
-        assert_eq!(
-            wiz.read_with(cx, |w, _| w.step()),
-            Step::SpellChoice(SpellPrompt::Known)
+        assert_eq!(wiz.read_with(cx, |w, _| w.draft.cantrips.len()), 3);
+        assert!(
+            wiz.read_with(cx, |w, _| w.picker.is_some()),
+            "auto-advance carried into the 1st-level slots"
         );
 
-        // Spellbook picker (wizard's six 1st-level spells).
+        // Spellbook slots (six 1st-level spells) finish the chain.
         cx.simulate_keystrokes(
             window.into(),
-            "m a g i c enter s h i e l d enter d e t e c t enter              b u r n i n g enter c h a r m enter f e a t h e r enter",
+            "m a g i c enter s h i e l d enter d e t e c t enter b u r n i n g enter c h a r m enter f e a t h e r enter",
         );
         cx.run_until_parked();
-        assert_eq!(wiz.read_with(cx, |w, _| w.step()), Step::Confirm);
+        assert_eq!(wiz.read_with(cx, |w, _| w.draft.known.len()), 6);
+        assert!(
+            wiz.read_with(cx, |w, _| w.picker.is_none()),
+            "the chain returns to the overview when no slot is empty"
+        );
+        assert_eq!(wiz.read_with(cx, |w, _| w.step()), Step::Spells);
 
-        // Confirm creates: the wizard hands the character to the root.
+        // Enter on a full overview continues; Confirm creates.
+        cx.simulate_keystrokes(window.into(), "enter");
+        cx.run_until_parked();
+        assert_eq!(wiz.read_with(cx, |w, _| w.step()), Step::Confirm);
         cx.simulate_keystrokes(window.into(), "enter");
         cx.run_until_parked();
         let gone = root.read_with(cx, |r, _| r.wizard().is_none());
         assert!(gone, "wizard closed after confirm");
     }
 
-    /// Shared prefix: open the wizard and walk to the cantrips picker
-    /// (wizard class: 3 cantrips, then the six-spell spellbook step).
-    fn wizard_to_cantrips(
+    /// Shared prefix: open the wizard and walk to the spells step
+    /// (wizard class: 3 cantrip slots + six 1st-level slots, overview
+    /// showing, picker closed).
+    fn wizard_to_spells(
         cx: &mut gpui::TestAppContext,
     ) -> (
         gpui::WindowHandle<crate::root::RootView>,
@@ -1496,37 +1694,169 @@ mod tests {
     }
 
     #[gpui::test]
-    fn walking_back_into_a_spell_step_must_not_overfill_it(cx: &mut gpui::TestAppContext) {
-        let (window, root, wiz) = wizard_to_cantrips(cx);
-        assert_eq!(
-            wiz.read_with(cx, |w, _| w.step()),
-            Step::SpellChoice(SpellPrompt::Cantrips),
-            "prefix reached the cantrips picker"
+    fn walking_back_into_the_spells_step_edits_slots_never_overfills(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (window, _root, wiz) = wizard_to_spells(cx);
+        assert_eq!(wiz.read_with(cx, |w, _| w.step()), Step::Spells);
+        assert!(
+            wiz.read_with(cx, |w, _| w.picker.is_none()),
+            "the step defaults to the closed-picker overview"
         );
-        // Three picks fill the cantrip prompt and advance.
-        cx.simulate_keystrokes(window.into(), "f i r e enter l i g h t enter m a g e enter");
+        // Fill every slot through the auto-advancing chain.
+        cx.simulate_keystrokes(window.into(), "enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(
+            window.into(),
+            "f i r e enter l i g h t enter m a g e enter m a g i c enter s h i e l d enter d e t e c t enter b u r n i n g enter c h a r m enter f e a t h e r enter",
+        );
         cx.run_until_parked();
         assert_eq!(wiz.read_with(cx, |w, _| w.draft.cantrips.len()), 3);
-        // Walk BACK into the cantrip step and pick once more: the step
-        // must not let a fourth cantrip in (live bug: overfill made
-        // confirm refuse with cantrips (4/3) and no way back).
-        // Live path: esc closes the current picker, [ walks back into
-        // the cantrip step (its picker reopens, already 3 of 3).
-        cx.simulate_keystrokes(window.into(), "escape [");
+        assert_eq!(wiz.read_with(cx, |w, _| w.draft.known.len()), 6);
+        // Enter on the full overview advances to Confirm; [ walks back
+        // into the overview (cursor lands on slot 1).
+        cx.simulate_keystrokes(window.into(), "enter [");
         cx.run_until_parked();
-        assert_eq!(
-            wiz.read_with(cx, |w, _| w.step()),
-            Step::SpellChoice(SpellPrompt::Cantrips),
-            "back walked into the cantrip step"
-        );
+        assert_eq!(wiz.read_with(cx, |w, _| w.step()), Step::Spells);
+        assert_eq!(wiz.read_with(cx, |w, _| w.sel), 0);
+        // Space on a FILLED slot re-picks it: the old bug appended a
+        // 4th cantrip and locked confirm (cantrips (4/3)). Now the
+        // slot is replaced and the count stays exact. (Enter on a full
+        // overview advances instead — space is the edit key.)
+        cx.simulate_keystrokes(window.into(), "space");
+        cx.run_until_parked();
+        assert!(wiz.read_with(cx, |w, _| w.picker.is_some()));
         cx.simulate_keystrokes(window.into(), "p r e s t enter");
         cx.run_until_parked();
-        let n = wiz.read_with(cx, |w, _| w.draft.cantrips.len());
-        assert_eq!(n, 3, "the cantrip count stayed at the prompt's need");
-        // And confirm must still create.
-        cx.simulate_keystrokes(window.into(), "]");
+        assert_eq!(
+            wiz.read_with(cx, |w, _| w.draft.cantrips.len()),
+            3,
+            "the cantrip count stayed at the prompt's need"
+        );
+        assert!(
+            wiz.read_with(cx, |w, _| w
+                .draft
+                .cantrips
+                .iter()
+                .any(|i| i == "prestidigitation")),
+            "slot 1 was replaced with the new pick"
+        );
+        assert!(
+            wiz.read_with(cx, |w, _| w.picker.is_none()),
+            "an edit returns to the overview"
+        );
+        // Confirm still creates.
+        cx.simulate_keystrokes(window.into(), "enter");
         cx.run_until_parked();
-        let _ = root;
+        assert_eq!(wiz.read_with(cx, |w, _| w.step()), Step::Confirm);
+    }
+
+    #[gpui::test]
+    fn the_slot_overview_chains_pickers_and_esc_returns_to_it(cx: &mut gpui::TestAppContext) {
+        let (window, _root, wiz) = wizard_to_spells(cx);
+        // Enter opens slot 1's picker; one pick auto-advances to slot 2.
+        cx.simulate_keystrokes(window.into(), "enter");
+        cx.run_until_parked();
+        assert!(
+            wiz.read_with(cx, |w, _| w.picker.is_some()),
+            "slot 1 picker open"
+        );
+        cx.simulate_keystrokes(window.into(), "f i r e enter");
+        cx.run_until_parked();
+        assert_eq!(wiz.read_with(cx, |w, _| w.draft.cantrips.len()), 1);
+        assert!(
+            wiz.read_with(cx, |w, _| w.picker.is_some()),
+            "the picker advanced to the next empty slot"
+        );
+        assert_eq!(
+            wiz.read_with(cx, |w, _| w.sel),
+            1,
+            "cursor followed the chain"
+        );
+        // Esc at any point returns to the overview with the counts.
+        cx.simulate_keystrokes(window.into(), "escape");
+        cx.run_until_parked();
+        assert!(
+            wiz.read_with(cx, |w, _| w.picker.is_none()),
+            "esc closed the picker"
+        );
+        assert_eq!(
+            wiz.read_with(cx, |w, _| w.draft.cantrips.len()),
+            1,
+            "the pick stuck"
+        );
+        // Enter reopens on the highlighted (still-empty) slot.
+        cx.simulate_keystrokes(window.into(), "enter");
+        cx.run_until_parked();
+        assert!(
+            wiz.read_with(cx, |w, _| w.picker.is_some()),
+            "enter reopened the picker"
+        );
+    }
+
+    #[gpui::test]
+    fn the_spell_slot_list_scrolls_in_a_short_window(cx: &mut gpui::TestAppContext) {
+        use crate::autosave::Autosave;
+        use crate::session::Session;
+        cx.update(|cx| {
+            cx.bind_keys(crate::root::keybindings());
+            cx.bind_keys(crate::sheet_view::keybindings());
+            cx.bind_keys(crate::field::field_keys(crate::dungeon_view::FIELD_CTX));
+            cx.bind_keys(crate::picker::picker_keys());
+            cx.bind_keys(crate::form::form_keys());
+            cx.bind_keys(wizard_keys());
+            Autosave::init(cx);
+        });
+        // 9 wizard slots + 2 group headers cannot fit 160px of rows.
+        let window = cx.open_window(gpui::size(gpui::px(900.), gpui::px(240.)), |_, cx| {
+            crate::root::RootView::new(
+                cx,
+                Session::default(),
+                None,
+                Some(test_corpus()),
+                Library::default(),
+                None,
+                None,
+            )
+        });
+        window
+            .update(cx, |view, window, cx| window.focus(view.focus_handle(), cx))
+            .unwrap();
+        cx.simulate_keystrokes(window.into(), "ctrl-shift-n");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "T enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "e l f enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "w i z enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "a c o enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(
+            window.into(),
+            "right down right down right down right down right down right enter",
+        );
+        cx.run_until_parked();
+        cx.simulate_keystrokes(
+            window.into(),
+            "space enter space enter space enter space j space enter",
+        );
+        cx.run_until_parked();
+        let root = window.root(cx).unwrap();
+        let wiz = root
+            .read_with(cx, |r, _| r.wizard().cloned())
+            .expect("wizard open");
+        assert_eq!(wiz.read_with(cx, |w, _| w.step()), Step::Spells);
+        // Walk the cursor to the last slot: the viewport must follow.
+        cx.simulate_keystrokes(window.into(), "j j j j j j j j");
+        cx.run_until_parked();
+        assert_eq!(wiz.read_with(cx, |w, _| w.sel), 8, "cursor reached slot 9");
+        assert!(
+            wiz.read_with(cx, |w, _| w.scroll_offset_y()) < 0.,
+            "the slot list scrolled to keep the selection in view"
+        );
     }
 
     #[gpui::test]
@@ -1572,19 +1902,13 @@ mod tests {
 
     #[gpui::test]
     fn escape_cancels_the_wizard_from_a_spell_step(cx: &mut gpui::TestAppContext) {
-        let (window, root, wiz) = wizard_to_cantrips(cx);
+        let (window, root, wiz) = wizard_to_spells(cx);
         assert_eq!(
             wiz.read_with(cx, |w, _| w.step()),
-            Step::SpellChoice(SpellPrompt::Cantrips),
-            "prefix reached the cantrips picker"
+            Step::Spells,
+            "prefix reached the spells overview"
         );
-        // Picker open: esc closes the picker, esc cancels the wizard.
-        cx.simulate_keystrokes(window.into(), "escape");
-        cx.run_until_parked();
-        assert!(
-            wiz.read_with(cx, |w, _| w.picker.is_none()),
-            "first escape closed the picker"
-        );
+        // Overview (picker closed): esc cancels the wizard outright.
         cx.simulate_keystrokes(window.into(), "escape");
         cx.run_until_parked();
         assert!(
