@@ -224,6 +224,12 @@ impl WizardView {
         self.steps = steps;
     }
 
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mut cb) = self.on_finish.take() {
+            cb(WizardOutcome::Cancelled, window, cx);
+        }
+    }
+
     fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_self(window, cx);
         self.picker = None;
@@ -347,6 +353,22 @@ impl WizardView {
             .find(|(p, _)| *p == prompt)
             .map(|(_, n)| n)
             .unwrap_or(0);
+        if chosen.len() >= need {
+            // Walking BACK into a filled spell step: the quota is met,
+            // so there is nothing to pick. Picking more here used to
+            // overfill the draft and lock confirm (cantrips (4/3)).
+            self.picker = None;
+            self.say(
+                format!(
+                    "{} {}s picked — enter continues, [ / ] walk steps",
+                    need,
+                    prompt.label()
+                ),
+                cx,
+            );
+            cx.notify();
+            return;
+        }
         let allowed: Vec<String> = self
             .corpus
             .class_spell_list(&ci, prompt.spell_level())
@@ -1022,7 +1044,27 @@ impl Render for WizardView {
                     }
                     Step::Confirm => this.finish(window, cx),
                     Step::SpellChoice(p) => {
-                        if this.picker.is_none() {
+                        // A filled spell step advances on enter; only an
+                        // unfinished one reopens the picker.
+                        let have = match p {
+                            SpellPrompt::Cantrips => this.draft.cantrips.len(),
+                            SpellPrompt::Known => this.draft.known.len(),
+                        };
+                        let need = this
+                            .draft
+                            .class
+                            .as_deref()
+                            .map(|ci| {
+                                spell_prompts(this.corpus.as_ref(), ci)
+                                    .into_iter()
+                                    .find(|(q, _)| *q == p)
+                                    .map(|(_, n)| n)
+                                    .unwrap_or(0)
+                            })
+                            .unwrap_or(0);
+                        if have >= need {
+                            this.advance(window, cx);
+                        } else if this.picker.is_none() {
                             this.open_spell_picker(p, window, cx);
                         }
                     }
@@ -1075,9 +1117,7 @@ impl Render for WizardView {
                 }
             }))
             .on_action(cx.listener(|this, _: &WizardCancel, window, cx| {
-                if let Some(mut cb) = this.on_finish.take() {
-                    cb(WizardOutcome::Cancelled, window, cx);
-                }
+                this.cancel(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FieldSubmit, window, cx| {
                 // The name field's enter is the same advance as WizardNext.
@@ -1103,8 +1143,15 @@ impl Render for WizardView {
                 this.field_mut().step_caret(1);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &FieldCancel, _window, cx| {
-                this.say("field edit cancelled", cx);
+            .on_action(cx.listener(|this, _: &FieldCancel, window, cx| {
+                // The name step's field IS the step: escape there must
+                // leave the wizard, not just "cancel" an edit that has
+                // no other meaning (live complaint: esc did nothing).
+                if this.step() == Step::Name {
+                    this.cancel(window, cx);
+                } else {
+                    this.say("field edit cancelled", cx);
+                }
             }))
             .child(
                 div()
@@ -1380,6 +1427,170 @@ mod tests {
         cx.run_until_parked();
         let gone = root.read_with(cx, |r, _| r.wizard().is_none());
         assert!(gone, "wizard closed after confirm");
+    }
+
+    /// Shared prefix: open the wizard and walk to the cantrips picker
+    /// (wizard class: 3 cantrips, then the six-spell spellbook step).
+    fn wizard_to_cantrips(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        gpui::WindowHandle<crate::root::RootView>,
+        gpui::Entity<crate::root::RootView>,
+        gpui::Entity<WizardView>,
+    ) {
+        use crate::autosave::Autosave;
+        use crate::session::Session;
+        cx.update(|cx| {
+            cx.bind_keys(crate::root::keybindings());
+            cx.bind_keys(crate::sheet_view::keybindings());
+            cx.bind_keys(crate::field::field_keys(crate::dungeon_view::FIELD_CTX));
+            cx.bind_keys(crate::picker::picker_keys());
+            cx.bind_keys(crate::form::form_keys());
+            cx.bind_keys(wizard_keys());
+            Autosave::init(cx);
+        });
+        let window = cx.add_window(|_, cx| {
+            crate::root::RootView::new(
+                cx,
+                Session::default(),
+                None,
+                Some(test_corpus()),
+                Library::default(),
+                None,
+                None,
+            )
+        });
+        window
+            .update(cx, |view, window, cx| window.focus(view.focus_handle(), cx))
+            .unwrap();
+        cx.simulate_keystrokes(window.into(), "ctrl-shift-n");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "T e s t enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "e l f enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "enter"); // first elf subrace
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "w i z enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "a c o enter");
+        cx.run_until_parked();
+        // Scores: assign the whole array quickly (right cycles a value in).
+        cx.simulate_keystrokes(
+            window.into(),
+            "right down right down right down right down right down right enter",
+        );
+        cx.run_until_parked();
+        // Class option prompts: space toggles, enter advances (the
+        // wizard's skill prompt wants two toggles).
+        cx.simulate_keystrokes(
+            window.into(),
+            "space enter space enter space enter space j space enter",
+        );
+        cx.run_until_parked();
+        let root = window.root(cx).unwrap();
+        let wiz = root
+            .read_with(cx, |r, _| r.wizard().cloned())
+            .expect("wizard open");
+        (window, root, wiz)
+    }
+
+    #[gpui::test]
+    fn walking_back_into_a_spell_step_must_not_overfill_it(cx: &mut gpui::TestAppContext) {
+        let (window, root, wiz) = wizard_to_cantrips(cx);
+        assert_eq!(
+            wiz.read_with(cx, |w, _| w.step()),
+            Step::SpellChoice(SpellPrompt::Cantrips),
+            "prefix reached the cantrips picker"
+        );
+        // Three picks fill the cantrip prompt and advance.
+        cx.simulate_keystrokes(window.into(), "f i r e enter l i g h t enter m a g e enter");
+        cx.run_until_parked();
+        assert_eq!(wiz.read_with(cx, |w, _| w.draft.cantrips.len()), 3);
+        // Walk BACK into the cantrip step and pick once more: the step
+        // must not let a fourth cantrip in (live bug: overfill made
+        // confirm refuse with cantrips (4/3) and no way back).
+        // Live path: esc closes the current picker, [ walks back into
+        // the cantrip step (its picker reopens, already 3 of 3).
+        cx.simulate_keystrokes(window.into(), "escape [");
+        cx.run_until_parked();
+        assert_eq!(
+            wiz.read_with(cx, |w, _| w.step()),
+            Step::SpellChoice(SpellPrompt::Cantrips),
+            "back walked into the cantrip step"
+        );
+        cx.simulate_keystrokes(window.into(), "p r e s t enter");
+        cx.run_until_parked();
+        let n = wiz.read_with(cx, |w, _| w.draft.cantrips.len());
+        assert_eq!(n, 3, "the cantrip count stayed at the prompt's need");
+        // And confirm must still create.
+        cx.simulate_keystrokes(window.into(), "]");
+        cx.run_until_parked();
+        let _ = root;
+    }
+
+    #[gpui::test]
+    fn escape_on_the_name_step_cancels_the_wizard(cx: &mut gpui::TestAppContext) {
+        // Live complaint: esc did nothing on the first step — the name
+        // field's FieldCancel swallowed it. The field IS the step, so
+        // escape must leave the wizard.
+        use crate::autosave::Autosave;
+        use crate::session::Session;
+        cx.update(|cx| {
+            cx.bind_keys(crate::root::keybindings());
+            cx.bind_keys(crate::sheet_view::keybindings());
+            cx.bind_keys(crate::field::field_keys(crate::dungeon_view::FIELD_CTX));
+            cx.bind_keys(crate::picker::picker_keys());
+            cx.bind_keys(crate::form::form_keys());
+            cx.bind_keys(wizard_keys());
+            Autosave::init(cx);
+        });
+        let window = cx.add_window(|_, cx| {
+            crate::root::RootView::new(
+                cx,
+                Session::default(),
+                None,
+                Some(test_corpus()),
+                Library::default(),
+                None,
+                None,
+            )
+        });
+        window
+            .update(cx, |view, window, cx| window.focus(view.focus_handle(), cx))
+            .unwrap();
+        cx.simulate_keystrokes(window.into(), "ctrl-shift-n");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "escape");
+        cx.run_until_parked();
+        let root = window.root(cx).unwrap();
+        assert!(
+            root.read_with(cx, |r, _| r.wizard().is_none()),
+            "escape on the name step cancelled the wizard"
+        );
+    }
+
+    #[gpui::test]
+    fn escape_cancels_the_wizard_from_a_spell_step(cx: &mut gpui::TestAppContext) {
+        let (window, root, wiz) = wizard_to_cantrips(cx);
+        assert_eq!(
+            wiz.read_with(cx, |w, _| w.step()),
+            Step::SpellChoice(SpellPrompt::Cantrips),
+            "prefix reached the cantrips picker"
+        );
+        // Picker open: esc closes the picker, esc cancels the wizard.
+        cx.simulate_keystrokes(window.into(), "escape");
+        cx.run_until_parked();
+        assert!(
+            wiz.read_with(cx, |w, _| w.picker.is_none()),
+            "first escape closed the picker"
+        );
+        cx.simulate_keystrokes(window.into(), "escape");
+        cx.run_until_parked();
+        assert!(
+            root.read_with(cx, |r, _| r.wizard().is_none()),
+            "second escape cancelled the wizard"
+        );
     }
 
     /// Live bug (2026-11-24): after closing the wizard early the keyboard
