@@ -132,7 +132,8 @@ enum Command {
         pack: Vec<PathBuf>,
     },
     /// Serve the corpus as an MCP (Model Context Protocol) stdio server
-    /// for agents: wiki_query / wiki_show / lookup / spells / skills.
+    /// for agents: wiki_query / wiki_show / lookup / spells / skills,
+    /// plus library_add/update/remove with --library.
     /// Speaks newline-delimited JSON-RPC on stdin/stdout; the corpus is
     /// loaded once at startup.
     Mcp {
