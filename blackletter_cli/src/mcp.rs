@@ -5,7 +5,11 @@
 //! JSON-RPC on stdin/stdout, so NOTHING else may print to stdout —
 //! server chatter goes to stderr.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use anyhow::Context as _;
 use rmcp::{
@@ -18,14 +22,22 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use blackletter_types::{
-    Character,
+    Character, Item,
     build::execute::edit_distance,
     campaign::CampaignIndex,
     database::corpus::Corpus,
     database::grants::name_eq,
     database::spell::DatabaseSpell,
     library::Library,
-    sheet::class::{CastingMechanic, ClassType},
+    sheet::{
+        background::Background,
+        class::{CastingMechanic, ClassType},
+        feat::Feat,
+        feature::Feature,
+        race::Race,
+        spells::Spell,
+        traits::Trait,
+    },
     spell_slots::{CasterProgression, full_caster_slots, pact_magic},
     wiki::facets::{CastingBucket, casting_bucket},
     wiki::{OwnedIndex, WikiIndex, WikiKind, apply_owned, find_entry, parse_dsl},
@@ -125,10 +137,228 @@ pub struct CampaignShowRequest {
     pub path: String,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct LibraryAddRequest {
+    #[schemars(
+        description = "entry kind: spell | item | feat | race | background | feature | trait"
+    )]
+    pub kind: String,
+    #[schemars(
+        description = "the full entry JSON for that kind (schema: `blackletter_cli schema <kind>`); its `name` keys the library"
+    )]
+    pub data: Value,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct LibraryUpdateRequest {
+    #[schemars(
+        description = "entry kind: spell | item | feat | race | background | feature | trait"
+    )]
+    pub kind: String,
+    #[schemars(description = "the library key to replace (current name of the entry)")]
+    pub name: String,
+    #[schemars(
+        description = "the replacement entry JSON; data.name becomes the new key (rename allowed)"
+    )]
+    pub data: Value,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct LibraryRemoveRequest {
+    #[schemars(
+        description = "entry kind: spell | item | feat | race | background | feature | trait"
+    )]
+    pub kind: String,
+    #[schemars(description = "the library key to remove")]
+    pub name: String,
+}
+
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
+}
+
+/// The seven Library maps, addressed by the tool's `kind` string.
+#[derive(Debug, Clone, Copy)]
+enum LibKind {
+    Spell,
+    Item,
+    Feat,
+    Race,
+    Background,
+    Feature,
+    Trait,
+}
+
+impl LibKind {
+    fn parse(s: &str) -> Option<Self> {
+        Some(match s.to_lowercase().as_str() {
+            "spell" => Self::Spell,
+            "item" => Self::Item,
+            "feat" => Self::Feat,
+            "race" => Self::Race,
+            "background" => Self::Background,
+            "feature" => Self::Feature,
+            "trait" => Self::Trait,
+            _ => return None,
+        })
+    }
+}
+
+fn unknown_kind(kind: &str) -> String {
+    format!(
+        "unknown kind {kind:?} (spell, item, feat, race, background, feature, trait) —          entry schema for each: `blackletter_cli schema <kind>`"
+    )
+}
+
+/// Every Library entry type carries a `name` that keys its map.
+trait Named: Sized {
+    fn entry_name(&self) -> &str;
+}
+impl Named for Spell {
+    fn entry_name(&self) -> &str {
+        &self.name
+    }
+}
+impl Named for Item {
+    fn entry_name(&self) -> &str {
+        &self.name
+    }
+}
+impl Named for Feat {
+    fn entry_name(&self) -> &str {
+        &self.name
+    }
+}
+impl Named for Race {
+    fn entry_name(&self) -> &str {
+        &self.name
+    }
+}
+impl Named for Background {
+    fn entry_name(&self) -> &str {
+        &self.name
+    }
+}
+impl Named for Feature {
+    fn entry_name(&self) -> &str {
+        &self.name
+    }
+}
+impl Named for Trait {
+    fn entry_name(&self) -> &str {
+        &self.name
+    }
+}
+
+fn added(kind: &str, name: &str) -> Value {
+    json!({"kind": kind, "name": name, "index": format!("custom:{name}")})
+}
+
+fn add_entry<T: Named + serde::de::DeserializeOwned>(
+    kind: &str,
+    map: &mut BTreeMap<String, T>,
+    data: Value,
+) -> Result<Value, String> {
+    let entry: T =
+        serde_json::from_value(data).map_err(|e| format!("{kind:?} JSON failed to parse: {e}"))?;
+    let name = entry.entry_name().to_string();
+    if map.contains_key(&name) {
+        return Err(format!(
+            "{kind} {name:?} is already in the library — use library_update to replace it"
+        ));
+    }
+    map.insert(name.clone(), entry);
+    Ok(added(kind, &name))
+}
+
+fn update_entry<T: Named + serde::de::DeserializeOwned>(
+    kind: &str,
+    name: &str,
+    map: &mut BTreeMap<String, T>,
+    data: Value,
+) -> Result<Value, String> {
+    if !map.contains_key(name) {
+        return Err(format!(
+            "no {kind} {name:?} in the library — use library_add, or check the exact name"
+        ));
+    }
+    let entry: T =
+        serde_json::from_value(data).map_err(|e| format!("{kind:?} JSON failed to parse: {e}"))?;
+    map.remove(name);
+    let new_name = entry.entry_name().to_string();
+    map.insert(new_name.clone(), entry);
+    Ok(added(kind, &new_name))
+}
+
+fn remove_entry(
+    kind: &str,
+    name: &str,
+    map: &mut BTreeMap<String, impl Sized>,
+) -> Result<Value, String> {
+    if map.remove(name).is_none() {
+        return Err(format!("no {kind} {name:?} in the library"));
+    }
+    Ok(json!({"removed": name}))
+}
+
+fn dispatch_add(k: LibKind, kind: &str, lib: &mut Library, data: Value) -> Result<Value, String> {
+    match k {
+        LibKind::Spell => add_entry(kind, &mut lib.spells, data),
+        LibKind::Item => add_entry(kind, &mut lib.items, data),
+        LibKind::Feat => add_entry(kind, &mut lib.feats, data),
+        LibKind::Race => add_entry(kind, &mut lib.races, data),
+        LibKind::Background => add_entry(kind, &mut lib.backgrounds, data),
+        LibKind::Feature => add_entry(kind, &mut lib.features, data),
+        LibKind::Trait => add_entry(kind, &mut lib.traits, data),
+    }
+}
+
+fn dispatch_update(
+    k: LibKind,
+    kind: &str,
+    name: &str,
+    lib: &mut Library,
+    data: Value,
+) -> Result<Value, String> {
+    match k {
+        LibKind::Spell => update_entry(kind, name, &mut lib.spells, data),
+        LibKind::Item => update_entry(kind, name, &mut lib.items, data),
+        LibKind::Feat => update_entry(kind, name, &mut lib.feats, data),
+        LibKind::Race => update_entry(kind, name, &mut lib.races, data),
+        LibKind::Background => update_entry(kind, name, &mut lib.backgrounds, data),
+        LibKind::Feature => update_entry(kind, name, &mut lib.features, data),
+        LibKind::Trait => update_entry(kind, name, &mut lib.traits, data),
+    }
+}
+
+fn dispatch_remove(k: LibKind, kind: &str, name: &str, lib: &mut Library) -> Result<Value, String> {
+    match k {
+        LibKind::Spell => remove_entry(kind, name, &mut lib.spells),
+        LibKind::Item => remove_entry(kind, name, &mut lib.items),
+        LibKind::Feat => remove_entry(kind, name, &mut lib.feats),
+        LibKind::Race => remove_entry(kind, name, &mut lib.races),
+        LibKind::Background => remove_entry(kind, name, &mut lib.backgrounds),
+        LibKind::Feature => remove_entry(kind, name, &mut lib.features),
+        LibKind::Trait => remove_entry(kind, name, &mut lib.traits),
+    }
+}
+
 pub struct RulesTools {
     corpus: Arc<Corpus>,
-    library: Library,
-    index: OwnedIndex,
+    /// The custom-content library, mirrored to `library_path`. Mutexes
+    /// because the write tools mutate through `&self` handlers; the
+    /// stdio server is sequential, so no real contention.
+    library: Mutex<Library>,
+    index: Mutex<OwnedIndex>,
+    /// `--library`: the library.json to read/write. None = the write
+    /// tools refuse and reads see an empty library.
+    library_path: Option<PathBuf>,
+    /// Hash of the library file as last loaded — the change detector
+    /// for read-modify-write (the GUI saves the same file).
+    library_hash: Mutex<u64>,
     /// Optional sheet for the state-shaped tools (slot_status, can_cast).
     /// Re-read on every call so GUI autosaves show up immediately.
     sheet_path: Option<PathBuf>,
@@ -149,23 +379,160 @@ impl RulesTools {
         overrides: &[PathBuf],
         sheet: Option<PathBuf>,
         vault: Option<PathBuf>,
+        library_path: Option<PathBuf>,
     ) -> anyhow::Result<Self> {
         let corpus = Arc::new(suite::load_corpus(packs, overrides)?);
-        let library = Library::default();
-        let index = WikiIndex::build(&corpus, &library, None).into_owned();
+        let library = match &library_path {
+            Some(p) => Library::load(p)?,
+            None => Library::default(),
+        };
+        let campaign = vault.as_deref().map(CampaignIndex::load);
+        let index = WikiIndex::build(&corpus, &library, campaign.as_ref()).into_owned();
         if let Some(p) = &sheet {
             // Fail fast at startup on an unreadable sheet; per-call reads
             // then stay honest.
             crate::read_sheet(p)?;
         }
-        Ok(Self {
+        let me = Self {
             corpus,
-            library,
-            index,
+            library: Mutex::new(library),
+            index: Mutex::new(index),
+            library_path,
+            library_hash: Mutex::new(0),
             sheet_path: sheet,
-            campaign: vault.as_deref().map(CampaignIndex::load),
+            campaign,
             tool_router: Self::tool_router(),
+        };
+        // Seed the change detector with the file's current state.
+        let seed = me
+            .library_path
+            .as_ref()
+            .and_then(|p| std::fs::read(p).ok())
+            .map(|b| hash_bytes(&b))
+            .unwrap_or(0);
+        *me.library_hash.lock().expect("library hash lock") = seed;
+        Ok(me)
+    }
+
+    /// Re-read the library file if it changed on disk (the desktop app
+    /// saves it on every change), rebuilding the wiki index only when
+    /// it did. An unreadable file keeps the last good library — never
+    /// a silent reset.
+    fn refresh_library(&self) {
+        let Some(path) = &self.library_path else {
+            return;
+        };
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(_) => return, // missing file: keep what we have
+        };
+        let hash = hash_bytes(&bytes);
+        {
+            let mut stored = self.library_hash.lock().expect("library hash lock");
+            if *stored == hash {
+                return;
+            }
+            *stored = hash;
+        }
+        let lib: Library = match serde_json::from_slice(&bytes) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!(
+                    "blackletter mcp: {} unreadable ({e}) — keeping the last good library",
+                    path.display()
+                );
+                return;
+            }
+        };
+        *self.library.lock().expect("library lock") = lib;
+        let lib = self.library.lock().expect("library lock");
+        let rebuilt = WikiIndex::build(&self.corpus, &lib, self.campaign.as_ref()).into_owned();
+        drop(lib);
+        *self.index.lock().expect("index lock") = rebuilt;
+    }
+
+    fn save_library(&self, lib: &Library) -> Result<(), String> {
+        let Some(path) = &self.library_path else {
+            return Err(
+                "no library configured — start the server with --library <path>".to_string(),
+            );
+        };
+        lib.save(path)
+            .map_err(|e| format!("saving {} failed: {e}", path.display()))
+    }
+
+    /// The write-tool body: refresh, mutate the right map, save, and
+    /// let the next refresh rebuild the index from the saved file.
+    fn library_write(
+        &self,
+        run: impl FnOnce(&mut Library) -> Result<Value, String>,
+    ) -> Result<Value, String> {
+        if self.library_path.is_none() {
+            return Err(
+                "no library configured — start the server with --library <path>".to_string(),
+            );
+        }
+        self.refresh_library();
+        let out = {
+            let mut lib = self.library.lock().expect("library lock");
+            run(&mut lib)?
+        };
+        let lib = self.library.lock().expect("library lock");
+        self.save_library(&lib)?;
+        drop(lib);
+        self.refresh_library();
+        Ok(out)
+    }
+
+    fn library_add_value(&self, kind: &str, data: Value) -> Result<Value, String> {
+        self.library_write(|lib| match LibKind::parse(kind) {
+            Some(k) => dispatch_add(k, kind, lib, data),
+            None => Err(unknown_kind(kind)),
         })
+    }
+
+    fn library_update_value(&self, kind: &str, name: &str, data: Value) -> Result<Value, String> {
+        self.library_write(|lib| match LibKind::parse(kind) {
+            Some(k) => dispatch_update(k, kind, name, lib, data),
+            None => Err(unknown_kind(kind)),
+        })
+    }
+
+    fn library_remove_value(&self, kind: &str, name: &str) -> Result<Value, String> {
+        self.library_write(|lib| match LibKind::parse(kind) {
+            Some(k) => dispatch_remove(k, kind, name, lib),
+            None => Err(unknown_kind(kind)),
+        })
+    }
+
+    #[tool(
+        description = "Add a custom entry to the persistent library (the second content source beside the SRD corpus; this is how an agent lands scraped homebrew). kind: spell|item|feat|race|background|feature|trait; data: the full entry JSON — the exact schema is `blackletter_cli schema <kind>`. The entry's name keys the library; an existing key is refused (use library_update). Saves the library file and the row shows up in wiki_query/wiki_show as custom immediately. NOTE: the desktop app also saves this file — prefer scraping while it is closed. Requires --library."
+    )]
+    fn library_add(&self, Parameters(req): Parameters<LibraryAddRequest>) -> CallToolResult {
+        match self.library_add_value(&req.kind, req.data) {
+            Ok(v) => tool_json(v),
+            Err(e) => tool_error(e),
+        }
+    }
+
+    #[tool(
+        description = "Replace the library entry keyed by `name` with the entry in `data` (data.name becomes the key — renaming is allowed). Unknown names are refused (use library_add). Same schema notes as library_add. Requires --library."
+    )]
+    fn library_update(&self, Parameters(req): Parameters<LibraryUpdateRequest>) -> CallToolResult {
+        match self.library_update_value(&req.kind, &req.name, req.data) {
+            Ok(v) => tool_json(v),
+            Err(e) => tool_error(e),
+        }
+    }
+
+    #[tool(
+        description = "Remove the library entry keyed by `name` (kind: spell|item|feat|race|background|feature|trait). Requires --library."
+    )]
+    fn library_remove(&self, Parameters(req): Parameters<LibraryRemoveRequest>) -> CallToolResult {
+        match self.library_remove_value(&req.kind, &req.name) {
+            Ok(v) => tool_json(v),
+            Err(e) => tool_error(e),
+        }
     }
 
     #[tool(
@@ -299,19 +666,21 @@ impl RulesTools {
 impl RulesTools {
     /// The wiki query answered as JSON — the `wiki` CLI's headless shape.
     fn wiki_query_value(&self, text: &str, limit: Option<usize>) -> Result<Value, String> {
+        self.refresh_library();
         let filter = parse_dsl(text).map_err(|e| e.message)?;
         if filter.lens.is_some() {
             return Err(
                 "owned:/eligible: need an open character sheet — GUI-only lens".to_string(),
             );
         }
-        let hits = apply_owned(&self.index, &filter, None);
+        let index = self.index.lock().expect("index lock");
+        let hits = apply_owned(&index, &filter, None);
         let cap = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
         let rows: Vec<Value> = hits
             .iter()
             .take(cap)
             .map(|&i| {
-                let r = self.index.row(i);
+                let r = index.row(i);
                 json!({
                     "kind": r.id.kind.label(),
                     "index": r.id.index,
@@ -325,18 +694,20 @@ impl RulesTools {
 
     /// The full entry behind one index, with the link graph around it.
     fn wiki_show_value(&self, kind: &str, index: &str) -> Result<Value, String> {
+        self.refresh_library();
+        let lib = self.library.lock().expect("library lock");
+        let idx = self.index.lock().expect("index lock");
         let Some(k) = WikiKind::from_key(kind) else {
             return Err(format!(
                 "unknown kind {kind:?} (try spell, feat, feature, item, magic item, race, \
                  subrace, class, subclass, background, trait, condition)"
             ));
         };
-        let Some(entry) = find_entry(&self.corpus, &self.library, k, index) else {
+        let Some(entry) = find_entry(&self.corpus, &lib, k, index) else {
             // Same CLI error philosophy: name close candidates, ranked
             // by edit distance (typos are longer OR shorter than the
             // real index — substring alone misses them).
-            let mut near: Vec<(usize, &str)> = self
-                .index
+            let mut near: Vec<(usize, &str)> = idx
                 .rows()
                 .iter()
                 .filter(|r| r.id.kind == k)
@@ -356,24 +727,21 @@ impl RulesTools {
             };
             return Err(format!("no {} entry {index:?}{hint}", k.label()));
         };
-        let links: Vec<String> = self
-            .index
+        let links: Vec<String> = idx
             .find(k, index)
             .map(|i| {
-                self.index
-                    .row(i)
+                idx.row(i)
                     .links_out
                     .iter()
                     .map(|(k2, i2)| format!("{}:{i2}", k2.label()))
                     .collect()
             })
             .unwrap_or_default();
-        let backlinks: Vec<String> = self
-            .index
+        let backlinks: Vec<String> = idx
             .backlinks(&(k, index.to_string()))
             .iter()
             .map(|&i| {
-                let r = self.index.row(i as usize);
+                let r = idx.row(i as usize);
                 format!("{}:{}", r.id.kind.label(), r.id.index)
             })
             .collect();
@@ -847,14 +1215,15 @@ pub fn run(
     overrides: &[PathBuf],
     sheet: Option<PathBuf>,
     vault: Option<PathBuf>,
+    library: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     let rt = tokio::runtime::Runtime::new()
         .context("starting the tokio runtime for the MCP stdio server")?;
     rt.block_on(async {
-        let tools = RulesTools::new(packs, overrides, sheet, vault)?;
+        let tools = RulesTools::new(packs, overrides, sheet, vault, library)?;
         eprintln!(
             "blackletter mcp: {} wiki rows ready",
-            tools.index.rows().len()
+            tools.index.lock().expect("index lock").rows().len()
         );
         let running = tools
             .serve(rmcp::transport::stdio())
@@ -873,7 +1242,7 @@ mod tests {
     use super::*;
 
     fn tools() -> RulesTools {
-        RulesTools::new(&[], &[], None, None).expect("the vendored SRD loads")
+        RulesTools::new(&[], &[], None, None, None).expect("the vendored SRD loads")
     }
 
     #[test]
@@ -901,7 +1270,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bl_mcp_vault_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         blackletter_types::campaign::fixture::create_fixture_vault(&dir).expect("fixture vault");
-        let t = RulesTools::new(&[], &[], None, Some(dir.clone())).expect("server with --vault");
+        let t =
+            RulesTools::new(&[], &[], None, Some(dir.clone()), None).expect("server with --vault");
         let v = t.campaign_query_value("wash").unwrap();
         let rows = v["rows"].as_array().unwrap();
         assert!(
@@ -1115,7 +1485,7 @@ mod tests {
     #[test]
     fn can_cast_refuses_an_unprepared_book_and_names_the_rule() {
         let sheet = wizard_sheet(false);
-        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf()), None).unwrap();
+        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf()), None, None).unwrap();
         let v = t.can_cast_value("fireball").unwrap();
         assert_eq!(v["can"], false, "{v}");
         assert!(
@@ -1131,7 +1501,7 @@ mod tests {
     #[test]
     fn can_cast_and_slot_status_answer_about_the_sheet() {
         let sheet = wizard_sheet(true);
-        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf()), None).unwrap();
+        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf()), None, None).unwrap();
         let v = t.slot_status_value().unwrap();
         assert_eq!(v["caster_level"], 5);
         let l3 = v["slots"]
@@ -1168,7 +1538,7 @@ mod tests {
         doc["meters"]["meters"]["spell_slot_3"]["spent"] = serde_json::json!(2);
         doc["concentrating"] = serde_json::json!({"spell_name": "Hypnotic Pattern", "save_dc": 14});
         std::fs::write(sheet.path(), serde_json::to_string(&doc).unwrap()).unwrap();
-        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf()), None).unwrap();
+        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf()), None, None).unwrap();
         let v = t.can_cast_value("fireball").unwrap();
         assert_eq!(v["can"], false, "{v}");
         assert!(
@@ -1209,7 +1579,7 @@ mod tests {
             "list",
             r#"[{"kind":"spell","index":"fireball","field":"level","value":4,"source":"GM ruling 2024-06-12"}]"#,
         );
-        let t = RulesTools::new(&[], &[f], None, None).unwrap();
+        let t = RulesTools::new(&[], &[f], None, None, None).unwrap();
         let v = t.house_rules_value();
         assert_eq!(v["count"], 1);
         assert_eq!(v["rules"][0]["index"], "fireball");
@@ -1242,7 +1612,7 @@ mod tests {
             "cast",
             r#"[{"kind":"spell","index":"fireball","field":"casting_time","value":"1 bonus action","source":"GM ruling"}]"#,
         );
-        let t = RulesTools::new(&[], &[f], None, None).unwrap();
+        let t = RulesTools::new(&[], &[f], None, None, None).unwrap();
         let v = t
             .cast_sequence_value(&["fireball".into(), "shield".into()])
             .unwrap();
@@ -1275,7 +1645,7 @@ mod tests {
             "conc",
             r#"[{"kind":"spell","index":"fireball","field":"concentration","value":true,"source":"house rule"}]"#,
         );
-        let t = RulesTools::new(&[], &[f], None, None).unwrap();
+        let t = RulesTools::new(&[], &[f], None, None, None).unwrap();
         let v = t.concentration_check_value("bless", "fireball").unwrap();
         assert_eq!(v["breaks"], true);
         assert!(
@@ -1286,5 +1656,123 @@ mod tests {
                 .any(|n| n.as_str().unwrap().contains("house rule on fireball")),
             "{v}"
         );
+    }
+
+    fn spell_json(name: &str, level: i64) -> Value {
+        // Agents build `data` from `blackletter_cli schema spell`; the
+        // test starts from the type's Default and overrides, same shape.
+        let mut v = serde_json::to_value(blackletter_types::sheet::spells::Spell::default())
+            .expect("spell serializes");
+        v["name"] = json!(name);
+        v["level"] = json!(level);
+        v["desc"] = json!("Custom test spell.");
+        v
+    }
+
+    #[test]
+    fn library_write_tools_roundtrip_and_wiki_visibility() {
+        let dir = std::env::temp_dir().join(format!("bl_mcp_lib_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("library.json");
+        let t = RulesTools::new(&[], &[], None, None, Some(path.clone()))
+            .expect("server with --library");
+
+        // Add: a minimal custom spell lands and is echoed with its index.
+        let v = t
+            .library_add_value("spell", spell_json("Fireball of Doom", 4))
+            .expect("add ok");
+        assert_eq!(v["index"], "custom:Fireball of Doom");
+        assert!(path.exists(), "the library file was written");
+
+        // Duplicate add refuses and names library_update.
+        let err = t
+            .library_add_value("spell", spell_json("Fireball of Doom", 4))
+            .expect_err("duplicate refused");
+        assert!(err.contains("library_update"), "{err}");
+
+        // The wiki sees it as a custom row immediately.
+        let hits = t
+            .wiki_query_value(r#"kind:spell "fireball of doom""#, None)
+            .expect("query");
+        assert_eq!(hits["total"], 1, "{hits}");
+        assert_eq!(hits["rows"][0]["index"], "custom:Fireball of Doom");
+
+        // Update: replace with a rename; the old key is gone.
+        let v = t
+            .library_update_value("spell", "Fireball of Doom", spell_json("Doomfire", 5))
+            .expect("update ok");
+        assert_eq!(v["index"], "custom:Doomfire");
+        let hits = t
+            .wiki_query_value(r#"kind:spell "doomfire""#, None)
+            .expect("query");
+        assert_eq!(hits["total"], 1, "{hits}");
+        assert!(
+            hits["rows"][0]["summary"]
+                .as_str()
+                .unwrap()
+                .contains("Level 5"),
+            "{hits}"
+        );
+
+        // Unknown update/remove names refuse.
+        assert!(
+            t.library_update_value("spell", "Nope", spell_json("Nope", 1))
+                .is_err()
+        );
+        assert!(t.library_remove_value("spell", "Nope").is_err());
+
+        // Remove: gone from wiki and from disk.
+        t.library_remove_value("spell", "Doomfire")
+            .expect("remove ok");
+        let hits = t
+            .wiki_query_value(r#"kind:spell "doomfire""#, None)
+            .expect("query");
+        assert_eq!(hits["total"], 0);
+        let on_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(on_disk["spells"].get("Doomfire").is_none());
+
+        // Bad JSON names the parse failure; bad kind names the kinds.
+        let err = t
+            .library_add_value("spell", json!({"level": 4}))
+            .expect_err("missing fields");
+        assert!(err.contains("failed to parse"), "{err}");
+        let err = t
+            .library_add_value("potion", json!({}))
+            .expect_err("bad kind");
+        assert!(err.contains("unknown kind"), "{err}");
+
+        // External edit (the GUI saving the same file) shows up on the
+        // next read — the server re-reads when the file changes.
+        let mut lib = blackletter_types::library::Library::default();
+        lib.spells.insert(
+            "Externally Added".into(),
+            blackletter_types::sheet::spells::Spell {
+                name: "Externally Added".into(),
+                level: 1,
+                ..Default::default()
+            },
+        );
+        lib.save(&path).unwrap();
+        let hits = t
+            .wiki_query_value(r#"kind:spell "externally added""#, None)
+            .expect("query");
+        assert_eq!(hits["total"], 1, "external save picked up");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn library_write_tools_are_polite_without_a_library() {
+        let t = RulesTools::new(&[], &[], None, None, None).expect("server without --library");
+        for r in [
+            t.library_add_value("spell", json!({"name": "X"})),
+            t.library_update_value("spell", "X", json!({"name": "X"})),
+            t.library_remove_value("spell", "X"),
+        ] {
+            let err = r.expect_err("writes refuse without --library");
+            assert!(err.contains("--library"), "{err}");
+        }
     }
 }
