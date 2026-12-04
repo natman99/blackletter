@@ -1947,6 +1947,8 @@ impl Render for WikiView {
             let panel = cx.new(|_app| RailPanel {
                 counts: self.counts.clone(),
                 selected: self.filter.kinds.clone(),
+                scroll: gpui::ScrollHandle::new(),
+                last_selected: Vec::new(),
             });
             self.rail_panel = Some(panel);
             self.rail_sig = self.filter.kinds.clone();
@@ -1960,7 +1962,10 @@ impl Render for WikiView {
                     width: Some(Length::Definite(DefiniteLength::Absolute(
                         AbsoluteLength::Pixels(px(170.)),
                     ))),
-                    height: Length::Auto.into(),
+                    // Fill the pane, do not grow with the buttons: an
+                    // Auto height would size the rail to its content and
+                    // the scroll viewport would never engage.
+                    height: Length::Definite(DefiniteLength::Fraction(1.0)).into(),
                 },
                 ..Default::default()
             });
@@ -2227,7 +2232,7 @@ impl Render for WikiView {
                     .min_h_0()
                     .flex()
                     // Rail | hairline | hit list | hairline | detail.
-                    .child(div().bg(theme::surface()).p_1().child(rail_panel))
+                    .child(div().bg(theme::surface()).p_1().min_h_0().child(rail_panel))
                     .child(div().w(px(1.)).bg(theme::border()))
                     // Hit list: virtualized — only visible rows are
                     // built, laid out, and painted per frame.
@@ -2316,10 +2321,33 @@ impl Render for WikiView {
 struct RailPanel {
     counts: Vec<(WikiKind, usize)>,
     selected: Vec<WikiKind>,
+    /// Scroll viewport: 22 kinds no longer fit the pane. The handle
+    /// lives here (the entity is cached) so the offset survives syncs.
+    scroll: gpui::ScrollHandle,
+    /// The gate as of the last render; a change is what triggers the
+    /// scroll-to-active — a plain re-render must not fight the user's
+    /// own wheeling.
+    last_selected: Vec<WikiKind>,
+}
+
+impl RailPanel {
+    #[must_use]
+    fn scroll_offset_y(&self) -> f32 {
+        f32::from(self.scroll.offset().y)
+    }
 }
 
 impl Render for RailPanel {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        // The gate moved: put the active kind on screen.
+        if self.selected != self.last_selected {
+            self.last_selected = self.selected.clone();
+            if let [kind] = self.selected.as_slice()
+                && let Some(slot) = self.counts.iter().position(|(k, _)| *k == *kind)
+            {
+                self.scroll.scroll_to_item(slot);
+            }
+        }
         let buttons: Vec<_> = self
             .counts
             .iter()
@@ -2348,9 +2376,12 @@ impl Render for RailPanel {
         div()
             .id("wiki-rail")
             .size_full()
+            .min_h_0()
             .flex()
             .flex_col()
             .gap_1()
+            .track_scroll(&self.scroll)
+            .overflow_y_scroll()
             .children(buttons)
             .into_any()
     }
@@ -3377,6 +3408,46 @@ mod tests {
             assert_eq!(panel.read(_cx).selected, vec![WikiKind::Class]);
         })
         .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_rail_scrolls_to_keep_the_active_kind_visible(cx: &mut TestAppContext) {
+        // A window too short for all 22 rail kinds: gating a late kind
+        // must scroll the rail, and the rail must be a scroll viewport
+        // at all (mouse wheel lands on `wiki-rail`).
+        let view = cx.open_window(gpui::size(gpui::px(900.), gpui::px(300.)), |_window, cx| {
+            let library = cx.new(|_| Library::default());
+            WikiView::new(corpus(), library, None, None, None, cx)
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, window, cx| window.focus(&v.focus_handle, cx))
+            .unwrap();
+        // WikiView::new gates on Spell; the first RailPick clears the
+        // gate, the second sets Character.
+        for _ in 0..2 {
+            view.update(cx, |_v, window, cx| {
+                window.dispatch_action(
+                    Box::new(RailPick {
+                        kind: WikiKind::Character,
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        let panel = view
+            .update(cx, |v, _w, _cx| v.rail_panel.clone())
+            .unwrap()
+            .expect("rail built");
+        // Two parked frames: the gate change re-renders the rail (which
+        // arms scroll-to-active), and the following frame's layout
+        // consumes it against the child bounds.
+        cx.run_until_parked();
+        assert!(
+            panel.read_with(cx, |p, _| p.scroll_offset_y()) < 0.,
+            "the rail scrolled to bring the gated kind into view"
+        );
     }
 
     #[gpui::test]
