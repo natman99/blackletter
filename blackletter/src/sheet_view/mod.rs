@@ -2028,6 +2028,8 @@ impl SheetView {
 
     /// Shared tail of a library add: duplicate report or save-to-disk
     /// report (Task 4.3: added content is cached for future sessions).
+    /// Also notifies the library entity — the wiki follows it via
+    /// observe, and a bare struct mutation never notifies on its own.
     fn finish_library_add(
         &mut self,
         kind: PickKind,
@@ -2035,6 +2037,7 @@ impl SheetView {
         dup: bool,
         cx: &mut Context<Self>,
     ) {
+        self.library.update(cx, |_, cx| cx.notify());
         if dup {
             self.report(
                 format!("{name} is already in the library — nothing saved"),

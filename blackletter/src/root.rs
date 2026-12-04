@@ -134,6 +134,9 @@ pub struct RootView {
     library: Entity<Library>,
     /// Where the library persists; `None` (tests) keeps it in memory only.
     library_path: Option<PathBuf>,
+    /// Hash of library.json as we last read or wrote it: the file
+    /// watcher's echo-suppression (our own saves must not reload).
+    library_file_hash: std::cell::Cell<u64>,
     dungeon: Option<Entity<DungeonView>>,
     sheet: Option<Entity<SheetView>>,
     /// The reference wiki (plan wiki Phase C); rebuilt whenever the
@@ -183,6 +186,7 @@ impl RootView {
             corpus,
             library,
             library_path,
+            library_file_hash: std::cell::Cell::new(0),
             overrides_path,
             dungeon: None,
             sheet: None,
@@ -367,7 +371,55 @@ impl RootView {
         let Some(path) = &self.library_path else {
             return false;
         };
-        self.library.read(cx).save(path).is_ok()
+        let ok = self.library.read(cx).save(path).is_ok();
+        if ok {
+            // Record what we just wrote so the watcher ignores its own
+            // echo (2026-12-04: agent writes via MCP library_* tools
+            // land in the same file the GUI saves).
+            self.library_file_hash.set(file_hash(path).unwrap_or(0));
+        }
+        ok
+    }
+
+    /// Poll library.json every couple of seconds: an external writer
+    /// (the MCP server taking agent scrapes) changes the file, the
+    /// entity reloads, and every picker plus the wiki follows. Own
+    /// saves are suppressed by the recorded hash; an unreadable file
+    /// keeps the in-memory library — never a silent reset.
+    pub fn start_library_watch(&mut self, cx: &mut gpui::Context<Self>) {
+        let Some(path) = self.library_path.clone() else {
+            return;
+        };
+        self.library_file_hash.set(file_hash(&path).unwrap_or(0));
+        let me = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(2))
+                    .await;
+                let Some(root) = me.upgrade() else { return };
+                let Some(hash) = file_hash(&path) else {
+                    continue;
+                };
+                root.update(cx, |r, cx| {
+                    if hash == r.library_file_hash.get() {
+                        return;
+                    }
+                    r.library_file_hash.set(hash);
+                    match blackletter_types::library::Library::load(&path) {
+                        Ok(lib) => r.library.update(cx, |l, cx| {
+                            *l = lib;
+                            cx.notify();
+                        }),
+                        Err(e) => eprintln!(
+                            "blackletter: {} unreadable ({e:#}) — keeping the in-memory library",
+                            path.display()
+                        ),
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     #[cfg(test)]
@@ -614,14 +666,16 @@ impl RootView {
         let campaign = self.campaign_layer.clone();
         let campaign_root = self.session.campaign.clone();
         let view = cx.new(|app| {
-            crate::wiki_view::WikiView::new(
+            let mut view = crate::wiki_view::WikiView::new(
                 corpus,
                 self.library.clone(),
                 Some(weak),
                 campaign,
                 campaign_root,
                 app,
-            )
+            );
+            view.follow_library(app);
+            view
         });
         self.wiki = Some(view.clone());
         Some(view)
@@ -1410,6 +1464,15 @@ impl Render for RootView {
     }
 }
 
+/// Hash of a file's bytes; None when unreadable (missing counts).
+fn file_hash(path: &std::path::Path) -> Option<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let bytes = std::fs::read(path).ok()?;
+    let mut h = DefaultHasher::new();
+    bytes.hash(&mut h);
+    Some(h.finish())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1440,6 +1503,53 @@ mod tests {
 
     fn mode(cx: &TestAppContext, root: &gpui::Entity<RootView>) -> Mode {
         cx.read(|cx| root.read(cx).mode())
+    }
+
+    #[gpui::test]
+    fn library_watch_picks_up_external_writes(cx: &mut TestAppContext) {
+        // The MCP server (agent scrape) writes library.json behind the
+        // app's back; the watcher reloads the shared entity. Temp dir
+        // only — never real config paths.
+        let dir = std::env::temp_dir().join(format!("bl_libwatch_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("library.json");
+        cx.update(|cx| {
+            cx.bind_keys(keybindings());
+            crate::autosave::Autosave::init(cx);
+        });
+        let root = cx.update(|cx| {
+            cx.new(|cx| {
+                RootView::new(
+                    cx,
+                    Session::default(),
+                    None,
+                    None,
+                    Library::default(),
+                    Some(path.clone()),
+                    None,
+                )
+            })
+        });
+        root.update(cx, |r, cx| r.start_library_watch(cx));
+        let mut lib = Library::default();
+        lib.spells.insert(
+            "Scraped Spark".into(),
+            blackletter_types::sheet::spells::Spell {
+                name: "Scraped Spark".into(),
+                level: 1,
+                ..Default::default()
+            },
+        );
+        lib.save(&path).unwrap();
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_secs(3));
+        cx.run_until_parked();
+        let has = root.read_with(cx, |r, cx| {
+            r.library().read(cx).spells.contains_key("Scraped Spark")
+        });
+        assert!(has, "the external library.json write was picked up");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[gpui::test]

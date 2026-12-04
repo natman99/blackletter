@@ -153,6 +153,9 @@ fn main() {
                 // land as a hitch when the tab opened.
                 root.update(cx, |view, cx| {
                     let _ = view.build_wiki(cx);
+                    // Follow external library.json writes (MCP agent
+                    // scrapes) while the app is open.
+                    view.start_library_watch(cx);
                 });
                 root
             },

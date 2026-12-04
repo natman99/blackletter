@@ -387,6 +387,40 @@ fn map_pick_kind(kind: WikiKind) -> Option<crate::picker::PickKind> {
 }
 
 impl WikiView {
+    /// Follow the library entity: rebuild the wiki index whenever it
+    /// changes (agent scrape via MCP, watcher reload in the GUI). The
+    /// wiki is a view over the library — a stale index would hide the
+    /// new row from every panel.
+    pub fn follow_library(&mut self, cx: &mut Context<Self>) {
+        let lib = self.library.clone();
+        cx.observe(&lib, |me, _, cx| me.reload_library(cx)).detach();
+    }
+
+    fn reload_library(&mut self, cx: &mut Context<Self>) {
+        self.index = std::sync::Arc::new(
+            WikiIndex::build(
+                &self.corpus,
+                self.library.read(cx),
+                self.campaign.as_deref(),
+            )
+            .into_owned(),
+        );
+        self.counts = RAIL
+            .iter()
+            .map(|k| {
+                (
+                    *k,
+                    self.index.rows().iter().filter(|r| r.id.kind == *k).count(),
+                )
+            })
+            .collect();
+        self.refilter(cx);
+        // The rail entity caches its count labels; push the new ones
+        // even though the kind gate did not move.
+        self.sync_rail(cx);
+        cx.notify();
+    }
+
     pub fn new(
         corpus: Arc<Corpus>,
         library: Entity<Library>,
@@ -533,6 +567,9 @@ impl WikiView {
         };
         panel.update(cx, |p, cx| {
             p.selected = self.filter.kinds.clone();
+            // Counts ride the same push: a library reload changes them
+            // without moving the kind gate (2026-12-04 watcher).
+            p.counts = self.counts.clone();
             cx.notify();
         });
     }
@@ -3408,6 +3445,46 @@ mod tests {
             assert_eq!(panel.read(_cx).selected, vec![WikiKind::Class]);
         })
         .unwrap();
+    }
+
+    #[gpui::test]
+    fn library_changes_rebuild_the_wiki_index(cx: &mut TestAppContext) {
+        // The agent-scrape path: an MCP write lands a custom spell in
+        // the shared library entity; the wiki must show the row without
+        // any manual refresh.
+        let lib = cx.update(|cx| cx.new(|_| Library::default()));
+        let view = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut v = WikiView::new(corpus(), lib.clone(), None, None, None, cx);
+                v.follow_library(cx);
+                v
+            })
+        });
+        cx.run_until_parked();
+        lib.update(cx, |l, cx| {
+            l.spells.insert(
+                "Scraped Spark".into(),
+                blackletter_types::sheet::spells::Spell {
+                    name: "Scraped Spark".into(),
+                    level: 1,
+                    ..Default::default()
+                },
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |v, _cx| {
+            assert!(
+                v.index.rows().iter().any(|r| r.name == "Scraped Spark"),
+                "the custom row entered the index"
+            );
+            assert!(
+                v.counts
+                    .iter()
+                    .any(|(k, n)| *k == WikiKind::Spell && *n > 0),
+                "rail counts followed"
+            );
+        });
     }
 
     #[gpui::test]
