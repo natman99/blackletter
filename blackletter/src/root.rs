@@ -24,6 +24,7 @@ actions!(
         ModeSheet,
         ModeDungeon,
         ModeWiki,
+        ModeWorkshop,
         NewCampaign,
         OpenCampaign,
         PrevDungeon,
@@ -39,7 +40,7 @@ actions!(
 /// Static binding reference for the `?` overlay (mirrors the keybinding
 /// tables in root/sheet/dungeon/wiki; keep in sync when rebinding).
 const GLOBAL_KEYS: &[(&str, &str)] = &[
-    ("ctrl-1/2/3", "sheet / dungeon / wiki"),
+    ("ctrl-1/2/3/4", "sheet / dungeon / wiki / workshop"),
     ("ctrl-n", "new campaign"),
     ("ctrl-o", "open campaign"),
     ("ctrl-p", "switch character"),
@@ -90,6 +91,7 @@ pub fn keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-1", ModeSheet, None),
         KeyBinding::new("ctrl-2", ModeDungeon, None),
         KeyBinding::new("ctrl-3", ModeWiki, None),
+        KeyBinding::new("ctrl-4", ModeWorkshop, None),
         KeyBinding::new("ctrl-n", NewCampaign, None),
         KeyBinding::new("ctrl-shift-n", NewCharacter, None),
         KeyBinding::new("ctrl-o", OpenCampaign, None),
@@ -110,6 +112,7 @@ pub enum Mode {
     Sheet,
     Dungeon,
     Wiki,
+    Workshop,
 }
 
 pub struct RootView {
@@ -456,10 +459,14 @@ impl RootView {
     /// globals live behind `?`, the tray shows only the current view's
     /// keys). Wraps instead of clipping at narrow widths.
     fn tray_keys(&self, cx: &App) -> Vec<(&'static str, &'static str)> {
-        if self.wizard.is_some() {
-            return vec![("enter", "next"), ("esc", "back")];
-        }
         match self.mode {
+            Mode::Workshop => {
+                if self.wizard.is_some() {
+                    vec![("enter", "next"), ("esc", "discard draft")]
+                } else {
+                    vec![("ctrl-shift-n", "new character")]
+                }
+            }
             Mode::Sheet => vec![
                 ("j/k", "move"),
                 ("[ ]", "section"),
@@ -627,6 +634,18 @@ impl RootView {
                     window.focus(&view.read(cx).focus_handle(cx), cx);
                 }
             }
+            Mode::Workshop => {
+                // The wizard is a pane, not a modal: leaving the tab
+                // keeps the draft (the entity survives, unrendered);
+                // re-entry hands it the keyboard back. With no draft
+                // the root itself holds focus so the global chords and
+                // ctrl-shift-n keep working.
+                if let Some(view) = self.wizard.clone() {
+                    window.focus(&view.read(cx).focus_handle(cx), cx);
+                } else {
+                    window.focus(&self.focus_handle, cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -736,6 +755,8 @@ impl RootView {
             return;
         };
         if self.wizard.is_some() {
+            // A draft already exists: re-enter the workshop, keep it.
+            self.set_mode(Mode::Workshop, window, cx);
             return;
         }
         let root = cx.entity().downgrade();
@@ -750,8 +771,8 @@ impl RootView {
                 cx,
             )
         });
-        self.wizard = Some(view.clone());
-        window.focus(&view.read(cx).focus_handle(cx), cx);
+        self.wizard = Some(view);
+        self.set_mode(Mode::Workshop, window, cx);
         self.set_status("new character wizard", cx);
     }
 
@@ -764,33 +785,14 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         let crate::wizard::WizardOutcome::Finished(character) = outcome else {
-            self.set_status("wizard cancelled", cx);
-            // The wizard holds window focus, and gpui clears focus when
-            // the focused entity is dropped (the drop lands after this
-            // update frame — reclaiming afterwards loses to it). Hand
-            // focus to the active view *before* releasing the wizard
-            // (live bug: keyboard dead after cancelling the wizard until
-            // a mouse click).
-            match self.mode {
-                Mode::Sheet => {
-                    self.ensure_sheet(window, cx);
-                    if let Some(view) = self.sheet.clone() {
-                        window.focus(&view.read(cx).focus_handle(cx), cx);
-                    }
-                }
-                Mode::Wiki => {
-                    self.ensure_wiki(window, cx);
-                    if let Some(view) = self.wiki.clone() {
-                        window.focus(&view.read(cx).focus_handle(cx), cx);
-                    }
-                }
-                Mode::Dungeon => {
-                    self.ensure_dungeon(window, cx);
-                    if let Some(view) = self.dungeon.clone() {
-                        window.focus(&view.read(cx).focus_handle(cx), cx);
-                    }
-                }
-            }
+            // Escape discards the draft; the workshop tab stays open in
+            // its empty state. The wizard holds window focus, and gpui
+            // clears focus when the focused entity is dropped (the drop
+            // lands after this update frame — reclaiming afterwards
+            // loses to it), so the root reclaims focus *before* the
+            // wizard is released.
+            self.set_status("draft discarded", cx);
+            window.focus(&self.focus_handle, cx);
             self.wizard = None;
             cx.notify();
             return;
@@ -1046,6 +1048,10 @@ impl RootView {
         self.set_mode(Mode::Wiki, window, cx);
     }
 
+    fn on_mode_workshop(&mut self, _: &ModeWorkshop, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_mode(Mode::Workshop, window, cx);
+    }
+
     fn on_open_campaign(&mut self, _: &OpenCampaign, _: &mut Window, cx: &mut Context<Self>) {
         let root = cx.entity().downgrade();
         crate::files::pick_folder(
@@ -1269,6 +1275,7 @@ impl Render for RootView {
             .on_action(cx.listener(Self::on_mode_sheet))
             .on_action(cx.listener(Self::on_mode_dungeon))
             .on_action(cx.listener(Self::on_mode_wiki))
+            .on_action(cx.listener(Self::on_mode_workshop))
             .on_action(cx.listener(Self::on_new_campaign))
             .on_action(cx.listener(Self::on_open_campaign))
             .on_action(cx.listener(Self::on_prev_dungeon))
@@ -1300,7 +1307,8 @@ impl Render for RootView {
                             )
                             .child(self.tab("Sheet", self.mode == Mode::Sheet, cx))
                             .child(self.tab("Dungeon", self.mode == Mode::Dungeon, cx))
-                            .child(self.tab("Wiki", self.mode == Mode::Wiki, cx)),
+                            .child(self.tab("Wiki", self.mode == Mode::Wiki, cx))
+                            .child(self.tab("Workshop", self.mode == Mode::Workshop, cx)),
                     )
                     .child(div().h(gpui::px(design::HAIRLINE)).bg(theme::border())),
             )
@@ -1317,15 +1325,24 @@ impl Render for RootView {
                     .bg(theme::bg())
                     .child(
                         match (
-                            self.wizard.clone(),
                             self.mode,
                             self.dungeon.clone(),
                             self.sheet.clone(),
                             self.wiki.clone(),
                         ) {
-                            (Some(view), _, _, _, _) => view.into_any_element(),
-                            (None, Mode::Dungeon, Some(view), _, _) => view.into_any_element(),
-                            (None, Mode::Dungeon, None, _, _) => div()
+                            (Mode::Workshop, _, _, _) => match self.wizard.clone() {
+                                Some(view) => view.into_any_element(),
+                                None => div()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_2xl()
+                                    .child("Workshop — start a new character (ctrl-shift-n)")
+                                    .into_any_element(),
+                            },
+                            (Mode::Dungeon, Some(view), _, _) => view.into_any_element(),
+                            (Mode::Dungeon, None, _, _) => div()
                                 .size_full()
                                 .flex()
                                 .items_center()
@@ -1333,8 +1350,8 @@ impl Render for RootView {
                                 .text_2xl()
                                 .child("Dungeon mode — open a campaign (ctrl-O)")
                                 .into_any_element(),
-                            (None, Mode::Sheet, _, Some(view), _) => view.into_any_element(),
-                            (None, Mode::Sheet, _, None, _) => div()
+                            (Mode::Sheet, _, Some(view), _) => view.into_any_element(),
+                            (Mode::Sheet, _, None, _) => div()
                                 .size_full()
                                 .flex()
                                 .items_center()
@@ -1342,8 +1359,8 @@ impl Render for RootView {
                                 .text_2xl()
                                 .child("Sheet mode — open a campaign (ctrl-O)")
                                 .into_any_element(),
-                            (None, Mode::Wiki, _, _, Some(view)) => view.into_any_element(),
-                            (None, Mode::Wiki, _, _, None) => div()
+                            (Mode::Wiki, _, _, Some(view)) => view.into_any_element(),
+                            (Mode::Wiki, _, _, None) => div()
                                 .size_full()
                                 .flex()
                                 .items_center()

@@ -1919,10 +1919,12 @@ mod tests {
 
     /// Live bug (2026-11-24): after closing the wizard early the keyboard
     /// was dead until a mouse click. gpui clears window focus when the
-    /// focused entity is dropped, so the sheet must reclaim it before the
-    /// wizard is released.
+    /// focused entity is dropped, so the root must reclaim it before the
+    /// wizard is released. As a workshop TAB, esc discards the draft and
+    /// the tab falls back to its empty state; the keyboard must still
+    /// reach the other tabs from there.
     #[gpui::test]
-    fn cancelling_the_wizard_hands_keyboard_focus_back_to_the_sheet(cx: &mut gpui::TestAppContext) {
+    fn discarding_the_draft_keeps_the_keyboard_alive(cx: &mut gpui::TestAppContext) {
         use crate::autosave::Autosave;
         use crate::session::Session;
         cx.update(|cx| {
@@ -1960,19 +1962,98 @@ mod tests {
         let root = window.root(cx).unwrap();
         assert!(
             root.read_with(cx, |r, _| r.wizard().is_none()),
-            "wizard closed"
+            "the draft was discarded"
         );
-        // The keyboard must work on the sheet with no mouse click:
-        // `]` advances the sheet's section.
-        cx.simulate_keystrokes(window.into(), "]");
+        assert_eq!(
+            root.read_with(cx, |r, _| r.mode()),
+            crate::root::Mode::Workshop,
+            "the workshop tab stays open (empty state)"
+        );
+        // The keyboard must work with no mouse click: ctrl-1 switches
+        // to the sheet, `]` advances its section.
+        cx.simulate_keystrokes(window.into(), "ctrl-1 ]");
         cx.run_until_parked();
         let sheet = root
             .read_with(cx, |r, _| r.sheet_view().cloned())
-            .expect("sheet view built by the cancel path");
+            .expect("sheet view built by the tab switch");
         assert_ne!(
             sheet.read_with(cx, |s, _| s.section()),
             crate::sheet_view::Section::Basic,
-            "`]` reached the sheet after the wizard closed"
+            "`]` reached the sheet after the draft was discarded"
+        );
+    }
+
+    /// Live bug (2026-12-04): the wizard was a render-hijack over every
+    /// tab, so switching to Wiki/Dungeon while it was open focused a
+    /// view that was not in the tree — the keyboard died and could not
+    /// even switch tabs back. As a pane the wizard follows the tab
+    /// system: leaving keeps the draft, re-entry refocuses it, and the
+    /// keyboard works everywhere in between.
+    #[gpui::test]
+    fn leaving_the_workshop_tab_keeps_the_draft_and_the_keyboard(cx: &mut gpui::TestAppContext) {
+        use crate::autosave::Autosave;
+        use crate::session::Session;
+        cx.update(|cx| {
+            cx.bind_keys(crate::root::keybindings());
+            cx.bind_keys(crate::sheet_view::keybindings());
+            cx.bind_keys(crate::field::field_keys(crate::dungeon_view::FIELD_CTX));
+            cx.bind_keys(crate::picker::picker_keys());
+            cx.bind_keys(crate::form::form_keys());
+            cx.bind_keys(wizard_keys());
+            Autosave::init(cx);
+        });
+        let window = cx.add_window(|_, cx| {
+            crate::root::RootView::new(
+                cx,
+                Session::default(),
+                None,
+                Some(test_corpus()),
+                Library::default(),
+                None,
+                None,
+            )
+        });
+        window
+            .update(cx, |view, window, cx| window.focus(view.focus_handle(), cx))
+            .unwrap();
+        cx.simulate_keystrokes(window.into(), "ctrl-shift-n");
+        cx.run_until_parked();
+        let root = window.root(cx).unwrap();
+        assert_eq!(
+            root.read_with(cx, |r, _| r.mode()),
+            crate::root::Mode::Workshop,
+            "ctrl-shift-n lands in the workshop tab"
+        );
+        // Start a draft (name committed), then roam: wiki, back to
+        // workshop. The race picker is open; esc closes it first.
+        cx.simulate_keystrokes(window.into(), "T enter escape");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "ctrl-3");
+        cx.run_until_parked();
+        assert_eq!(root.read_with(cx, |r, _| r.mode()), crate::root::Mode::Wiki);
+        // The keyboard survived the switch: ctrl-4 returns to the tab.
+        cx.simulate_keystrokes(window.into(), "ctrl-4");
+        cx.run_until_parked();
+        assert_eq!(
+            root.read_with(cx, |r, _| r.mode()),
+            crate::root::Mode::Workshop
+        );
+        let wiz = root
+            .read_with(cx, |r, _| r.wizard().cloned())
+            .expect("the draft survived the tab switch");
+        assert_eq!(
+            wiz.read_with(cx, |w, _| w.draft.name.clone()),
+            "T",
+            "the draft survived unrendered"
+        );
+        assert_eq!(wiz.read_with(cx, |w, _| w.step()), Step::Race);
+        // Re-entry handed the wizard the keyboard: enter reopens the
+        // race picker (no mouse click).
+        cx.simulate_keystrokes(window.into(), "enter");
+        cx.run_until_parked();
+        assert!(
+            wiz.read_with(cx, |w, _| w.picker.is_some()),
+            "the wizard has the keyboard again after re-entry"
         );
     }
 

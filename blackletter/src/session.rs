@@ -19,6 +19,8 @@ pub enum StoredMode {
     Dungeon,
     #[serde(alias = "Wiki")]
     Wiki,
+    #[serde(alias = "Workshop")]
+    Workshop,
 }
 
 impl From<Mode> for StoredMode {
@@ -27,6 +29,7 @@ impl From<Mode> for StoredMode {
             Mode::Sheet => StoredMode::Sheet,
             Mode::Dungeon => StoredMode::Dungeon,
             Mode::Wiki => StoredMode::Wiki,
+            Mode::Workshop => StoredMode::Workshop,
         }
     }
 }
@@ -37,6 +40,7 @@ impl From<StoredMode> for Mode {
             StoredMode::Sheet => Mode::Sheet,
             StoredMode::Dungeon => Mode::Dungeon,
             StoredMode::Wiki => Mode::Wiki,
+            StoredMode::Workshop => Mode::Workshop,
         }
     }
 }

@@ -175,6 +175,7 @@ fn main() {
                 root::Mode::Dungeon => view.ensure_dungeon(window, cx),
                 root::Mode::Wiki => view.ensure_wiki(window, cx),
                 root::Mode::Sheet => view.ensure_sheet(window, cx),
+                root::Mode::Workshop => {}
             }
         });
     });
