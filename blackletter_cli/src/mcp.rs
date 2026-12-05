@@ -86,6 +86,9 @@ pub struct SpellsRequest {
     #[serde(default)]
     #[schemars(description = "drop spells matching these substrings (already-picked dedupe)")]
     pub exclude: Vec<String>,
+    #[serde(default)]
+    #[schemars(description = "subclass index: fold its expanded table into the list (flagged *)")]
+    pub subclass: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -618,7 +621,13 @@ impl RulesTools {
         description = "List a class's spell list grouped by spell level (cantrips = 0), flagging (con)/(ritual). `exclude` drops spells matching substrings — dedupes the list against spells already picked."
     )]
     fn spells(&self, Parameters(req): Parameters<SpellsRequest>) -> CallToolResult {
-        match query::spells_text(&self.corpus, &req.class, req.level, &req.exclude) {
+        match query::spells_text(
+            &self.corpus,
+            &req.class,
+            req.level,
+            &req.exclude,
+            req.subclass.as_deref(),
+        ) {
             Ok(t) => tool_text(t),
             Err(e) => tool_error(e.to_string()),
         }
@@ -1623,7 +1632,7 @@ mod tests {
     #[test]
     fn spells_skills_and_lookup_answer_text() {
         let t = tools();
-        let s = query::spells_text(&t.corpus, "wizard", Some(1), &[]).unwrap();
+        let s = query::spells_text(&t.corpus, "wizard", Some(1), &[], None).unwrap();
         assert!(s.contains("--- wizard level 0 ---"), "{s}");
         let sk = query::skills_text(&t.corpus, "wizard").unwrap();
         assert!(sk.contains("choose"), "{sk}");

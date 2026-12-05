@@ -173,18 +173,21 @@ pub fn spells(
     class: &str,
     max_level: Option<i64>,
     exclude: &[String],
+    subclass: Option<&str>,
 ) -> anyhow::Result<()> {
-    print!("{}", spells_text(c, class, max_level, exclude)?);
+    print!("{}", spells_text(c, class, max_level, exclude, subclass)?);
     Ok(())
 }
 
 /// The class spell list as text — shared by the CLI print and the MCP
-/// `spells` tool.
+/// `spells` tool. With SUBCLASS, expanded-table spells ride the list
+/// (XGE: they "count as <class> spells for you") and are flagged `*`.
 pub fn spells_text(
     c: &Corpus,
     class: &str,
     max_level: Option<i64>,
     exclude: &[String],
+    subclass: Option<&str>,
 ) -> anyhow::Result<String> {
     use std::fmt::Write as _;
     anyhow::ensure!(c.class(class).is_some(), "corpus has no class {class:?}");
@@ -197,7 +200,7 @@ pub fn spells_text(
     let mut out = String::new();
     for lvl in 0..=top {
         let mut list: Vec<_> = c
-            .class_spell_list(class, lvl)
+            .class_spell_list_with_expanded(class, subclass, lvl)
             .into_iter()
             .filter(|s| !excluded(s))
             .collect();
@@ -213,10 +216,131 @@ pub fn spells_text(
                 (false, true) => " (ritual)",
                 _ => "",
             };
-            writeln!(out, "  {:<30} {}{flags}", s.index, s.name)?;
+            let table = if subclass.is_some()
+                && !c
+                    .class_spell_list(class, lvl)
+                    .iter()
+                    .any(|x| x.index == s.index)
+            {
+                " *"
+            } else {
+                ""
+            };
+            writeln!(out, "  {:<30} {}{flags}{table}", s.index, s.name)?;
         }
     }
     Ok(out)
+}
+
+/// Dump every choice prompt a BuildSpec must answer for one row:
+/// class starting-equipment + proficiency prompts, race ability/skill
+/// options, background language options — with the exact candidate
+/// indexes the spec's `choices` arrays must name.
+pub fn prompts(c: &Corpus, index: &str) -> anyhow::Result<()> {
+    use std::fmt::Write as _;
+    let hit = |s: &str| s.eq_ignore_ascii_case(index);
+    let mut out = String::new();
+    let mut found = false;
+    if let Some(cl) = c.classes.iter().find(|x| hit(&x.index) || hit(&x.name)) {
+        found = true;
+        writeln!(out, "class {} — starting equipment prompts:", cl.name)?;
+        for o in &cl.starting_equipment_options {
+            dump_choice(&mut out, o);
+        }
+        writeln!(out, "proficiency prompts:")?;
+        for o in &cl.proficiency_choices {
+            dump_choice(&mut out, o);
+        }
+    }
+    if let Some(r) = c.races.iter().find(|x| hit(&x.index) || hit(&x.name)) {
+        found = true;
+        writeln!(out, "race {}:", r.name)?;
+        if let Some(a) = &r.ability_bonus_options {
+            let opts: Vec<String> = a
+                .from
+                .options
+                .iter()
+                .map(|o| o.ability_score.index.clone())
+                .collect();
+            writeln!(
+                out,
+                "  ability bonuses (choose {}): {}",
+                a.choose,
+                opts.join(", ")
+            )?;
+        }
+        if let Some(s) = &r.skill_options {
+            let cands = s.candidates();
+            let opts: Vec<String> = cands
+                .iter()
+                .map(|x| format!("{} ({})", x.name, x.index))
+                .collect();
+            writeln!(out, "  skills (choose {}): {}", s.choose, opts.join(", "))?;
+        }
+    }
+    if let Some(b) = c.backgrounds.iter().find(|x| hit(&x.index) || hit(&x.name)) {
+        found = true;
+        writeln!(out, "background {}:", b.name)?;
+        let prof: Vec<String> = b
+            .starting_proficiencies
+            .iter()
+            .map(|p| p.index.clone())
+            .collect();
+        if !prof.is_empty() {
+            writeln!(out, "  fixed proficiencies: {}", prof.join(", "))?;
+        }
+        if let Some(l) = &b.language_options {
+            let opts: Vec<String> = l
+                .from
+                .as_ref()
+                .map(|set| {
+                    blackletter_types::database::options::ChoiceOption {
+                        desc: String::new(),
+                        choose: l.choose,
+                        kind: "languages".into(),
+                        from: Some(set.clone()),
+                    }
+                    .candidates()
+                    .iter()
+                    .map(|x| x.index.clone())
+                    .collect()
+                })
+                .unwrap_or_default();
+            if opts.is_empty() {
+                writeln!(out, "  languages (choose {}): any known language", l.choose)?;
+            } else {
+                writeln!(
+                    out,
+                    "  languages (choose {}): {}",
+                    l.choose,
+                    opts.join(", ")
+                )?;
+            }
+        }
+    }
+    anyhow::ensure!(
+        found,
+        "corpus has no class, race, or background matching {index:?}"
+    );
+    print!("{out}");
+    Ok(())
+}
+
+fn dump_choice(out: &mut String, o: &blackletter_types::database::options::ChoiceOption) {
+    use std::fmt::Write as _;
+    let cands = o.candidates();
+    writeln!(out, "  {:?} (choose {})", o.desc, o.choose).unwrap();
+    let opts: Vec<String> = cands
+        .iter()
+        .map(|x| {
+            if x.quantity > 1 {
+                format!("{} ({} x{})", x.name, x.index, x.quantity)
+            } else {
+                format!("{} ({})", x.name, x.index)
+            }
+        })
+        .collect();
+    writeln!(out, "    options: {}", opts.join(", ")).unwrap();
 }
 
 pub fn skills(c: &Corpus, class: &str) -> anyhow::Result<()> {

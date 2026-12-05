@@ -431,3 +431,35 @@ build-verified. Expect `scores` pins must include the spec's
 `ability_bonuses` (ledger verify adds `mods.score_bonus` on top of
 the sheet's base+bonus).
 
+
+## Web-builds arc (2026-12-05, suite 78/78)
+
+14 `web_*` specs (tabletop-builds Genie/Celestial/PsiWarrior/RuneKnight/
+Soulknife/Bladesinger/BattleSmith/Alchemist/Drunken/AstralSelf/Creation/
+Stars/Grave/Order clerics-monks-sorcerers) built 1→20, meters pinned.
+
+1. **Meter scaling is data, not code** — `Meter` gained `pb_multiple`
+   (Blade Song/Giant's Might = PB×2, Psionic Power = PB×2) and
+   `scale_offset` (Healing Light = warlock level + 1); `level_scaled`
+   now matches the SUBCLASS index too, not just the class. New
+   subclass resources need only pack rows.
+2. **Expanded-table eligibility, engine-wide** — the gap: known-pick
+   and Mystic Arcanum validation checked the bare CLASS list, so
+   Genie's Wish (and any expanded-table spell for any subclass) was
+   rejected. Fixed with one `Corpus::class_spell_list_with_expanded`
+   helper used by every spell-eligibility check (XGE: expanded spells
+   "count as <class> spells for you"). No per-subclass patches.
+   Mystic Arcanum picks now also validate in `validate_spec` (all
+   spec errors report in one pass, not mid-executor).
+3. **CLI ergonomics** (this arc):
+   - `prompts <class|race|background>` — dumps every choice prompt a
+     spec must answer, with exact candidate indexes (equipment prompts
+     were only discoverable by failing builds before).
+   - `spells <class> --subclass <sub>` — folds the expanded table into
+     the listing, table-only entries flagged `*` (MCP `spells` tool
+     gained the same `subclass` arg).
+   - `build --write-expect` — snapshot the built sheet into the
+     suite's expect format next to the spec (regression-pin
+     generation; multiclass same-level stacks omit the levels block).
+   - `build --json-summary` — stdout is EXACTLY the snapshot JSON
+     (dump/progress to stderr), directly pipeable.

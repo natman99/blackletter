@@ -72,6 +72,15 @@ enum Command {
         /// With --suite: dump each built sheet.
         #[arg(long)]
         verbose: bool,
+        /// After a successful build, write a <stem>-expect.json next
+        /// to the SPEC pinning the sheet (hp/ac/scores/languages/
+        /// spells/meters/per-level grants) in the suite's expect
+        /// format — regression-pin generation.
+        #[arg(long, conflicts_with = "suite")]
+        write_expect: bool,
+        /// Print the same snapshot JSON (see --write-expect) to stdout.
+        #[arg(long)]
+        json_summary: bool,
     },
     /// Print the level-by-level grant ledger of a character sheet.
     Ledger {
@@ -106,9 +115,26 @@ enum Command {
         /// repeated) — dedupes the list against already-picked spells.
         #[arg(long, value_delimiter = ',')]
         exclude: Vec<String>,
+        /// Fold this subclass's expanded table into the list (XGE:
+        /// expanded spells count as class spells for you; table-only
+        /// entries are flagged `*`).
+        #[arg(long)]
+        subclass: Option<String>,
         #[arg(long)]
         pack: Vec<PathBuf>,
         /// House-rules JSON files, applied over the packs in order.
+        #[arg(long)]
+        overrides: Vec<PathBuf>,
+    },
+    /// List the choice prompts a BuildSpec must answer for a class,
+    /// race, or background: starting-equipment and proficiency prompts
+    /// with their exact candidate indexes, race ability/skill options,
+    /// background languages. INDEX matches class/race/background
+    /// indexes or names.
+    Prompts {
+        index: String,
+        #[arg(long)]
+        pack: Vec<PathBuf>,
         #[arg(long)]
         overrides: Vec<PathBuf>,
     },
@@ -223,17 +249,23 @@ fn main() -> anyhow::Result<()> {
             expect,
             suite,
             verbose,
+            write_expect,
+            json_summary,
         } => {
             if suite {
                 suite::run(&spec, &pack, &overrides, seed, verbose)
             } else {
                 build_cmd::run(
                     &spec,
-                    out.as_deref(),
-                    &pack,
-                    &overrides,
-                    seed,
-                    expect.as_deref(),
+                    &build_cmd::BuildFlags {
+                        out: out.as_deref(),
+                        packs: &pack,
+                        overrides: &overrides,
+                        seed,
+                        expect: expect.as_deref(),
+                        write_expect,
+                        json_summary,
+                    },
                 )
             }
         }
@@ -281,11 +313,20 @@ fn main() -> anyhow::Result<()> {
             class,
             level,
             exclude,
+            subclass,
             pack,
             overrides,
         } => {
             let corpus = suite::load_corpus(&pack, &overrides)?;
-            query::spells(&corpus, &class, level, &exclude)
+            query::spells(&corpus, &class, level, &exclude, subclass.as_deref())
+        }
+        Command::Prompts {
+            index,
+            pack,
+            overrides,
+        } => {
+            let corpus = suite::load_corpus(&pack, &overrides)?;
+            query::prompts(&corpus, &index)
         }
         Command::Skills {
             class,

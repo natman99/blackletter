@@ -269,6 +269,92 @@ pub fn parse_expect(text: &str) -> anyhow::Result<Expect> {
     Ok(serde_json::from_str(text)?)
 }
 
+/// Snapshot a built sheet into the EXPECT file format: every field
+/// `verify` reads, pinned to the sheet's current values. Feeds
+/// `build --write-expect` (regression pin generation) and
+/// `build --json-summary` (machine-readable build outcome).
+#[must_use]
+pub fn snapshot(c: &Character) -> serde_json::Value {
+    use serde_json::{Map, Value, json};
+    let mods = c.modifiers();
+    let scores: Map<String, Value> = Score::ALL
+        .iter()
+        .map(|s| {
+            (
+                score_name(*s).to_string(),
+                json!(c.ability_scores.get(s).get() + mods.score_bonus(*s)),
+            )
+        })
+        .collect();
+    let meters: Map<String, Value> = c
+        .meters
+        .meters
+        .iter()
+        .map(|(k, m)| (k.clone(), json!(m.slot_number)))
+        .collect();
+    let mut spells: Vec<String> = c.spells.spells.keys().cloned().collect();
+    spells.sort();
+    let languages: Vec<String> = c
+        .languages
+        .languages
+        .iter()
+        .map(|l| l.to_string())
+        .collect();
+    // Expect.levels is keyed by level, so multiclass stacks that grant
+    // at the same character level twice cannot round-trip — omit the
+    // per-level block for those (hp/spells/meters pins still land).
+    let levels_unique = {
+        let mut lv: Vec<i64> = c.level_grants.iter().map(|g| g.level).collect();
+        lv.sort();
+        let n = lv.len();
+        lv.dedup();
+        lv.len() == n
+    };
+    let mut obj = Map::new();
+    obj.insert("hp_total".into(), json!(c.health.max));
+    obj.insert("ac_total".into(), json!(c.armor_class_total()));
+    obj.insert(
+        "subclass".into(),
+        json!(
+            c.classes
+                .classes
+                .first()
+                .map(|cl| cl.subclass.clone())
+                .unwrap_or_default()
+        ),
+    );
+    obj.insert("scores".into(), Value::Object(scores));
+    obj.insert("languages".into(), json!(languages));
+    obj.insert("spells".into(), json!(spells));
+    obj.insert("meters".into(), Value::Object(meters));
+    if levels_unique {
+        let levels: Map<String, Value> = c
+            .level_grants
+            .iter()
+            .map(|g| {
+                let asi: Map<String, Value> = g
+                    .deltas
+                    .iter()
+                    .map(|(s, n)| (score_name(*s).to_string(), json!(n)))
+                    .collect();
+                (
+                    g.level.to_string(),
+                    json!({
+                        "class_pos": g.class_pos,
+                        "features": g.feature_names,
+                        "subclass_features": g.subclass_feature_names,
+                        "feat": g.feat,
+                        "asi": asi,
+                        "hp": g.hp,
+                    }),
+                )
+            })
+            .collect();
+        obj.insert("levels".into(), Value::Object(levels));
+    }
+    Value::Object(obj)
+}
+
 /// Run the diff and bail with the mismatch list when non-empty.
 pub fn verify(c: &Character, e: &Expect) -> anyhow::Result<()> {
     let bad = diff(c, e);
