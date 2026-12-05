@@ -69,8 +69,30 @@ pub fn run(
         .collect();
     anyhow::ensure!(!specs.is_empty(), "no *.json specs in {dir:?}");
     specs.sort();
+    // Expectation files must match a spec's `<stem>-expect.json` slot or
+    // they are never read — a silent skip is worse than a failure (the
+    // web_* family once went unchecked for weeks over a naming drift).
+    let expected_names: std::collections::BTreeSet<String> = specs
+        .iter()
+        .map(|s| {
+            let stem = s.file_stem().map(|x| x.to_string_lossy().to_string());
+            format!("{}-expect.json", stem.unwrap_or_default())
+        })
+        .collect();
+    let orphans: Vec<String> = fs::read_dir(dir)?
+        .filter_map(|e| {
+            let pb = e.ok()?.path();
+            let name = pb.file_name()?.to_string_lossy().to_string();
+            (name.ends_with("-expect.json") && !expected_names.contains(&name))
+                .then_some(name)
+        })
+        .collect();
     let corpus = load_corpus(packs, overrides)?;
     let mut failures = 0;
+    for orphan in &orphans {
+        println!("FAIL orphan expectation {orphan}: no spec claims it");
+        failures += 1;
+    }
     for spec_path in &specs {
         let stem = spec_path
             .file_stem()
