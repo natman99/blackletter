@@ -101,6 +101,16 @@ pub struct Expect {
     /// bonus feats (spec.feats, e.g. a variant human's level-1 feat).
     #[serde(default)]
     pub feats: Vec<String>,
+    /// Skill names that MUST all appear on the sheet (subset check) —
+    /// pins class/race/background skill grants, incl. trait prompts
+    /// like the half-elf's Skill Versatility.
+    #[serde(default)]
+    pub skills: Vec<String>,
+    /// Specific weapon/tool proficiency names that MUST all appear on
+    /// the sheet (subset check) — pins trait prompts like the dwarf's
+    /// Tool Proficiency, and weapon-training traits.
+    #[serde(default)]
+    pub proficiencies: Vec<String>,
     /// Meter name -> exact slot count the finished sheet must have
     /// (e.g. {"Sorcery Point": 5}) — pins resource-pool grants and
     /// their scaling against regression.
@@ -200,6 +210,36 @@ pub fn diff(c: &Character, e: &Expect) -> Vec<String> {
             bad.push(format!(
                 "feats: {want:?} missing (sheet has {:?})",
                 c.feats.iter().map(|f| f.name.as_str()).collect::<Vec<_>>()
+            ));
+        }
+    }
+    for want in &e.skills {
+        if !c
+            .skills
+            .proficiencies
+            .iter()
+            .any(|s| s.to_string().eq_ignore_ascii_case(want))
+        {
+            bad.push(format!(
+                "skills: {want:?} missing (sheet has {:?})",
+                c.skills
+                    .proficiencies
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect::<Vec<_>>()
+            ));
+        }
+    }
+    for want in &e.proficiencies {
+        if !c
+            .proficiencies
+            .specific
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(want))
+        {
+            bad.push(format!(
+                "proficiencies: {want:?} missing (sheet has {:?})",
+                c.proficiencies.specific.iter().collect::<Vec<_>>()
             ));
         }
     }
@@ -342,6 +382,18 @@ pub fn snapshot(c: &Character) -> serde_json::Value {
     let mut feat_names: Vec<&str> = c.feats.iter().map(|f| f.name.as_str()).collect();
     feat_names.sort_unstable();
     obj.insert("feats".into(), json!(feat_names));
+    let mut skill_names: Vec<String> = c
+        .skills
+        .proficiencies
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    skill_names.sort();
+    obj.insert("skills".into(), json!(skill_names));
+    obj.insert(
+        "proficiencies".into(),
+        json!(c.proficiencies.specific.iter().collect::<Vec<_>>()),
+    );
     obj.insert("meters".into(), Value::Object(meters));
     if levels_unique {
         let levels: Map<String, Value> = c

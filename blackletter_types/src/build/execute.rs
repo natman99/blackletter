@@ -253,8 +253,12 @@ pub fn spec_to_draft(corpus: &Corpus, spec: &BuildSpec) -> anyhow::Result<Draft>
     for opt in &class.proficiency_choices {
         let cands = opt.candidates();
         let mut chosen = Vec::new();
+        let need = usize::try_from(opt.choose).unwrap_or(0);
         for entry in &mut pool {
-            if entry.1 {
+            // Cap at `need`: a pick that also fits a later trait
+            // prompt (Skill Versatility draws from ALL skills) must
+            // stay in the pool for that prompt.
+            if entry.1 || chosen.len() == need {
                 continue;
             }
             if let Some(ci) = cands.iter().position(|c| cand_match(c, entry.0)) {
@@ -262,11 +266,42 @@ pub fn spec_to_draft(corpus: &Corpus, spec: &BuildSpec) -> anyhow::Result<Draft>
                 chosen.push(ci);
             }
         }
-        let need = usize::try_from(opt.choose).unwrap_or(0);
         if chosen.len() != need {
             bail!(
                 "{} proficiency prompt \"{}\" (choose {need}) got {} pick(s); skills: {:?}, tools: {:?}; options: {}",
                 class.name,
+                opt.desc,
+                chosen.len(),
+                spec.choices.skills,
+                spec.choices.tools,
+                cands
+                    .iter()
+                    .map(|c| format!("{} ({})", c.name, c.index))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
+        d.choices.push(chosen);
+    }
+    // Trait proficiency prompts (half-elf's Skill Versatility, dwarf's
+    // Tool Proficiency) draw from the same skill/tool pool, after the
+    // class prompts in `draft.choices` order.
+    for opt in &super::trait_proficiency_prompts(corpus, Some(&race.index), d.subrace.as_deref()) {
+        let cands = opt.candidates();
+        let mut chosen = Vec::new();
+        let need = usize::try_from(opt.choose).unwrap_or(0);
+        for entry in &mut pool {
+            if entry.1 || chosen.len() == need {
+                continue;
+            }
+            if let Some(ci) = cands.iter().position(|c| cand_match(c, entry.0)) {
+                entry.1 = true;
+                chosen.push(ci);
+            }
+        }
+        if chosen.len() != need {
+            bail!(
+                "trait proficiency prompt \"{}\" (choose {need}) got {} pick(s); skills: {:?}, tools: {:?}; options: {}",
                 opt.desc,
                 chosen.len(),
                 spec.choices.skills,
@@ -348,12 +383,16 @@ pub fn spec_from_draft(corpus: &Corpus, draft: &Draft) -> Option<BuildSpec> {
     }
     spec.choices.ability_bonuses = draft.ability_bonuses.clone();
     // Draft.choices mirrors the wizard's pending_options order:
-    // equipment prompts first, then proficiency prompts.
+    // equipment prompts first, then class proficiency prompts, then
+    // trait proficiency prompts.
     let equip_n = class.starting_equipment_options.len();
+    let trait_prompts =
+        super::trait_proficiency_prompts(corpus, draft.race.as_deref(), draft.subrace.as_deref());
     for (oi, opt) in class
         .starting_equipment_options
         .iter()
         .chain(class.proficiency_choices.iter())
+        .chain(trait_prompts.iter())
         .enumerate()
     {
         let cands = opt.candidates();
@@ -515,6 +554,19 @@ pub fn spec_from_sheet(corpus: &Corpus, c: &Character) -> Option<BuildSpec> {
             let cn = norm(&cand.name);
             // Skills and tools pool together in the resolver and route
             // by prompt membership, so one bucket carries both.
+            if free_skills.iter().any(|sk| *sk == ci || *sk == cn) {
+                spec.choices.skills.push(cand.index.clone());
+            }
+        }
+    }
+    for opt in &super::trait_proficiency_prompts(
+        corpus,
+        Some(&race_row.index),
+        sub.map(|s| s.index.as_str()),
+    ) {
+        for cand in opt.candidates() {
+            let ci = norm(&cand.index);
+            let cn = norm(&cand.name);
             if free_skills.iter().any(|sk| *sk == ci || *sk == cn) {
                 spec.choices.skills.push(cand.index.clone());
             }
@@ -2686,11 +2738,26 @@ mod tests {
         }"#,
         );
         let c = execute_build(&test_corpus(), &s, None).expect("builds");
-        assert!(c.spells.spells.contains_key("Thaumaturgy"), "thaumaturgy at will");
-        assert!(c.meters.meters.get("Thaumaturgy").is_none(), "at-will: no meter");
-        assert!(c.spells.spells.contains_key("Hellish Rebuke"), "level 3 grant at level 3");
-        assert_eq!(c.meters.meters.get("Hellish Rebuke").map(|m| m.slot_number), Some(1));
-        assert!(!c.spells.spells.contains_key("Fireball"), "level 5 grant not at level 3");
+        assert!(
+            c.spells.spells.contains_key("Thaumaturgy"),
+            "thaumaturgy at will"
+        );
+        assert!(
+            c.meters.meters.get("Thaumaturgy").is_none(),
+            "at-will: no meter"
+        );
+        assert!(
+            c.spells.spells.contains_key("Hellish Rebuke"),
+            "level 3 grant at level 3"
+        );
+        assert_eq!(
+            c.meters.meters.get("Hellish Rebuke").map(|m| m.slot_number),
+            Some(1)
+        );
+        assert!(
+            !c.spells.spells.contains_key("Fireball"),
+            "level 5 grant not at level 3"
+        );
 
         let s2 = spec(
             r#"{
@@ -2741,21 +2808,52 @@ mod tests {
         }
         assert!(c.spend_spell_slot(1), "one 1st-level slot");
         assert!(c.spend_spell_slot(2), "one 2nd-level slot");
-        c.meters.meters.get_mut("Hellish Rebuke").expect("racial meter").spend();
+        c.meters
+            .meters
+            .get_mut("Hellish Rebuke")
+            .expect("racial meter")
+            .spend();
 
         c.short_rest();
-        assert_eq!(c.meters.meters.get("spell_slot_1").map(|m| m.spent), Some(1));
-        assert_eq!(c.meters.meters.get("Hellish Rebuke").map(|m| m.spent), Some(1));
-        assert_eq!(c.classes.classes[0].healing_die_remaining, 1, "short rest spends no dice");
-        assert_eq!(c.health.current, 29, "the rest itself heals nothing (5 + 4 dice x 6)");
+        assert_eq!(
+            c.meters.meters.get("spell_slot_1").map(|m| m.spent),
+            Some(1)
+        );
+        assert_eq!(
+            c.meters.meters.get("Hellish Rebuke").map(|m| m.spent),
+            Some(1)
+        );
+        assert_eq!(
+            c.classes.classes[0].healing_die_remaining, 1,
+            "short rest spends no dice"
+        );
+        assert_eq!(
+            c.health.current, 29,
+            "the rest itself heals nothing (5 + 4 dice x 6)"
+        );
 
         c.long_rest();
         assert_eq!(c.health.current, c.health.max, "long rest heals to max");
-        assert_eq!(c.classes.classes[0].healing_die_remaining, 4, "4 spent of 5 regain 3 -> 1 still spent");
-        assert_eq!(c.meters.meters.get("spell_slot_1").map(|m| m.spent), Some(0));
-        assert_eq!(c.meters.meters.get("spell_slot_2").map(|m| m.spent), Some(0));
-        assert_eq!(c.meters.meters.get("spell_slot_3").map(|m| m.slot_number), Some(2));
-        assert_eq!(c.meters.meters.get("Hellish Rebuke").map(|m| m.spent), Some(0));
+        assert_eq!(
+            c.classes.classes[0].healing_die_remaining, 4,
+            "4 spent of 5 regain 3 -> 1 still spent"
+        );
+        assert_eq!(
+            c.meters.meters.get("spell_slot_1").map(|m| m.spent),
+            Some(0)
+        );
+        assert_eq!(
+            c.meters.meters.get("spell_slot_2").map(|m| m.spent),
+            Some(0)
+        );
+        assert_eq!(
+            c.meters.meters.get("spell_slot_3").map(|m| m.slot_number),
+            Some(2)
+        );
+        assert_eq!(
+            c.meters.meters.get("Hellish Rebuke").map(|m| m.spent),
+            Some(0)
+        );
     }
 
     #[test]
@@ -2778,7 +2876,11 @@ mod tests {
         let mut c = execute_build(&test_corpus(), &s, None).expect("builds");
         let surge = "Action Surge (1 use)";
         for name in [surge] {
-            assert!(c.meters.meters.contains_key(name), "meter {name} missing: {:?}", c.meters.meters.keys());
+            assert!(
+                c.meters.meters.contains_key(name),
+                "meter {name} missing: {:?}",
+                c.meters.meters.keys()
+            );
             let m = c.meters.meters.get_mut(name).expect("meter");
             while m.check() {
                 m.spend();
@@ -2787,7 +2889,11 @@ mod tests {
         }
         c.short_rest();
         for name in [surge] {
-            assert_eq!(c.meters.meters.get(name).map(|m| m.spent), Some(0), "{name} back");
+            assert_eq!(
+                c.meters.meters.get(name).map(|m| m.spent),
+                Some(0),
+                "{name} back"
+            );
         }
     }
 
@@ -2812,15 +2918,36 @@ mod tests {
         }"#,
         );
         let mut c = execute_build(&corpus, &s, None).expect("builds");
-        assert!(!c.spells.spells.contains_key("Hellish Rebuke"), "not at level 2");
+        assert!(
+            !c.spells.spells.contains_key("Hellish Rebuke"),
+            "not at level 2"
+        );
 
         let con_mod = c.ability_modifier_for(Score::Con);
-        let plan = crate::sheet::levelup::plan_level_up(&corpus, &c.classes.classes[0].class, 2, Some("draconic"), con_mod)
-            .expect("plan for level 3");
-        assert!(c.apply_level_up(0, &plan, plan.hp_fixed, &[], None), "apply level 3");
+        let plan = crate::sheet::levelup::plan_level_up(
+            &corpus,
+            &c.classes.classes[0].class,
+            2,
+            Some("draconic"),
+            con_mod,
+        )
+        .expect("plan for level 3");
+        assert!(
+            c.apply_level_up(0, &plan, plan.hp_fixed, &[], None),
+            "apply level 3"
+        );
         crate::build::refresh_racial_trait_grants(&corpus, &mut c);
-        assert!(c.spells.spells.contains_key("Hellish Rebuke"), "level 3 opens the grant");
-        assert_eq!(c.meters.meters.get("Hellish Rebuke").map(|m| (m.slot_number, m.spent)), Some((1, 0)));
+        assert!(
+            c.spells.spells.contains_key("Hellish Rebuke"),
+            "level 3 opens the grant"
+        );
+        assert_eq!(
+            c.meters
+                .meters
+                .get("Hellish Rebuke")
+                .map(|m| (m.slot_number, m.spent)),
+            Some((1, 0))
+        );
 
         // Stepper level-down (GUI change_level): decrement, revoke the
         // ledger entry, resync.
@@ -2830,15 +2957,34 @@ mod tests {
         // The pool is pruned while its character-level prereq doesn't
         // hold (correct); the spell itself is ledger-untracked and
         // stays on the sheet — pre-existing edge, noted in the ledger.
-        assert!(c.meters.meters.get("Hellish Rebuke").is_none(), "pool pruned below prereq");
+        assert!(
+            c.meters.meters.get("Hellish Rebuke").is_none(),
+            "pool pruned below prereq"
+        );
 
         // And back up: the refresh pass must not duplicate or
         // double-charge the racial pool.
-        let plan = crate::sheet::levelup::plan_level_up(&corpus, &c.classes.classes[0].class, 2, Some("draconic"), con_mod)
-            .expect("plan for level 3 again");
-        assert!(c.apply_level_up(0, &plan, plan.hp_fixed, &[], None), "re-apply level 3");
+        let plan = crate::sheet::levelup::plan_level_up(
+            &corpus,
+            &c.classes.classes[0].class,
+            2,
+            Some("draconic"),
+            con_mod,
+        )
+        .expect("plan for level 3 again");
+        assert!(
+            c.apply_level_up(0, &plan, plan.hp_fixed, &[], None),
+            "re-apply level 3"
+        );
         crate::build::refresh_racial_trait_grants(&corpus, &mut c);
-        assert_eq!(c.meters.meters.get("Hellish Rebuke").map(|m| (m.slot_number, m.spent)), Some((1, 0)), "exactly one charge, unspent");
+        assert_eq!(
+            c.meters
+                .meters
+                .get("Hellish Rebuke")
+                .map(|m| (m.slot_number, m.spent)),
+            Some((1, 0)),
+            "exactly one charge, unspent"
+        );
         assert_eq!(c.classes.classes[0].get_level(), 3);
     }
 }

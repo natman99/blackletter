@@ -198,6 +198,11 @@ impl WizardView {
         };
         let mut opts = db.starting_equipment_options.clone();
         opts.extend(db.proficiency_choices.clone());
+        opts.extend(blackletter_types::build::trait_proficiency_prompts(
+            &self.corpus,
+            self.draft.race.as_deref(),
+            self.draft.subrace.as_deref(),
+        ));
         opts
     }
 

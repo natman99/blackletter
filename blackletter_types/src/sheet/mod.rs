@@ -199,9 +199,7 @@ fn meter_tier(name: &str) -> Option<(&str, u32)> {
     }
     let open = name.rfind(" (")?;
     let tail = &name[open + 2..name.len() - 1];
-    let (num, word) = tail
-        .split_once(' ')
-        .or_else(|| tail.split_once('/'))?;
+    let (num, word) = tail.split_once(' ').or_else(|| tail.split_once('/'))?;
     if !matches!(word, "use" | "uses" | "rest") {
         return None;
     }
@@ -952,8 +950,7 @@ impl Character {
                 // go (a level-14 warlock has 3x5th, not a museum of
                 // pact_slot_1..pact_slot_5).
                 self.meters.meters.retain(|mname, _| {
-                    !mname.starts_with("pact_slot_")
-                        || mname == &format!("pact_slot_{level}")
+                    !mname.starts_with("pact_slot_") || mname == &format!("pact_slot_{level}")
                 });
             }
             None => {
@@ -1213,10 +1210,7 @@ impl Character {
                 // modifier, minimum one use.
                 count = self.ability_modifier_for(score).max(1) as u32;
             }
-            if grant.pb_scaled
-                || grant.level_scaled.is_some()
-                || grant.ability_scaled.is_some()
-            {
+            if grant.pb_scaled || grant.level_scaled.is_some() || grant.ability_scaled.is_some() {
                 count = (count as i64 + grant.scale_offset as i64).max(0) as u32;
             }
             match best.get(grant.name.as_str()) {
@@ -1255,12 +1249,14 @@ impl Character {
                     let e = best.entry(base.to_string()).or_insert((0, false));
                     e.0 = e.0.max(tier);
                 }
-                None if self.meters.meters.keys().any(|k| {
-                    meter_tier(k).is_some_and(|(b, _)| b == name.as_str())
-                }) => {
-                    let scaled = m.pb_scaled
-                        || m.level_scaled.is_some()
-                        || !m.scale_table.is_empty();
+                None if self
+                    .meters
+                    .meters
+                    .keys()
+                    .any(|k| meter_tier(k).is_some_and(|(b, _)| b == name.as_str())) =>
+                {
+                    let scaled =
+                        m.pb_scaled || m.level_scaled.is_some() || !m.scale_table.is_empty();
                     if scaled {
                         let e = best.entry(name.clone()).or_insert((0, false));
                         e.1 = true;
@@ -1283,9 +1279,7 @@ impl Character {
             None => {
                 // Drop a plain-name duplicate when a tiered sibling won.
                 !best.contains_key(name)
-                    || (m.pb_scaled
-                        || m.level_scaled.is_some()
-                        || !m.scale_table.is_empty())
+                    || (m.pb_scaled || m.level_scaled.is_some() || !m.scale_table.is_empty())
             }
         });
     }
@@ -2544,11 +2538,25 @@ mod tests {
             source: None,
             effects: vec![crate::feature::Effect::Meter(meter)],
         });
-        assert_eq!(c.meters.meters.get("Bardic Inspiration").unwrap().slot_number, 3);
+        assert_eq!(
+            c.meters
+                .meters
+                .get("Bardic Inspiration")
+                .unwrap()
+                .slot_number,
+            3
+        );
         // Minimum one use even with a negative modifier.
         c.ability_scores.get_mut(&Score::Cha).base = 8;
         c.sync_grant_meters();
-        assert_eq!(c.meters.meters.get("Bardic Inspiration").unwrap().slot_number, 1);
+        assert_eq!(
+            c.meters
+                .meters
+                .get("Bardic Inspiration")
+                .unwrap()
+                .slot_number,
+            1
+        );
     }
 
     #[test]
@@ -2637,9 +2645,15 @@ mod tests {
             c
         };
         let a = mk(&cleric_cd, &paladin_cd);
-        assert_eq!(a.meters.meters.get("Channel Divinity").unwrap().slot_number, 2);
+        assert_eq!(
+            a.meters.meters.get("Channel Divinity").unwrap().slot_number,
+            2
+        );
         let b = mk(&paladin_cd, &cleric_cd);
-        assert_eq!(b.meters.meters.get("Channel Divinity").unwrap().slot_number, 2);
+        assert_eq!(
+            b.meters.meters.get("Channel Divinity").unwrap().slot_number,
+            2
+        );
         // Paladin 10 / cleric 1: the paladin tier owns the pool.
         let mut c = Character::new(
             "Test".into(),
@@ -2668,7 +2682,10 @@ mod tests {
         c.add_feature(paladin_cd());
         c.add_feature(cleric_cd());
         c.sync_grant_meters();
-        assert_eq!(c.meters.meters.get("Channel Divinity").unwrap().slot_number, 2);
+        assert_eq!(
+            c.meters.meters.get("Channel Divinity").unwrap().slot_number,
+            2
+        );
     }
 
     #[test]
@@ -2689,7 +2706,10 @@ mod tests {
             ClassType::Fighter,
             AbilityScores::default(),
         );
-        for (name, uses) in [("Combat Superiority (4 uses)", 4), ("Combat Superiority (5 uses)", 5)] {
+        for (name, uses) in [
+            ("Combat Superiority (4 uses)", 4),
+            ("Combat Superiority (5 uses)", 5),
+        ] {
             c.add_feature(crate::feature::Feature {
                 name: name.into(),
                 source: None,

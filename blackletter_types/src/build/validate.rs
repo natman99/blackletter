@@ -225,7 +225,10 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
             let need = usize::try_from(opt.choose).unwrap_or(0);
             let mut chosen = 0;
             for entry in &mut pool {
-                if entry.1 {
+                // Cap at `need`: a pick that also fits a later trait
+                // prompt (half-elf's Skill Versatility draws from ALL
+                // skills) must stay in the pool for that prompt.
+                if entry.1 || chosen == need {
                     continue;
                 }
                 if cands.iter().any(|c| cand_match(c, entry.0)) {
@@ -238,6 +241,45 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
                     "{} proficiency prompt {:?} (choose {need}) got {chosen} pick(s); \
                      skills: {:?}, tools: {:?}; options: {}",
                     class.name,
+                    opt.desc,
+                    spec.choices.skills,
+                    spec.choices.tools,
+                    cands
+                        .iter()
+                        .map(|c| format!("{} ({})", c.name, c.index))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ));
+            }
+        }
+        let sub_index = spec.subrace.as_deref().and_then(|want| {
+            corpus
+                .subraces
+                .iter()
+                .find(|s| s.index == want || s.name.eq_ignore_ascii_case(want))
+                .map(|s| s.index.clone())
+        });
+        for opt in &super::trait_proficiency_prompts(
+            corpus,
+            race.map(|r| r.index.as_str()),
+            sub_index.as_deref(),
+        ) {
+            let cands = opt.candidates();
+            let need = usize::try_from(opt.choose).unwrap_or(0);
+            let mut chosen = 0;
+            for entry in &mut pool {
+                if entry.1 || chosen == need {
+                    continue;
+                }
+                if cands.iter().any(|c| cand_match(c, entry.0)) {
+                    entry.1 = true;
+                    chosen += 1;
+                }
+            }
+            if chosen != need {
+                errs.push(format!(
+                    "trait proficiency prompt {:?} (choose {need}) got {chosen} pick(s); \
+                     skills: {:?}, tools: {:?}; options: {}",
                     opt.desc,
                     spec.choices.skills,
                     spec.choices.tools,

@@ -85,8 +85,7 @@ pub fn run(
         .filter_map(|e| {
             let pb = e.ok()?.path();
             let name = pb.file_name()?.to_string_lossy().to_string();
-            (name.ends_with("-expect.json") && !expected_names.contains(&name))
-                .then_some(name)
+            (name.ends_with("-expect.json") && !expected_names.contains(&name)).then_some(name)
         })
         .collect();
     let corpus = load_corpus(packs, overrides)?;
@@ -131,11 +130,8 @@ pub fn run(
                 // every expect from the current engine+pack state, in
                 // one corpus load instead of N spec invocations.
                 let p = spec_path.with_file_name(format!("{stem}-expect.json"));
-                fs::write(
-                    &p,
-                    serde_json::to_string_pretty(&ledger::snapshot(&sheet))?,
-                )
-                .with_context(|| format!("writing {p:?}"))?;
+                fs::write(&p, serde_json::to_string_pretty(&ledger::snapshot(&sheet))?)
+                    .with_context(|| format!("writing {p:?}"))?;
             } else if expect_path.is_file() {
                 let text = fs::read_to_string(&expect_path)?;
                 if let Err(e) = ledger::verify(&sheet, &ledger::parse_expect(&text)?) {
@@ -175,8 +171,11 @@ pub fn run(
         let mut report = |label: &str,
                           all: std::collections::BTreeSet<&str>,
                           covered: &std::collections::BTreeSet<String>| {
-            let uncovered: Vec<&str> =
-                all.iter().copied().filter(|i| covered.get(*i).is_none()).collect();
+            let uncovered: Vec<&str> = all
+                .iter()
+                .copied()
+                .filter(|i| covered.get(*i).is_none())
+                .collect();
             println!(
                 "coverage: {label} {}/{} exercised",
                 all.len() - uncovered.len(),

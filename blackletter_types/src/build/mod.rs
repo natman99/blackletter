@@ -384,7 +384,8 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
         }
     }
 
-    // Class skill choices (e.g. wizard: 2 from Arcana..Religion).
+    // Class skill/tool choices (e.g. wizard: 2 from Arcana..Religion;
+    // monk: 3 artisan's tools).
     for (i, opt) in class_db.proficiency_choices.iter().enumerate() {
         let Some(selected) = draft.choices.get(choice_index_for(class_db, i, true)) else {
             continue;
@@ -394,11 +395,26 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
             let Some(cand) = cands.get(*ci_idx) else {
                 continue;
             };
-            if let Some(name) = cand.index.strip_prefix("skill-")
-                && let Ok(skill) = name.parse::<Skill>()
-            {
-                c.skills.proficiencies.insert(skill);
-            }
+            apply_choice_candidate(&mut c, &cand.index);
+        }
+    }
+
+    // Trait proficiency prompts (half-elf's Skill Versatility, dwarf's
+    // Tool Proficiency): same machinery, occupying `draft.choices`
+    // immediately after the class proficiency prompts.
+    let trait_prompts =
+        trait_proficiency_prompts(corpus, draft.race.as_deref(), draft.subrace.as_deref());
+    let prof_base = class_db.starting_equipment_options.len() + class_db.proficiency_choices.len();
+    for (i, opt) in trait_prompts.iter().enumerate() {
+        let Some(selected) = draft.choices.get(prof_base + i) else {
+            continue;
+        };
+        let cands = opt.candidates();
+        for ci_idx in selected {
+            let Some(cand) = cands.get(*ci_idx) else {
+                continue;
+            };
+            apply_choice_candidate(&mut c, &cand.index);
         }
     }
 
@@ -466,6 +482,22 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
             opt.desc
         );
     }
+    let trait_prompts =
+        trait_proficiency_prompts(corpus, draft.race.as_deref(), draft.subrace.as_deref());
+    let prof_base = class_db.starting_equipment_options.len() + class_db.proficiency_choices.len();
+    for (i, opt) in trait_prompts.iter().enumerate() {
+        let have = draft
+            .choices
+            .get(prof_base + i)
+            .map(|s| opt.counted_selections(s))
+            .unwrap_or(0);
+        let need = usize::try_from(opt.choose).unwrap_or(0);
+        anyhow::ensure!(
+            have == need,
+            "unanswered choice: {} ({have}/{need})",
+            opt.desc
+        );
+    }
 
     // Starting spells (plan Task 5.1). Cantrips are always prepared;
     // known-caster picks land known-and-prepared; the wizard's picks go
@@ -522,6 +554,72 @@ pub(crate) fn choice_index_for(
     }
 }
 
+/// Trait-borne "choose X from Y" proficiency prompts (half-elf's Skill
+/// Versatility, dwarf's Tool Proficiency), in race-row then
+/// subrace-row order, converted to the unified `ChoiceOption` so the
+/// wizard, the spec resolver, and the executor treat them exactly like
+/// class prompts. They occupy `draft.choices` immediately after the
+/// class proficiency prompts.
+#[must_use]
+pub fn trait_proficiency_prompts(
+    corpus: &Corpus,
+    race: Option<&str>,
+    subrace: Option<&str>,
+) -> Vec<crate::database::options::ChoiceOption> {
+    let mut indexes: Vec<String> = Vec::new();
+    if let Some(r) = race.and_then(|r| corpus.race(r)) {
+        indexes.extend(r.traits.iter().map(|t| t.index.clone()));
+    }
+    if let Some(s) = subrace.and_then(|s| corpus.subrace(s)) {
+        indexes.extend(s.racial_traits.iter().map(|t| t.index.clone()));
+    }
+    let mut prompts = Vec::new();
+    for ti in indexes {
+        let Some(row) = corpus.traits.iter().find(|t| t.index == ti) else {
+            continue;
+        };
+        let Some(pc) = &row.proficiency_choices else {
+            continue;
+        };
+        prompts.push(crate::database::options::ChoiceOption {
+            desc: row.name.clone(),
+            choose: pc.choose,
+            kind: pc.type_field.clone(),
+            from: Some(crate::database::options::OptionSet {
+                set_type: pc.from.option_set_type.clone(),
+                options: pc
+                    .from
+                    .options
+                    .iter()
+                    .map(|o| crate::database::options::OptionItem {
+                        item_type: o.option_type.clone(),
+                        item: Some(crate::database::reference::Reference::new(
+                            &o.item.index,
+                            &o.item.name,
+                        )),
+                        ..Default::default()
+                    })
+                    .collect(),
+                equipment_category: None,
+            }),
+        });
+    }
+    prompts
+}
+
+/// Apply one chosen candidate from a proficiency prompt: skill refs
+/// land on the skills field, everything else (tools, weapons, armor)
+/// on the proficiency set.
+fn apply_choice_candidate(c: &mut Character, index: &str) {
+    if let Some(name) = index.strip_prefix("skill-")
+        && let Ok(skill) = name.parse::<Skill>()
+    {
+        c.skills.proficiencies.insert(skill);
+    } else {
+        c.proficiencies.add_index(index);
+    }
+}
+
 /// Level-gated spell grants from a trait row (infernal legacy, drow
 /// magic). Idempotent: spells already on the sheet are skipped. Gated
 /// spells (prereq > 1) get a 1/long-rest meter per the SRD's "once
@@ -538,7 +636,8 @@ fn grant_trait_spells(corpus: &Corpus, c: &mut Character, row: &crate::database:
                 continue;
             };
             if !c.spells.spells.contains_key(&db.name)
-                && let Ok(sheet_spell) = crate::sheet::spells::Spell::try_from_database(db.clone(), c)
+                && let Ok(sheet_spell) =
+                    crate::sheet::spells::Spell::try_from_database(db.clone(), c)
             {
                 c.spells.spells.insert(db.name.clone(), sheet_spell);
             }

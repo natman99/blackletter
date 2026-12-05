@@ -259,7 +259,15 @@ fn main() -> anyhow::Result<()> {
             coverage,
         } => {
             if suite {
-                suite::run(&spec, &pack, &overrides, seed, verbose, write_expect, coverage)
+                suite::run(
+                    &spec,
+                    &pack,
+                    &overrides,
+                    seed,
+                    verbose,
+                    write_expect,
+                    coverage,
+                )
             } else {
                 build_cmd::run(
                     &spec,
