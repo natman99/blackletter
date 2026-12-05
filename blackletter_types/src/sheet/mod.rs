@@ -1101,17 +1101,27 @@ impl Character {
             entry.pb_scaled = grant.pb_scaled;
             entry.level_scaled = grant.level_scaled.clone();
             if grant.pb_scaled {
-                entry.slot_number = self.skills.proficiency_bonus.max(0) as u32;
+                entry.slot_number = (self.skills.proficiency_bonus.max(0) as u32)
+                    .saturating_mul(grant.pb_multiple.max(1));
             } else if let Some(cls) = grant.level_scaled.as_deref() {
-                entry.slot_number = self
+                let levels: u32 = self
                     .classes
                     .classes
                     .iter()
-                    .filter(|c| c.class.index() == cls)
+                    .filter(|c| c.class.index() == cls || c.subclass == cls)
                     .map(|c| c.level.0.max(0) as u32)
                     .sum();
+                entry.slot_number = if levels > 0 {
+                    levels
+                } else {
+                    grant.slot_number
+                };
             } else {
                 entry.slot_number = grant.slot_number;
+            }
+            if grant.pb_scaled || grant.level_scaled.is_some() {
+                entry.slot_number =
+                    (entry.slot_number as i64 + grant.scale_offset as i64).max(0) as u32;
             }
             entry.spent = entry.spent.min(entry.slot_number);
         }
@@ -2333,6 +2343,72 @@ mod tests {
         });
         c.sync_grant_meters();
         assert_eq!(c.meters.meters.get("Sorcery Point").unwrap().slot_number, 5);
+    }
+
+    #[test]
+    fn grant_meters_pb_multiple_and_scale_offset() {
+        // "Twice your proficiency bonus" pools (Psionic Energy dice) use
+        // pb_multiple; `scale_offset` rides on top of either scaling mode
+        // (Healing Light's pool is 1 + levels).
+        use crate::sheet::meter::RestoreTime;
+        let mut c = Character::new(
+            "Test".into(),
+            5,
+            HitPoints {
+                current: 34,
+                max: 34,
+                level_bonus: 0,
+                bonus: 0,
+                health_bonus_applied: 0,
+            },
+            ClassType::Fighter,
+            AbilityScores::default(),
+        );
+        c.sync_proficiency_bonus();
+        let mut dice = Meter::new("Psionic Energy Die".into(), 0, RestoreTime::default());
+        dice.pb_scaled = true;
+        dice.pb_multiple = 2;
+        c.add_feature(crate::feature::Feature {
+            name: "Psionic Power".into(),
+            source: None,
+            effects: vec![crate::feature::Effect::Meter(dice)],
+        });
+        // Level 5: PB +3, twice that is 6 dice.
+        assert_eq!(
+            c.meters
+                .meters
+                .get("Psionic Energy Die")
+                .unwrap()
+                .slot_number,
+            6
+        );
+        let mut light = Meter::new("Healing Light".into(), 2, RestoreTime::default());
+        light.level_scaled = Some("the-celestial".into());
+        light.scale_offset = 1;
+        c.add_feature(crate::feature::Feature {
+            name: "Healing Light".into(),
+            source: None,
+            effects: vec![crate::feature::Effect::Meter(light)],
+        });
+        // No levels in the subclass yet: slot_number stays the base (2)
+        // plus the offset.
+        assert_eq!(c.meters.meters.get("Healing Light").unwrap().slot_number, 3);
+        // A warlock level in the Celestial subclass feeds the pool.
+        c.classes.classes.push(crate::sheet::class::Class {
+            class: ClassType::Warlock,
+            subclass: "the-celestial".into(),
+            spellcasting_ability: Some(Score::Cha),
+            level: Level(2),
+            hit_dice: Default::default(),
+            health_bonus_per_level: 0,
+            healing_die_remaining: 0,
+            max_healing_die: 0,
+        });
+        c.sync_grant_meters();
+        assert_eq!(c.meters.meters.get("Healing Light").unwrap().slot_number, 3);
+        c.classes.classes[1].level = Level(8);
+        c.sync_grant_meters();
+        assert_eq!(c.meters.meters.get("Healing Light").unwrap().slot_number, 9);
     }
     #[test]
     fn test_spell_slots_full_caster() {

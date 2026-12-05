@@ -36,12 +36,28 @@ pub struct Meter {
     /// for non-scaled meters. Subclass features phrased "a number of times
     /// equal to your proficiency bonus" set this flag.
     pub pb_scaled: bool,
+    /// Multiplier on the proficiency bonus when `pb_scaled` — resources
+    /// phrased "twice your proficiency bonus" (Psi Warrior / Soulknife
+    /// Psionic Energy dice) set 2. Ignored unless `pb_scaled`; a 0 value
+    /// is treated as 1.
+    #[cfg_attr(feature = "serde", serde(default = "default_pb_multiple"))]
+    pub pb_multiple: u32,
+    /// Added to the scaled slot count for `pb_scaled`/`level_scaled`
+    /// meters (Healing Light's pool is 1 + warlock level). Clamped at 0.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub scale_offset: i32,
     /// Slot count tracks the sheet's levels in a named class index (e.g.
     /// `"sorcerer"` for sorcery points: points equal to sorcerer level,
-    /// multiclass-correct). Checked after `pb_scaled`; `slot_number` stays
-    /// the base for sheets with no levels in that class.
+    /// multiclass-correct), OR levels in a subclass whose index matches
+    /// (subclass-keyed pools like the Celestial's Healing Light). Checked
+    /// after `pb_scaled`; `slot_number` stays the base for sheets with no
+    /// levels in that class or subclass.
     #[cfg_attr(feature = "serde", serde(default))]
     pub level_scaled: Option<String>,
+}
+
+fn default_pb_multiple() -> u32 {
+    1
 }
 
 impl Meter {
@@ -53,6 +69,8 @@ impl Meter {
             spent: 0,
             source: None,
             pb_scaled: false,
+            pb_multiple: 1,
+            scale_offset: 0,
             level_scaled: None,
         }
     }
