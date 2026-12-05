@@ -359,6 +359,60 @@ impl Character {
                 Err(e) => unresolved.push(format!("{}: {e}", want.index)),
             }
         }
+        // Expanded-table swaps (Clockwork Magic's clause): the table
+        // grants `from`, the sheet learns `to` instead. The grant is
+        // retroactive, so without this pass every later level-up would
+        // resurrect the swapped-out spell.
+        for swap in &self.expanded_swaps {
+            let in_table = sub.spells.iter().any(|e| {
+                let at = e.prerequisites.iter().map(|p| p.level()).min().unwrap_or(1);
+                at <= level
+                    && (crate::database::grants::name_eq(&e.spell.index, &swap.from)
+                        || crate::database::grants::name_eq(&e.spell.name, &swap.from))
+            });
+            if !in_table {
+                continue;
+            }
+            if let Some(k) = self
+                .spells
+                .spells
+                .keys()
+                .find(|k| crate::database::grants::name_eq(k, &swap.from))
+                .cloned()
+            {
+                self.spells.spells.remove(&k);
+                granted.retain(|g| !crate::database::grants::name_eq(g, &k));
+            }
+            let already = self
+                .spells
+                .spells
+                .values()
+                .any(|s| crate::database::grants::name_eq(&s.name, &swap.to));
+            if already {
+                continue;
+            }
+            let found = corpus
+                .spells
+                .iter()
+                .find(|s| {
+                    crate::database::grants::name_eq(&s.index, &swap.to)
+                        || crate::database::grants::name_eq(&s.name, &swap.to)
+                })
+                .cloned();
+            match found {
+                Some(db) => {
+                    match crate::sheet::spells::Spell::try_from_database(db.clone(), self) {
+                        Ok(mut sp) => {
+                            sp.prepared = prepared || db.level == 0;
+                            granted.push(sp.name.clone());
+                            self.spells.spells.insert(sp.name.clone(), sp);
+                        }
+                        Err(e) => unresolved.push(format!("{}: {e}", swap.to)),
+                    }
+                }
+                None => unresolved.push(swap.to.clone()),
+            }
+        }
         if unresolved.is_empty() {
             Ok(granted)
         } else {
@@ -462,6 +516,45 @@ mod tests {
         assert!(c.revoke_level_grants(0, 2).is_none());
         assert!(c.revoke_level_grants(1, 2).is_none(), "class_pos is keyed");
         assert!(c.health.max > hp0, "L3's HP is still in");
+    }
+
+    #[test]
+    fn swapped_expanded_spell_is_not_resurrected_by_later_grants() {
+        // Clockwork Magic's clause in sheet form: the swap record must
+        // survive every later retroactive table grant, or leveling up
+        // silently relearns the spell the character traded away.
+        let corpus = corpus();
+        let mut c = Character::new(
+            "Swapling".into(),
+            14,
+            crate::sheet::hit_points::HitPoints::new(100),
+            ClassType::Paladin,
+            AbilityScores::default(),
+        );
+        c.classes.classes[0].subclass = "devotion".into();
+        c.expanded_swaps.push(crate::sheet::ExpandedSwap {
+            from: "sanctuary".into(),
+            to: "expeditious-retreat".into(),
+        });
+        c.grant_subclass_spells(&corpus, "devotion", 14)
+            .expect("grants");
+        assert!(
+            !c.spells.spells.contains_key("Sanctuary"),
+            "swapped-out spell stays out: {:?}",
+            c.spells.spells.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            c.spells.spells.contains_key("Expeditious Retreat"),
+            "replacement learned"
+        );
+        assert!(
+            c.spells.spells.contains_key("Zone of Truth"),
+            "untouched table spell"
+        );
+        // Idempotent: a second pass does not re-add or double-learn.
+        c.grant_subclass_spells(&corpus, "devotion", 14)
+            .expect("grants");
+        assert!(!c.spells.spells.contains_key("Sanctuary"));
     }
 
     #[test]

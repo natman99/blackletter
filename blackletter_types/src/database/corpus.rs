@@ -293,7 +293,7 @@ impl Corpus {
         Ok(())
     }
 
-    fn build_indexes(&mut self) {
+    pub(crate) fn build_indexes(&mut self) {
         let mut by_index = HashMap::new();
         macro_rules! index {
             ($field:ident) => {

@@ -390,6 +390,7 @@ pub fn spec_from_draft(corpus: &Corpus, draft: &Draft) -> Option<BuildSpec> {
 /// as such: re-executing one is a theory, not a copy of the sheet.
 #[must_use]
 pub fn spec_from_sheet(corpus: &Corpus, c: &Character) -> Option<BuildSpec> {
+    let norm = |s: &str| s.to_lowercase().replace("skill-", "").replace(' ', "-");
     let race_sheet = c.race.as_ref()?;
     // A folded subrace renames the sheet race ("High Elf"), so look for
     // the subrace row first and take its parent as the race.
@@ -447,7 +448,39 @@ pub fn spec_from_sheet(corpus: &Corpus, c: &Character) -> Option<BuildSpec> {
     }
 
     // Spells: cantrips are level 0, the rest are the known list.
+    // Subclass EXPANDED spells (clockwork soul's cleric list, nature
+    // domain's warding bonds...) are granted automatically by the
+    // engine at build time (grant_subclass_spells) — the spec must
+    // carry only the table-driven picks, or validation double-counts
+    // every expanded spell against the Levels-row known budget.
+    let expanded: Vec<String> = spec
+        .classes
+        .first()
+        .and_then(|e| e.subclass.as_ref())
+        .and_then(|sub| corpus.subclasses.iter().find(|s| s.index == *sub))
+        .map(|s| {
+            let mut names: Vec<String> = s.spells.iter().map(|e| norm(&e.spell.name)).collect();
+            names.extend(s.spells.iter().map(|e| norm(&e.spell.index)));
+            names
+        })
+        .unwrap_or_default();
+    // Expanded-table swaps ride the spec directly; the replacement
+    // spell is granted BY the swap, so it must not also land in the
+    // class-list known picks (double grant on rebuild).
+    spec.spells.replacements = c
+        .expanded_swaps
+        .iter()
+        .map(|r| crate::build::SpellReplacement {
+            from: r.from.clone(),
+            to: r.to.clone(),
+        })
+        .collect();
+    let swapped_to: Vec<String> = c.expanded_swaps.iter().map(|r| norm(&r.to)).collect();
     for sp in c.spells.spells.values() {
+        let n = norm(&sp.name);
+        if expanded.iter().any(|e| *e == n) || swapped_to.iter().any(|t| t == &n) {
+            continue;
+        }
         if sp.level == 0 {
             spec.spells.cantrips.push(sp.name.clone());
         } else {
@@ -461,7 +494,6 @@ pub fn spec_from_sheet(corpus: &Corpus, c: &Character) -> Option<BuildSpec> {
         .backgrounds
         .iter()
         .find(|b| b.name.eq_ignore_ascii_case(&background));
-    let norm = |s: &str| s.to_lowercase().replace("skill-", "").replace(' ', "-");
     let bg_skills: Vec<String> = bg_row
         .map(|b| {
             b.starting_proficiencies
@@ -503,15 +535,45 @@ pub fn spec_from_sheet(corpus: &Corpus, c: &Character) -> Option<BuildSpec> {
         }
     }
 
-    // Equipment picks: a candidate whose item name sits in inventory.
-    let inv_names: Vec<String> = c.inventory.0.values().map(|i| norm(&i.name)).collect();
+    // Equipment picks: a candidate whose item sits in inventory.
+    // Three fidelity rules: the class/background FIXED packages are
+    // automatic grants — but inventory quantity ABOVE the fixed
+    // quantity is evidence of a real pick (the warlock's two fixed
+    // daggers do not satisfy its "any simple weapon" prompt; a third
+    // dagger does); each prompt takes at most `choose` matches; and
+    // each inventory item is consumed by at most one prompt. Without
+    // these a sheet reconstructs an over- or under-full pick list
+    // that validation rightly refuses.
+    let mut inv_qty: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    for i in c.inventory.0.values() {
+        *inv_qty.entry(norm(&i.name)).or_default() += i64::from(i.quantity);
+    }
+    let mut fixed_qty: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    for e in class_row
+        .starting_equipment
+        .iter()
+        .chain(bg_row.into_iter().flat_map(|b| b.starting_equipment.iter()))
+    {
+        *fixed_qty.entry(norm(&e.equipment.name)).or_default() += e.quantity;
+    }
     for opt in &class_row.starting_equipment_options {
+        let need = usize::try_from(opt.choose.max(1)).unwrap_or(1);
+        let mut taken = 0usize;
         for cand in opt.candidates() {
-            if inv_names
-                .iter()
-                .any(|n| *n == norm(&cand.name) || *n == norm(&cand.index))
-            {
+            if taken >= need {
+                break;
+            }
+            let cn = norm(&cand.name);
+            let ci = norm(&cand.index);
+            let key = if inv_qty.contains_key(&cn) { cn } else { ci };
+            let surplus =
+                inv_qty.get(&key).copied().unwrap_or(0) - fixed_qty.get(&key).copied().unwrap_or(0);
+            if surplus > 0 {
+                if let Some(q) = inv_qty.get_mut(&key) {
+                    *q -= 1;
+                }
                 spec.choices.equipment.push(cand.index.clone());
+                taken += 1;
             }
         }
     }
@@ -525,7 +587,29 @@ pub fn spec_from_sheet(corpus: &Corpus, c: &Character) -> Option<BuildSpec> {
         if multi {
             order.push(g.class_index.clone());
         }
-        if g.deltas.is_empty() && g.feat.is_none() {
+        // Named feature picks: ledger features the class Levels row
+        // does not itself grant by name (eldritch invocations,
+        // Metamagic options, pact boon, psionic disciplines...). The
+        // row grants the generic parent; the sheet's extra names are
+        // the player's choices and belong in the spec, or a rebuild
+        // silently drops them (live bug 2026-12-04).
+        let row_names: Vec<String> = corpus
+            .level_row(&g.class_index, g.level as i32)
+            .map(|r| r.features.iter().map(|f| f.name.clone()).collect())
+            .unwrap_or_default();
+        let named: Vec<String> = g
+            .feature_names
+            .iter()
+            .filter(|f| {
+                !row_names.iter().any(|r| r.eq_ignore_ascii_case(f))
+                    && !g
+                        .subclass_feature_names
+                        .iter()
+                        .any(|sf| sf.eq_ignore_ascii_case(f))
+            })
+            .cloned()
+            .collect();
+        if g.deltas.is_empty() && g.feat.is_none() && named.is_empty() {
             continue;
         }
         let mut lc = crate::build::LevelChoice {
@@ -535,6 +619,7 @@ pub fn spec_from_sheet(corpus: &Corpus, c: &Character) -> Option<BuildSpec> {
             // level for any stack.
             level: if multi { (gi + 2) as i64 } else { g.level },
             feat: g.feat.clone(),
+            features: named,
             ..Default::default()
         };
         for (score, delta) in &g.deltas {
@@ -544,6 +629,62 @@ pub fn spec_from_sheet(corpus: &Corpus, c: &Character) -> Option<BuildSpec> {
     }
     if multi {
         spec.progression.level_order = Some(order);
+    }
+
+    // Named feature picks the ledger never recorded (legacy sheets,
+    // and the GUI level-up flow granting Metamagic options / invocations
+    // outside the row grants): anything the sheet carries that NO class
+    // or subclass row of the stack names is a player pick. Fold them
+    // into a progression entry so a rebuild keeps them — the level they
+    // land at may drift from when they were actually taken, but the
+    // feature set (and every derived number) matches.
+    let mut row_feature_names: Vec<String> = Vec::new();
+    for e in &spec.classes {
+        for r in corpus.levels_for(&e.class, e.subclass.as_deref()) {
+            row_feature_names.extend(r.features.iter().map(|f| f.name.clone()));
+        }
+    }
+    row_feature_names.extend(race_row.traits.iter().map(|t| t.name.clone()));
+    if let Some(sub) = spec.subrace.as_ref()
+        && let Some(sr) = corpus.subraces.iter().find(|x| x.index == *sub)
+    {
+        row_feature_names.extend(sr.racial_traits.iter().map(|t| t.name.clone()));
+    }
+    if let Some(br) = corpus
+        .backgrounds
+        .iter()
+        .find(|x| x.index == spec.background)
+        && let Some(feat) = &br.feature
+    {
+        row_feature_names.push(feat.name.clone());
+    }
+    let mut extra: Vec<String> = Vec::new();
+    for f in &c.features.inner {
+        let n = &f.name;
+        let known = row_feature_names.iter().any(|r| r.eq_ignore_ascii_case(n))
+            || spec
+                .progression
+                .levels
+                .iter()
+                .any(|lc| lc.features.iter().any(|x| x.eq_ignore_ascii_case(n)))
+            || spec
+                .choices
+                .features
+                .iter()
+                .any(|x| x.eq_ignore_ascii_case(n));
+        if !known {
+            extra.push(n.clone());
+        }
+    }
+    if !extra.is_empty() {
+        match spec.progression.levels.first_mut() {
+            Some(lc) => lc.features.extend(extra),
+            None => spec.progression.levels.push(crate::build::LevelChoice {
+                level: 2,
+                features: extra,
+                ..Default::default()
+            }),
+        }
     }
     Some(spec)
 }
@@ -1314,6 +1455,12 @@ fn apply_spell_replacements(
         sp.prepared = was_prepared || to.level == 0;
         c.spells.spells.remove(&key);
         c.spells.spells.insert(sp.name.clone(), sp);
+        // Record it: later retroactive table grants (level-up) must not
+        // resurrect the swapped-out spell.
+        c.expanded_swaps.push(crate::sheet::ExpandedSwap {
+            from: key,
+            to: rep.to.clone(),
+        });
     }
     Ok(())
 }
@@ -2156,6 +2303,108 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("no modeled replacement rule"), "{e}");
+    }
+
+    #[test]
+    fn modeled_replacement_swaps_and_survives_the_round_trip() {
+        // A Clockwork-Soul-shaped subclass: clone the Fiend's real
+        // expanded table onto a name the grants table models, so the
+        // positive swap path (validate -> apply -> record -> reconstruct)
+        // runs end to end without shipping homebrew in the SRD pack.
+        let mut corpus = Corpus::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en"),
+            crate::database::reference::Edition::Y2014,
+        )
+        .expect("vendored corpus loads");
+        let mut sub = corpus
+            .subclasses
+            .iter()
+            .find(|x| x.index == "fiend")
+            .expect("fiend")
+            .clone();
+        sub.index = "clockwork-soul".into();
+        sub.name = "Clockwork Soul".into();
+        corpus.subclasses.push(sub);
+        if let Some(warlock) = corpus.classes.iter_mut().find(|x| x.index == "warlock") {
+            warlock
+                .subclasses
+                .push(crate::database::reference::Reference {
+                    index: "clockwork-soul".into(),
+                    name: "Clockwork Soul".into(),
+                    url: String::new(),
+                });
+        }
+        // The subclass prompt reads Levels rows: clone the Fiend's rows
+        // under the new subclass key so the option resolves at level 1.
+        let fiend_rows: Vec<_> = corpus
+            .levels
+            .iter()
+            .filter(|l| l.subclass.as_ref().is_some_and(|r| r.index == "fiend"))
+            .cloned()
+            .collect();
+        for mut row in fiend_rows {
+            if let Some(r) = row.subclass.as_mut() {
+                r.index = "clockwork-soul".into();
+                r.name = "Clockwork Soul".into();
+            }
+            corpus.levels.push(row);
+        }
+        corpus.build_indexes();
+        let corpus = Arc::new(corpus);
+        let s = spec(
+            r#"{
+            "name": "Gearheart",
+            "race": "human",
+            "background": "acolyte",
+            "classes": [{"class": "warlock", "levels": 2, "subclass": "clockwork-soul"}],
+            "scores": {"str": 8, "dex": 12, "con": 14, "int": 10, "wis": 11, "cha": 16},
+            "choices": {
+                "skills": ["arcana", "deception"],
+                "equipment": ["crossbow-light", "crossbow-bolt", "dagger", "component-pouch", "dungeoneers-pack"]
+            },
+            "spells": {
+                "cantrips": ["eldritch-blast", "minor-illusion"],
+                "known": ["charm-person", "hellish-rebuke", "unseen-servant"],
+                "replacements": [{"from": "burning-hands", "to": "expeditious-retreat"}]
+            },
+            "progression": {"hp": "fixed", "levels": [{"level": 2, "features": ["eldritch invocation: agonizing blast"]}]}
+        }"#,
+        );
+        let c = execute_build(&corpus, &s, None).expect("builds");
+        let names = c.spells.spells.keys().cloned().collect::<Vec<_>>();
+        assert!(
+            c.spells.spells.contains_key("Expeditious Retreat"),
+            "replacement learned: {names:?}"
+        );
+        assert!(
+            !c.spells.spells.contains_key("Burning Hands"),
+            "table spell swapped out: {names:?}"
+        );
+        assert_eq!(
+            c.expanded_swaps,
+            vec![crate::sheet::ExpandedSwap {
+                from: "Burning Hands".into(),
+                to: "expeditious-retreat".into(),
+            }],
+            "the swap is recorded on the sheet"
+        );
+        // Reconstruction carries the swap back into the spec, and the
+        // replacement spell is NOT double-counted as a known pick.
+        let rec = spec_from_sheet(&corpus, &c).expect("reconstructs");
+        assert_eq!(rec.spells.replacements.len(), 1);
+        assert_eq!(rec.spells.replacements[0].to, "expeditious-retreat");
+        assert!(
+            !rec.spells
+                .known
+                .iter()
+                .any(|k| k.eq_ignore_ascii_case("expeditious-retreat")
+                    || k.eq_ignore_ascii_case("expeditious retreat")),
+            "known: {:?}",
+            rec.spells.known
+        );
+        let sheet2 = execute_build(&corpus, &rec, Some(7)).expect("rebuilds");
+        let d = crate::sheet::diff::diff_characters(&c, &sheet2);
+        assert!(d.is_empty(), "rebuild matches: {d:?}");
     }
 
     #[test]

@@ -138,6 +138,13 @@ pub struct Character {
     /// level number cannot reconstruct any of that.
     #[cfg_attr(feature = "serde", serde(default))]
     pub level_grants: Vec<LevelGrant>,
+    /// Expanded-table spell swaps (Clockwork Magic's clause): each pair
+    /// records that a spell the subclass's expanded table would grant
+    /// was replaced at learning time. `grant_subclass_spells` honours
+    /// these — without the record, the next level-up's retroactive
+    /// table grant silently resurrects the swapped-out spell.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub expanded_swaps: Vec<ExpandedSwap>,
     /// The build spec this character was created from, when it was built
     /// by the wizard or the CLI (workshop plan): the reproducible
     /// recipe the Planner branches from. Sheets predating it, or edited
@@ -146,6 +153,17 @@ pub struct Character {
     #[cfg(feature = "serde")]
     #[cfg_attr(feature = "serde", serde(default))]
     pub spec: Option<crate::build::BuildSpec>,
+}
+
+/// One expanded-table swap: `from` is the table spell (index or name),
+/// `to` the replacement learned instead. Legality is enforced where the
+/// swap is made (build validation / the sheet's swap flow), not here.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+pub struct ExpandedSwap {
+    pub from: String,
+    pub to: String,
 }
 
 /// Provenance for one class level entered. Keyed by `class_pos` (the
@@ -187,6 +205,7 @@ impl Character {
             needs_spell_prep: false,
             concentrating: None,
             level_grants: Vec::new(),
+            expanded_swaps: Vec::new(),
             #[cfg(feature = "serde")]
             spec: None,
             background: None,
@@ -1259,6 +1278,7 @@ impl Default for Character {
             needs_spell_prep: false,
             concentrating: None,
             level_grants: Vec::new(),
+            expanded_swaps: Vec::new(),
             #[cfg(feature = "serde")]
             spec: None,
             background: None,

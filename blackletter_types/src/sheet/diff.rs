@@ -9,6 +9,7 @@ use crate::sheet::{Character, Score, skills::Skill};
 
 /// One meaningful difference: the field label plus each side's value.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Delta {
     pub field: String,
     pub a: String,

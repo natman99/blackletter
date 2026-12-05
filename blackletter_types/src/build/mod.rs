@@ -122,6 +122,18 @@ pub fn granted_indexes(corpus: &Corpus, draft: &Draft) -> std::collections::Hash
     g
 }
 
+/// Add an item to the inventory, STACKING quantity when the same item
+/// arrives twice (the warlock's picked dagger next to its fixed two;
+/// the acolyte's spellbook next to the wizard's). A plain insert would
+/// silently drop one of them.
+fn grant_item(c: &mut Character, item: Item) {
+    if let Some(existing) = c.inventory.0.get_mut(&item.name) {
+        existing.quantity += item.quantity;
+    } else {
+        c.inventory.0.insert(item.name.clone(), item);
+    }
+}
+
 /// Turn a completed draft into a granted level-1 character (plan Task
 /// 5.1 step 7): typed race/class/background, level-1 features, trait
 /// prose, skill proficiencies, standard-array scores with race bonuses
@@ -311,7 +323,7 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
         {
             item.quantity = entry.quantity.max(1) as i32;
             item.equipped = eq.armor_class.is_some();
-            c.inventory.0.insert(item.name.clone(), item);
+            grant_item(&mut c, item);
         }
     }
     c.gold = bg.gold;
@@ -394,7 +406,7 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
             // is unrelated (packaging, e.g. rations bundles).
             item.quantity = entry.quantity.max(1) as i32;
             item.equipped = eq.armor_class.is_some();
-            c.inventory.0.insert(item.name.clone(), item);
+            grant_item(&mut c, item);
         }
     }
     for (i, opt) in class_db.starting_equipment_options.iter().enumerate() {
@@ -411,7 +423,7 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
             {
                 item.quantity = cand.quantity.max(1) as i32;
                 item.equipped = eq.armor_class.is_some();
-                c.inventory.0.insert(item.name.clone(), item);
+                grant_item(&mut c, item);
             }
         }
     }
@@ -1031,6 +1043,155 @@ pub(crate) mod tests {
         assert_eq!(via_draft.armor_class, via_spec.armor_class);
         assert_eq!(via_draft.spells, via_spec.spells);
         assert_eq!(via_draft.inventory, via_spec.inventory);
+    }
+
+    #[test]
+    fn spec_from_sheet_excludes_subclass_expanded_spells() {
+        use crate::build::execute::{execute_build, spec_from_sheet};
+        // Fiend warlock: burning-hands and command are engine-granted
+        // expanded spells (grant_subclass_spells), not spec picks —
+        // the reconstruction must not fold them into `known` or the
+        // Levels-row budget double-counts them (live bug 2026-12-04:
+        // clockwork-soul Aldric's branch refused to build).
+        let c = test_corpus();
+        let spec = BuildSpec {
+            name: "Warlocky".into(),
+            race: "human".into(),
+            classes: vec![ClassEntry {
+                class: "warlock".into(),
+                levels: 2,
+                subclass: Some("fiend".into()),
+            }],
+            background: "acolyte".into(),
+            scores: [
+                ("str", 8),
+                ("dex", 14),
+                ("con", 14),
+                ("int", 13),
+                ("wis", 12),
+                ("cha", 15),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+            choices: Choices {
+                skills: ["arcana", "deception"].map(String::from).to_vec(),
+                languages: ["elven", "dwarven", "orc"].map(String::from).to_vec(),
+                equipment: [
+                    "crossbow-light",
+                    "component-pouch",
+                    "scholars-pack",
+                    "quarterstaff",
+                ]
+                .map(String::from)
+                .to_vec(),
+                ..Default::default()
+            },
+            spells: SpellPicks {
+                cantrips: ["eldritch-blast", "minor-illusion"]
+                    .map(String::from)
+                    .to_vec(),
+                known: ["charm-person", "hellish-rebuke", "unseen-servant"]
+                    .map(String::from)
+                    .to_vec(),
+                ..Default::default()
+            },
+            progression: Progression {
+                levels: vec![LevelChoice {
+                    level: 2,
+                    features: [
+                        "Eldritch Invocation: Agonizing Blast",
+                        "Eldritch Invocation: Fiendish Vigor",
+                    ]
+                    .map(String::from)
+                    .to_vec(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let sheet = execute_build(&c, &spec, Some(7)).expect("fiend warlock builds");
+        assert!(
+            sheet
+                .spells
+                .spells
+                .values()
+                .any(|sp| sp.name.eq_ignore_ascii_case("burning hands")),
+            "expanded spells land on the sheet"
+        );
+        let rec = spec_from_sheet(&c, &sheet).expect("reconstructable");
+        assert_eq!(
+            rec.spells.known.len(),
+            3,
+            "expanded spells are engine-granted, not spec picks: {:?}",
+            rec.spells.known
+        );
+        let sheet2 = execute_build(&c, &rec, Some(7)).expect("reconstruction rebuilds");
+        let d = crate::sheet::diff::diff_characters(&sheet, &sheet2);
+        assert!(d.is_empty(), "rebuild matches: {d:?}");
+    }
+
+    #[test]
+    fn spec_from_sheet_caps_equipment_picks_and_skips_the_fixed_package() {
+        use crate::build::execute::{execute_build, spec_from_sheet};
+        // The sorcerer's fixed package is a dagger; the player's prompt
+        // pick was a quarterstaff. The reconstruction must not read the
+        // automatic dagger (or a second simple weapon) as a prompt pick
+        // — over-full pick lists fail validation (live bug 2026-12-04:
+        // Aldric's spear).
+        let c = test_corpus();
+        let spec = BuildSpec {
+            name: "Sorcina".into(),
+            race: "human".into(),
+            classes: vec![ClassEntry {
+                class: "sorcerer".into(),
+                levels: 1,
+                subclass: Some("draconic".into()),
+            }],
+            background: "acolyte".into(),
+            scores: [
+                ("str", 8),
+                ("dex", 13),
+                ("con", 14),
+                ("int", 13),
+                ("wis", 12),
+                ("cha", 15),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+            choices: Choices {
+                skills: ["arcana", "persuasion"].map(String::from).to_vec(),
+                languages: ["elven", "dwarven", "orc"].map(String::from).to_vec(),
+                equipment: ["quarterstaff", "component-pouch", "dungeoneers-pack"]
+                    .map(String::from)
+                    .to_vec(),
+                ..Default::default()
+            },
+            spells: SpellPicks {
+                cantrips: ["fire-bolt", "light", "mage-hand", "minor-illusion"]
+                    .map(String::from)
+                    .to_vec(),
+                known: ["mage-armor", "shield"].map(String::from).to_vec(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let sheet = execute_build(&c, &spec, Some(7)).expect("sorcerer builds");
+        let rec = spec_from_sheet(&c, &sheet).expect("reconstructable");
+        assert_eq!(
+            rec.choices.equipment,
+            ["quarterstaff", "component-pouch", "dungeoneers-pack"]
+                .map(String::from)
+                .to_vec(),
+            "fixed-package dagger never a pick; one match per prompt"
+        );
+        let sheet2 = execute_build(&c, &rec, Some(7)).expect("reconstruction rebuilds");
+        assert!(
+            crate::sheet::diff::diff_characters(&sheet, &sheet2).is_empty(),
+            "rebuild matches"
+        );
     }
 
     #[test]

@@ -113,6 +113,7 @@ impl Interface {
             // but not the typed proficiency sets.
             proficiencies: _proficiencies,
             level_grants: _,
+            expanded_swaps: _,
             spec: _,
             xp,
             spells,
@@ -219,6 +220,7 @@ impl Interface {
             // but not the typed proficiency sets.
             proficiencies: _proficiencies,
             level_grants: _,
+            expanded_swaps: _,
             spec: _,
             xp,
             spells,
@@ -394,6 +396,7 @@ impl Interface {
             exhaustion,
             spell_slots_override,
             level_grants: Vec::new(),
+            expanded_swaps: Vec::new(),
             spec: None,
         })
     }
