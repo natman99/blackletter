@@ -92,6 +92,8 @@ pub fn run(
     let corpus = load_corpus(packs, overrides)?;
     let mut failures = 0;
     let mut covered: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut covered_feats: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut covered_races: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for orphan in &orphans {
         println!("FAIL orphan expectation {orphan}: no spec claims it");
         failures += 1;
@@ -109,6 +111,18 @@ pub fn run(
                     && !sc.is_empty()
                 {
                     covered.insert(sc.clone());
+                }
+            }
+            covered_races.insert(spec.race.clone());
+            if let Some(sr) = &spec.subrace {
+                covered_races.insert(sr.clone());
+            }
+            for f in &spec.feats {
+                covered_feats.insert(f.clone());
+            }
+            for lc in &spec.progression.levels {
+                if let Some(f) = &lc.feat {
+                    covered_feats.insert(f.clone());
                 }
             }
             let sheet = execute_build(&corpus, &spec, seed)?;
@@ -156,22 +170,37 @@ pub fn run(
     }
     println!("suite: {} specs, {} failed", specs.len(), failures);
     if coverage {
-        // Which corpus subclass indexes does no spec exercise? Spec
-        // `subclass` fields carry the index they were built with.
-        let all: std::collections::BTreeSet<&str> =
+        // Which corpus rows does no spec exercise? Spec name fields carry
+        // the corpus index they were built with.
+        let mut report = |label: &str,
+                          all: std::collections::BTreeSet<&str>,
+                          covered: &std::collections::BTreeSet<String>| {
+            let uncovered: Vec<&str> =
+                all.iter().copied().filter(|i| covered.get(*i).is_none()).collect();
+            println!(
+                "coverage: {label} {}/{} exercised",
+                all.len() - uncovered.len(),
+                all.len()
+            );
+            for u in &uncovered {
+                println!("  uncovered {label}: {u}");
+            }
+            if !uncovered.is_empty() {
+                failures += 1;
+            }
+        };
+        let sub_all: std::collections::BTreeSet<&str> =
             corpus.subclasses.iter().map(|s| s.index.as_str()).collect();
-        let uncovered: Vec<&str> = all.iter().copied().filter(|i| covered.get(*i).is_none()).collect();
-        println!(
-            "coverage: {}/{} subclass indexes exercised",
-            all.len() - uncovered.len(),
-            all.len()
-        );
-        for u in &uncovered {
-            println!("  uncovered: {u}");
-        }
-        if !uncovered.is_empty() {
-            failures += 1;
-        }
+        report("subclass", sub_all, &covered);
+        let feat_all: std::collections::BTreeSet<&str> =
+            corpus.feats.iter().map(|f| f.index.as_str()).collect();
+        report("feat", feat_all, &covered_feats);
+        let race_all: std::collections::BTreeSet<&str> =
+            corpus.races.iter().map(|r| r.index.as_str()).collect();
+        report("race", race_all, &covered_races);
+        let sr_all: std::collections::BTreeSet<&str> =
+            corpus.subraces.iter().map(|s| s.index.as_str()).collect();
+        report("subrace", sr_all, &covered_races);
     }
     if failures > 0 {
         anyhow::bail!("suite: {failures} spec(s) failed");

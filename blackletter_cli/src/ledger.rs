@@ -96,6 +96,11 @@ pub struct Expect {
     /// pins expanded/subclass spell grants against regression.
     #[serde(default)]
     pub spells: Vec<String>,
+    /// Feat names that MUST all appear on the sheet (subset check).
+    /// ASI feats are pinned per-level; this pins the creation-time
+    /// bonus feats (spec.feats, e.g. a variant human's level-1 feat).
+    #[serde(default)]
+    pub feats: Vec<String>,
     /// Meter name -> exact slot count the finished sheet must have
     /// (e.g. {"Sorcery Point": 5}) — pins resource-pool grants and
     /// their scaling against regression.
@@ -187,6 +192,14 @@ pub fn diff(c: &Character, e: &Expect) -> Vec<String> {
             bad.push(format!(
                 "spells: {want:?} missing (sheet has {} spells)",
                 c.spells.spells.len()
+            ));
+        }
+    }
+    for want in &e.feats {
+        if !c.feats.iter().any(|f| f.name.eq_ignore_ascii_case(want)) {
+            bad.push(format!(
+                "feats: {want:?} missing (sheet has {:?})",
+                c.feats.iter().map(|f| f.name.as_str()).collect::<Vec<_>>()
             ));
         }
     }
@@ -326,6 +339,9 @@ pub fn snapshot(c: &Character) -> serde_json::Value {
     obj.insert("scores".into(), Value::Object(scores));
     obj.insert("languages".into(), json!(languages));
     obj.insert("spells".into(), json!(spells));
+    let mut feat_names: Vec<&str> = c.feats.iter().map(|f| f.name.as_str()).collect();
+    feat_names.sort_unstable();
+    obj.insert("feats".into(), json!(feat_names));
     obj.insert("meters".into(), Value::Object(meters));
     if levels_unique {
         let levels: Map<String, Value> = c
