@@ -84,9 +84,10 @@ pub const SPELL_LIST_GRANTS: &[SpellGrant] = &[
     },
     SpellGrant {
         // 2014 TCE Clockwork Soul: the fixed table is learned outright;
-        // when you gain a table spell you may instead learn a sorcerer
-        // or wizard spell of the same level from the abjuration or
-        // transmutation school (TCE's Clockwork Magic).
+        // when you gain a table spell you may instead learn a sorcerer,
+        // WARLOCK, or wizard spell of the same level from the
+        // abjuration or transmutation school (TCE p.16 Clockwork Magic;
+        // the 2024 PHB drops warlock from the clause — not modeled).
         keys: &["Clockwork Magic", "Clockwork Soul"],
         fixed: &[
             "Detect Magic",
@@ -100,7 +101,7 @@ pub const SPELL_LIST_GRANTS: &[SpellGrant] = &[
             "Wall of Stone",
             "Wall of Force",
         ],
-        lists: &["sorcerer", "wizard"],
+        lists: &["sorcerer", "warlock", "wizard"],
         schools: Some(&["abjuration", "transmutation"]),
         max_level: 5,
     },
@@ -155,9 +156,10 @@ mod tests {
         // Out: wrong school, wrong list, above the table's top level.
         assert!(!g.covers_spell(3, "necromancy", &classes(&["wizard"])));
         assert!(!g.covers_spell(2, "abjuration", &classes(&["cleric"])));
-        // 2014 TCE: the clause names the SORCERER and WIZARD lists only
-        // — a warlock-list spell is not a legal replacement.
-        assert!(!g.covers_spell(1, "abjuration", &classes(&["warlock"])));
+        // 2014 TCE p.16: the clause names the SORCERER, WARLOCK, and
+        // WIZARD lists — Armor of Agathys (1st abjuration, warlock
+        // list) is a legal Clockwork Magic replacement.
+        assert!(g.covers_spell(1, "abjuration", &classes(&["warlock"])));
         assert!(!g.covers_spell(6, "transmutation", &classes(&["wizard"])));
         assert!(grant_for("the-archfey").is_none(), "patron lists stay out");
     }

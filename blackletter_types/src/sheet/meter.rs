@@ -54,6 +54,26 @@ pub struct Meter {
     /// levels in that class or subclass.
     #[cfg_attr(feature = "serde", serde(default))]
     pub level_scaled: Option<String>,
+    /// Tiered breakpoints for `level_scaled` meters whose pool does NOT
+    /// grow one-per-level: entries `(at_class_level, uses)` ascending, e.g.
+    /// Barbarian Rage `[(1,2),(5,4),(11,5),(17,6)]` or Channel Divinity
+    /// `[(2,1),(6,2),(17,3)]`. When non-empty and `level_scaled` matches,
+    /// the slot count is the last tier whose breakpoint the sheet's levels
+    /// in that class/subclass reach (below the first breakpoint the
+    /// meter keeps its base `slot_number`). Ignored without `level_scaled`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub scale_table: Vec<LevelTier>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[cfg_attr(feature = "rhai", derive(CustomType))]
+/// One `scale_table` breakpoint: `uses` charges once a scaled
+/// class/subclass reaches `at_level`.
+pub struct LevelTier {
+    pub at_level: i64,
+    pub uses: u32,
 }
 
 fn default_pb_multiple() -> u32 {
@@ -72,6 +92,7 @@ impl Meter {
             pb_multiple: 1,
             scale_offset: 0,
             level_scaled: None,
+            scale_table: Vec::new(),
         }
     }
 

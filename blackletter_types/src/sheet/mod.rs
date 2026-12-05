@@ -191,6 +191,23 @@ pub struct LevelGrant {
     pub feat: Option<String>,
 }
 
+/// Split a tiered charge-meter name: `"X (4 uses)"` / `"X (2/rest)"`
+/// -> `("X", 4)` / `("X", 2)`. `None` for un-tiered names.
+fn meter_tier(name: &str) -> Option<(&str, u32)> {
+    if !name.ends_with(')') {
+        return None;
+    }
+    let open = name.rfind(" (")?;
+    let tail = &name[open + 2..name.len() - 1];
+    let (num, word) = tail
+        .split_once(' ')
+        .or_else(|| tail.split_once('/'))?;
+    if !matches!(word, "use" | "uses" | "rest") {
+        return None;
+    }
+    Some((&name[..open], num.parse().ok()?))
+}
+
 impl Character {
     pub fn new(
         name: String,
@@ -784,8 +801,11 @@ impl Character {
 
     // ---- spell slots (SRD-derived, overridable) ----
 
-    /// Effective spellcaster level (PHB 2014 multiclass spellcasting):
-    /// full levels + ceil(half/2) + ceil(third/3). Pact Magic excluded.
+    /// Effective spellcaster level (PHB 2014 multiclass spellcasting,
+    /// SRD "Spellcasting" multiclass rule): full levels + half your
+    /// paladin/ranger levels ROUNDED DOWN + one-third your artificer
+    /// levels rounded up (TCE). Only applies with 2+ Spellcasting
+    /// classes; Pact Magic is tracked separately.
     #[must_use]
     pub fn caster_level(&self) -> i64 {
         use crate::spell_slots::CasterProgression::*;
@@ -793,7 +813,7 @@ impl Character {
         for c in &self.classes.classes {
             match c.class.caster_progression() {
                 Full => level += c.level.0,
-                Half => level += (c.level.0 + 1) / 2,
+                Half => level += c.level.0 / 2,
                 Third => level += (c.level.0 + 2) / 3,
                 None | Pact => {}
             }
@@ -813,6 +833,35 @@ impl Character {
                 }
             }
             return out;
+        }
+        // SRD multiclass rule: "If you multiclass but have the
+        // Spellcasting feature from only one class, you follow the rules
+        // as described in that class" — single casters use their own
+        // class table; the combined caster level only kicks in with two
+        // or more Spellcasting classes.
+        let casters: Vec<&crate::sheet::class::Class> = self
+            .classes
+            .classes
+            .iter()
+            .filter(|c| {
+                !matches!(
+                    c.class.caster_progression(),
+                    crate::spell_slots::CasterProgression::None
+                        | crate::spell_slots::CasterProgression::Pact
+                )
+            })
+            .collect();
+        if casters.len() == 1 {
+            use crate::spell_slots::CasterProgression::*;
+            let c = casters[0];
+            return match c.class.caster_progression() {
+                // Paladin/ranger 2014 tables ARE the full-caster rows at
+                // ceil(level/2) (paladin 3: 3x1st, 5: 4/2, 9: 4/3/2,
+                // 13: 4/3/3/1, 17: 4/3/3/3/1, 20: 4/3/3/3/2).
+                Half => crate::spell_slots::full_caster_slots((c.level.0 + 1) / 2),
+                Third => crate::spell_slots::artificer_slots(c.level.0),
+                _ => crate::spell_slots::full_caster_slots(c.level.0),
+            };
         }
         crate::spell_slots::full_caster_slots(self.caster_level())
     }
@@ -875,6 +924,14 @@ impl Character {
                 m.slot_number = count as u32;
                 m.spent = m.spent.min(m.slot_number);
                 m.restore.short_rest = true;
+                // Pact slots collapse into ONE shared-level pool: when the
+                // warlock's pact level advances, the old-level meter must
+                // go (a level-14 warlock has 3x5th, not a museum of
+                // pact_slot_1..pact_slot_5).
+                self.meters.meters.retain(|mname, _| {
+                    !mname.starts_with("pact_slot_")
+                        || mname == &format!("pact_slot_{level}")
+                });
             }
             None => {
                 self.meters
@@ -1091,17 +1148,21 @@ impl Character {
     /// removed grant linger (they may carry manual edits); delete them
     /// directly from `meters` if unwanted.
     pub fn sync_grant_meters(&mut self) {
-        for grant in self.modifiers().meters {
-            let entry = self
-                .meters
-                .meters
-                .entry(grant.name.clone())
-                .or_insert_with(|| grant.clone());
-            entry.restore = grant.restore;
-            entry.pb_scaled = grant.pb_scaled;
-            entry.level_scaled = grant.level_scaled.clone();
+        // Same-name grants are ONE pool, never stacked: the SRD
+        // multiclass rule for Channel Divinity ("getting the feature
+        // again doesn't give you an additional use of it. You gain
+        // additional uses only when you reach a class level that
+        // explicitly grants them") generalizes — a cleric 6/paladin 4
+        // has 2 CD uses (the cleric tier), not 2+1 and not whichever
+        // grant happened to sync last. The grant whose computed count
+        // is highest owns the pool's metadata.
+        let grants = self.modifiers().meters;
+        let mut best: std::collections::BTreeMap<&str, (u32, &Meter)> =
+            std::collections::BTreeMap::new();
+        for grant in &grants {
+            let mut count = grant.slot_number;
             if grant.pb_scaled {
-                entry.slot_number = (self.skills.proficiency_bonus.max(0) as u32)
+                count = (self.skills.proficiency_bonus.max(0) as u32)
                     .saturating_mul(grant.pb_multiple.max(1));
             } else if let Some(cls) = grant.level_scaled.as_deref() {
                 let levels: u32 = self
@@ -1111,20 +1172,91 @@ impl Character {
                     .filter(|c| c.class.index() == cls || c.subclass == cls)
                     .map(|c| c.level.0.max(0) as u32)
                     .sum();
-                entry.slot_number = if levels > 0 {
-                    levels
-                } else {
-                    grant.slot_number
-                };
-            } else {
-                entry.slot_number = grant.slot_number;
+                if !grant.scale_table.is_empty() {
+                    // Tiered pool (Rage, Channel Divinity): the count is
+                    // the last breakpoint the class levels reach.
+                    count = grant
+                        .scale_table
+                        .iter()
+                        .filter(|t| (t.at_level.max(0) as u32) <= levels)
+                        .map(|t| t.uses)
+                        .next_back()
+                        .unwrap_or(grant.slot_number);
+                } else if levels > 0 {
+                    count = levels;
+                }
             }
             if grant.pb_scaled || grant.level_scaled.is_some() {
-                entry.slot_number =
-                    (entry.slot_number as i64 + grant.scale_offset as i64).max(0) as u32;
+                count = (count as i64 + grant.scale_offset as i64).max(0) as u32;
             }
+            match best.get(grant.name.as_str()) {
+                Some((c, _)) if *c >= count => {}
+                _ => {
+                    best.insert(grant.name.as_str(), (count, grant));
+                }
+            }
+        }
+        for (name, (count, grant)) in best {
+            let entry = self
+                .meters
+                .meters
+                .entry(name.to_string())
+                .or_insert_with(|| grant.clone());
+            entry.restore = grant.restore;
+            entry.pb_scaled = grant.pb_scaled;
+            entry.level_scaled = grant.level_scaled.clone();
+            entry.scale_table = grant.scale_table.clone();
+            entry.slot_number = count;
             entry.spent = entry.spent.min(entry.slot_number);
         }
+        // Tiered feature-name meters ("Combat Superiority (4 uses)" ->
+        // "(5 uses)", "Channel Divinity (1/rest)" -> "(2/rest)") are
+        // upgrades of ONE resource, not extra pools: keep only the
+        // highest tier present and drop the superseded siblings. A plain
+        // "X" meter that carries scaling metadata (scale_table etc.) is
+        // the authoritative pool — it folds the SRD's static "(N/rest)"
+        // name-parsed siblings into itself.
+        let mut best: std::collections::BTreeMap<String, (u32, bool)> =
+            std::collections::BTreeMap::new();
+        for (name, m) in &self.meters.meters {
+            match meter_tier(name) {
+                Some((base, tier)) => {
+                    let e = best.entry(base.to_string()).or_insert((0, false));
+                    e.0 = e.0.max(tier);
+                }
+                None if self.meters.meters.keys().any(|k| {
+                    meter_tier(k).is_some_and(|(b, _)| b == name.as_str())
+                }) => {
+                    let scaled = m.pb_scaled
+                        || m.level_scaled.is_some()
+                        || !m.scale_table.is_empty();
+                    if scaled {
+                        let e = best.entry(name.clone()).or_insert((0, false));
+                        e.1 = true;
+                    }
+                }
+                None => {}
+            }
+        }
+        self.meters.meters.retain(|name, m| match meter_tier(name) {
+            Some((base, tier)) => match best.get(base) {
+                Some((b, plain_scaled)) => {
+                    if *plain_scaled {
+                        false
+                    } else {
+                        *b == tier
+                    }
+                }
+                None => true,
+            },
+            None => {
+                // Drop a plain-name duplicate when a tiered sibling won.
+                !best.contains_key(name)
+                    || (m.pb_scaled
+                        || m.level_scaled.is_some()
+                        || !m.scale_table.is_empty())
+            }
+        });
     }
     /// Drop grant-derived meters that no longer have a grant behind
     /// them — revoked or removed features used to leave their charge
@@ -2304,6 +2436,340 @@ mod tests {
     }
 
     #[test]
+    fn tiered_scale_table_meters() {
+        // Barbarian Rage: 2 uses at 1st, 4 at 5th, 5 at 11th, 6 at 17th —
+        // a tiered level_scaled pool, not one-per-level.
+        use crate::sheet::meter::{LevelTier, RestoreTime};
+        let mut c = Character::new(
+            "Test".into(),
+            6,
+            HitPoints {
+                current: 60,
+                max: 60,
+                level_bonus: 0,
+                bonus: 0,
+                health_bonus_applied: 0,
+            },
+            ClassType::Barbarian,
+            AbilityScores::default(),
+        );
+        let mut meter = Meter::new("Rage".into(), 2, RestoreTime::default());
+        meter.level_scaled = Some("barbarian".into());
+        meter.scale_table = vec![
+            LevelTier {
+                at_level: 1,
+                uses: 2,
+            },
+            LevelTier {
+                at_level: 5,
+                uses: 4,
+            },
+            LevelTier {
+                at_level: 11,
+                uses: 5,
+            },
+            LevelTier {
+                at_level: 17,
+                uses: 6,
+            },
+        ];
+        c.add_feature(crate::feature::Feature {
+            name: "Rage".into(),
+            source: None,
+            effects: vec![crate::feature::Effect::Meter(meter)],
+        });
+        assert_eq!(c.meters.meters.get("Rage").unwrap().slot_number, 4);
+        c.classes.classes[0].level = Level(11);
+        c.sync_grant_meters();
+        assert_eq!(c.meters.meters.get("Rage").unwrap().slot_number, 5);
+        c.classes.classes[0].level = Level(20);
+        c.sync_grant_meters();
+        assert_eq!(c.meters.meters.get("Rage").unwrap().slot_number, 6);
+    }
+
+    #[test]
+    fn multiclass_same_name_meters_do_not_stack() {
+        // SRD multiclass Channel Divinity: "getting the feature again
+        // doesn't give you an additional use of it. You gain additional
+        // uses only when you reach a class level that explicitly grants
+        // them." Cleric 6 / paladin 4 = 2 uses (the cleric tier), in
+        // either grant order — never 2+1, never last-wins.
+        use crate::sheet::meter::{LevelTier, RestoreTime};
+        fn cleric_cd() -> crate::feature::Feature {
+            let mut m = Meter::new("Channel Divinity".into(), 1, RestoreTime::default());
+            m.level_scaled = Some("cleric".into());
+            m.scale_table = vec![
+                LevelTier {
+                    at_level: 2,
+                    uses: 1,
+                },
+                LevelTier {
+                    at_level: 6,
+                    uses: 2,
+                },
+                LevelTier {
+                    at_level: 17,
+                    uses: 3,
+                },
+            ];
+            crate::feature::Feature {
+                name: "Channel Divinity (Cleric)".into(),
+                source: None,
+                effects: vec![crate::feature::Effect::Meter(m)],
+            }
+        }
+        fn paladin_cd() -> crate::feature::Feature {
+            let mut m = Meter::new("Channel Divinity".into(), 1, RestoreTime::default());
+            m.level_scaled = Some("paladin".into());
+            m.scale_table = vec![
+                LevelTier {
+                    at_level: 2,
+                    uses: 1,
+                },
+                LevelTier {
+                    at_level: 10,
+                    uses: 2,
+                },
+                LevelTier {
+                    at_level: 17,
+                    uses: 3,
+                },
+            ];
+            crate::feature::Feature {
+                name: "Channel Divinity (Paladin)".into(),
+                source: None,
+                effects: vec![crate::feature::Effect::Meter(m)],
+            }
+        }
+        let mk = |first: &dyn Fn() -> crate::feature::Feature,
+                  second: &dyn Fn() -> crate::feature::Feature| {
+            let mut c = Character::new(
+                "Test".into(),
+                10,
+                HitPoints {
+                    current: 90,
+                    max: 90,
+                    level_bonus: 0,
+                    bonus: 0,
+                    health_bonus_applied: 0,
+                },
+                ClassType::Cleric,
+                AbilityScores::default(),
+            );
+            c.classes.classes[0].level = Level(6);
+            c.classes.classes.push(crate::sheet::class::Class {
+                class: ClassType::Paladin,
+                subclass: String::new(),
+                spellcasting_ability: Some(Score::Cha),
+                level: Level(4),
+                hit_dice: ClassType::Paladin.get_hit_dice(),
+                health_bonus_per_level: 0,
+                healing_die_remaining: 4,
+                max_healing_die: 4,
+            });
+            c.add_feature(first());
+            c.add_feature(second());
+            c.sync_grant_meters();
+            c
+        };
+        let a = mk(&cleric_cd, &paladin_cd);
+        assert_eq!(a.meters.meters.get("Channel Divinity").unwrap().slot_number, 2);
+        let b = mk(&paladin_cd, &cleric_cd);
+        assert_eq!(b.meters.meters.get("Channel Divinity").unwrap().slot_number, 2);
+        // Paladin 10 / cleric 1: the paladin tier owns the pool.
+        let mut c = Character::new(
+            "Test".into(),
+            11,
+            HitPoints {
+                current: 100,
+                max: 100,
+                level_bonus: 0,
+                bonus: 0,
+                health_bonus_applied: 0,
+            },
+            ClassType::Paladin,
+            AbilityScores::default(),
+        );
+        c.classes.classes[0].level = Level(10);
+        c.classes.classes.push(crate::sheet::class::Class {
+            class: ClassType::Cleric,
+            subclass: String::new(),
+            spellcasting_ability: Some(Score::Wis),
+            level: Level(1),
+            hit_dice: ClassType::Cleric.get_hit_dice(),
+            health_bonus_per_level: 0,
+            healing_die_remaining: 1,
+            max_healing_die: 1,
+        });
+        c.add_feature(paladin_cd());
+        c.add_feature(cleric_cd());
+        c.sync_grant_meters();
+        assert_eq!(c.meters.meters.get("Channel Divinity").unwrap().slot_number, 2);
+    }
+
+    #[test]
+    fn tiered_charge_meters_collapse_to_highest() {
+        // Fighter 3 grants "Combat Superiority (4 uses)", fighter 7
+        // upgrades it to "(5 uses)": one resource, one meter.
+        use crate::sheet::meter::RestoreTime;
+        let mut c = Character::new(
+            "Test".into(),
+            8,
+            HitPoints {
+                current: 70,
+                max: 70,
+                level_bonus: 0,
+                bonus: 0,
+                health_bonus_applied: 0,
+            },
+            ClassType::Fighter,
+            AbilityScores::default(),
+        );
+        for (name, uses) in [("Combat Superiority (4 uses)", 4), ("Combat Superiority (5 uses)", 5)] {
+            c.add_feature(crate::feature::Feature {
+                name: name.into(),
+                source: None,
+                effects: vec![crate::feature::Effect::Meter(Meter::new(
+                    name.into(),
+                    uses,
+                    RestoreTime::default(),
+                ))],
+            });
+        }
+        let names: Vec<String> = c
+            .meters
+            .meters
+            .keys()
+            .filter(|k| k.starts_with("Combat Superiority"))
+            .cloned()
+            .collect();
+        assert_eq!(names, vec!["Combat Superiority (5 uses)".to_string()]);
+    }
+
+    #[test]
+    fn pact_slot_meters_collapse_as_warlock_levels() {
+        // Pact Magic is ONE shared-level pool: a level-14 warlock has
+        // 3x5th, not a museum of pact_slot_1..pact_slot_5 meters.
+        let mut c = Character::new(
+            "Test".into(),
+            14,
+            HitPoints {
+                current: 90,
+                max: 90,
+                level_bonus: 0,
+                bonus: 0,
+                health_bonus_applied: 0,
+            },
+            ClassType::Warlock,
+            AbilityScores::default(),
+        );
+        c.sync_spell_slots();
+        let pact: Vec<String> = c
+            .meters
+            .meters
+            .keys()
+            .filter(|k| k.starts_with("pact_slot_"))
+            .cloned()
+            .collect();
+        assert_eq!(pact, vec!["pact_slot_5".to_string()], "one pool");
+        assert_eq!(c.meters.meters["pact_slot_5"].slot_number, 3);
+        assert_eq!(c.pact_slots(), Some((3, 5)));
+    }
+
+    #[test]
+    fn multiclass_slot_math_2014() {
+        // SRD multiclass spellcasting: half-caster levels contribute
+        // HALF ROUNDED DOWN; a single Spellcasting class uses its own
+        // table. Sorcadin (paladin 3 / sorcerer 17) = caster 18, not 19.
+        let mut c = Character::new(
+            "Test".into(),
+            20,
+            HitPoints {
+                current: 100,
+                max: 100,
+                level_bonus: 0,
+                bonus: 0,
+                health_bonus_applied: 0,
+            },
+            ClassType::Paladin,
+            AbilityScores::default(),
+        );
+        // Single-class paladin 3: own table (3x1st).
+        c.classes.classes[0].level = Level(3);
+        assert_eq!(c.spell_slots().get(&1), Some(&3));
+        assert_eq!(c.spell_slots().get(&2), None);
+        // Add sorcerer 17: caster level 17 + floor(3/2) = 18.
+        c.classes.classes.push(crate::sheet::class::Class {
+            class: ClassType::Sorcerer,
+            subclass: String::new(),
+            spellcasting_ability: Some(Score::Cha),
+            level: Level(17),
+            hit_dice: ClassType::Sorcerer.get_hit_dice(),
+            health_bonus_per_level: 0,
+            healing_die_remaining: 17,
+            max_healing_die: 17,
+        });
+        assert_eq!(c.caster_level(), 18);
+        let slots = c.spell_slots();
+        assert_eq!(slots.get(&5), Some(&3), "18th-level row");
+        assert_eq!(slots.get(&6), Some(&1));
+        assert_eq!(slots.get(&9), Some(&1));
+        // Ranger 5 / cleric 1: floor(5/2) + 1 = 3 -> 4x1st, 2x2nd.
+        let mut r = Character::new(
+            "Test".into(),
+            6,
+            HitPoints {
+                current: 50,
+                max: 50,
+                level_bonus: 0,
+                bonus: 0,
+                health_bonus_applied: 0,
+            },
+            ClassType::Ranger,
+            AbilityScores::default(),
+        );
+        r.classes.classes[0].level = Level(5);
+        r.classes.classes.push(crate::sheet::class::Class {
+            class: ClassType::Cleric,
+            subclass: String::new(),
+            spellcasting_ability: Some(Score::Wis),
+            level: Level(1),
+            hit_dice: ClassType::Cleric.get_hit_dice(),
+            health_bonus_per_level: 0,
+            healing_die_remaining: 1,
+            max_healing_die: 1,
+        });
+        assert_eq!(r.caster_level(), 3);
+        assert_eq!(r.spell_slots().get(&2), Some(&2));
+        assert_eq!(r.spell_slots().get(&3), None);
+    }
+
+    #[test]
+    fn artificer_uses_own_table_single_class() {
+        // TCE artificer 20: 4/3/3/3/2 — ahead of the full table at
+        // ceil(20/3)=7 the engine used to apply.
+        let mut c = Character::new(
+            "Test".into(),
+            20,
+            HitPoints {
+                current: 100,
+                max: 100,
+                level_bonus: 0,
+                bonus: 0,
+                health_bonus_applied: 0,
+            },
+            ClassType::Artificer,
+            AbilityScores::default(),
+        );
+        let slots = c.spell_slots();
+        assert_eq!(slots.get(&5), Some(&2));
+        assert_eq!(slots.get(&4), Some(&3));
+        assert_eq!(slots.get(&3), Some(&3));
+        c.classes.classes[0].level = Level(11);
+        assert_eq!(c.spell_slots().get(&3), Some(&3), "11th: 4/3/3");
+    }
+
+    #[test]
     fn grant_meters_scale_with_class_levels() {
         // `level_scaled` meters (sorcery points: points equal to sorcerer
         // level) track levels in the named class — multiclass-correct,
@@ -2423,13 +2889,15 @@ mod tests {
 
     #[test]
     fn test_spell_slots_half_and_multiclass() {
-        // Paladin 5: half caster -> effective level 3.
+        // Paladin 5: caster_level() is the multiclass formula (floor);
+        // slots come from the paladin's OWN table (4x1st, 2x2nd).
         let sheet = leveled(ClassType::Paladin, 5);
-        assert_eq!(sheet.caster_level(), 3);
+        assert_eq!(sheet.caster_level(), 2);
         assert_eq!(sheet.spell_slots().get(&2), Some(&2));
         assert_eq!(sheet.spell_slots().get(&3), None);
 
-        // Wizard 3 + Paladin 3: 3 + ceil(3/2) = 5.
+        // Wizard 3 + Paladin 3: 3 + floor(3/2) = 4 (SRD: half levels
+        // round DOWN), so 3rd-level slots are still out of reach.
         let mut sheet = leveled(ClassType::Wizard, 3);
         sheet.classes.classes.push(Class {
             level: Level(3),
@@ -2441,8 +2909,9 @@ mod tests {
             subclass: String::new(),
             max_healing_die: 3,
         });
-        assert_eq!(sheet.caster_level(), 5);
-        assert_eq!(sheet.spell_slots().get(&3), Some(&2));
+        assert_eq!(sheet.caster_level(), 4);
+        assert_eq!(sheet.spell_slots().get(&3), None);
+        assert_eq!(sheet.spell_slots().get(&2), Some(&3));
     }
 
     #[test]

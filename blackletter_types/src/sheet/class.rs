@@ -359,6 +359,7 @@ impl FromStr for ClassType {
             "warlock" => ClassType::Warlock,
             "bard" => ClassType::Bard,
             "druid" => ClassType::Druid,
+            "artificer" => ClassType::Artificer,
             _ => ClassType::Other(s.to_string()),
         })
     }

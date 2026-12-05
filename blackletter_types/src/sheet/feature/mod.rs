@@ -31,7 +31,8 @@ pub struct Feature {
 }
 
 /// SRD features named "X (N uses)" are limited-use resources (Action
-/// Surge, Indomitable). Parse the use count from the name and the
+/// Surge, Indomitable); the SRD also phrases recharge as "X (N/rest)"
+/// (Channel Divinity). Parse the use count from the name and the
 /// recovery from the description: "short or long rest" restores on a
 /// short rest, otherwise long rest only. Returns `None` for features
 /// without a charge phrasing.
@@ -42,8 +43,8 @@ pub fn charge_meter(name: &str, desc: &str) -> Option<crate::sheet::meter::Meter
     }
     let open = name.rfind(" (")?;
     let tail = &name[open + 2..name.len() - 1];
-    let (num, word) = tail.split_once(' ')?;
-    if word != "use" && word != "uses" {
+    let (num, word) = tail.split_once(' ').or_else(|| tail.split_once('/'))?;
+    if word != "use" && word != "uses" && word != "rest" {
         return None;
     }
     let count: u32 = num.parse().ok()?;
