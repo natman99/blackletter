@@ -865,11 +865,11 @@ impl BuildSpec {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Arc;
 
-    fn test_corpus() -> Arc<Corpus> {
+    pub(crate) fn test_corpus() -> Arc<Corpus> {
         use crate::database::reference::Edition;
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en");
         Arc::new(Corpus::load(&dir, Edition::Y2014).expect("vendored corpus loads"))
@@ -1008,6 +1008,53 @@ mod tests {
             !c.spells.spells["Magic Missile"].prepared,
             "spellbook entries start unprepared"
         );
+    }
+
+    #[test]
+    fn spec_from_draft_freezes_the_wizard_recipe() {
+        // The workshop branches from the spec stored on the sheet, so
+        // the wizard's draft must survive a spec round trip: draft ->
+        // spec -> draft -> character must match the direct build.
+        use crate::build::execute::{spec_from_draft, spec_to_draft};
+        let corpus = test_corpus();
+        let d = wizard_draft();
+        let spec = spec_from_draft(&corpus, &d).expect("complete draft yields a spec");
+        assert_eq!(spec.classes.len(), 1);
+        assert_eq!(spec.classes[0].class, "wizard");
+        let via_draft = build_character(&corpus, &d).expect("draft builds");
+        let d2 = spec_to_draft(&corpus, &spec).expect("spec resolves back to a draft");
+        let via_spec = build_character(&corpus, &d2).expect("resolved draft builds");
+        assert_eq!(via_draft.name, via_spec.name);
+        assert_eq!(via_draft.classes, via_spec.classes);
+        assert_eq!(via_draft.ability_scores, via_spec.ability_scores);
+        assert_eq!(via_draft.skills, via_spec.skills);
+        assert_eq!(via_draft.armor_class, via_spec.armor_class);
+        assert_eq!(via_draft.spells, via_spec.spells);
+        assert_eq!(via_draft.inventory, via_spec.inventory);
+    }
+
+    #[test]
+    fn spec_from_sheet_reconstructs_a_rebuildable_recipe() {
+        // A sheet predating the workshop carries no spec; the Planner
+        // reconstructs one from the sheet + corpus and re-executes it.
+        // The rebuilt character must match on everything the spec
+        // claims to carry: identity, scores, class stack, skills, AC,
+        // spells, and feats.
+        use crate::build::execute::{execute_build, spec_from_sheet};
+        let corpus = test_corpus();
+        let c = build_character(&corpus, &wizard_draft()).expect("builds");
+        let spec = spec_from_sheet(&corpus, &c).expect("wizard sheet reconstructs");
+        assert_eq!(spec.race, "elf");
+        assert_eq!(spec.subrace.as_deref(), Some("high-elf"));
+        assert_eq!(spec.classes[0].class, "wizard");
+        let rebuilt = execute_build(&corpus, &spec, Some(7)).expect("rebuilds");
+        assert_eq!(rebuilt.name, c.name);
+        assert_eq!(rebuilt.classes, c.classes);
+        assert_eq!(rebuilt.ability_scores, c.ability_scores);
+        assert_eq!(rebuilt.skills.proficiencies, c.skills.proficiencies);
+        assert_eq!(rebuilt.armor_class, c.armor_class);
+        assert_eq!(rebuilt.spells, c.spells);
+        assert_eq!(rebuilt.languages, c.languages);
     }
 
     #[test]

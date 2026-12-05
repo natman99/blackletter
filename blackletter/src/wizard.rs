@@ -25,7 +25,7 @@ use crate::field::{Field, FieldCancel, FieldElement, FieldOwner, FieldSubmit};
 use crate::picker::{PickKind, Picker, PickerOutcome};
 use crate::theme;
 use blackletter_types::build::{
-    Draft, SpellPrompt, build_character, granted_indexes, spell_prompts,
+    Draft, SpellPrompt, build_character, execute::spec_from_draft, granted_indexes, spell_prompts,
 };
 
 pub const WIZARD_CTX: &str = "Wizard";
@@ -751,7 +751,12 @@ impl WizardView {
             return;
         }
         let outcome = match build_character(&self.corpus, &self.draft) {
-            Ok(c) => WizardOutcome::Finished(Box::new(c)),
+            Ok(mut c) => {
+                // Freeze the recipe into the sheet: the workshop's
+                // Planner branches from this spec (workshop plan).
+                c.spec = spec_from_draft(&self.corpus, &self.draft);
+                WizardOutcome::Finished(Box::new(c))
+            }
             Err(e) => {
                 self.say(format!("cannot create: {e}"), cx);
                 return;

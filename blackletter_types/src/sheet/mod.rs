@@ -20,6 +20,7 @@ pub mod spells;
 pub mod condition;
 pub mod damage;
 pub mod death;
+pub mod diff;
 pub mod feat;
 pub mod feature;
 pub mod grant;
@@ -137,6 +138,14 @@ pub struct Character {
     /// level number cannot reconstruct any of that.
     #[cfg_attr(feature = "serde", serde(default))]
     pub level_grants: Vec<LevelGrant>,
+    /// The build spec this character was created from, when it was built
+    /// by the wizard or the CLI (workshop plan): the reproducible
+    /// recipe the Planner branches from. Sheets predating it, or edited
+    /// outside the build path, carry `None` and get reconstructed
+    /// speculatively (`spec_from_sheet`).
+    #[cfg(feature = "serde")]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub spec: Option<crate::build::BuildSpec>,
 }
 
 /// Provenance for one class level entered. Keyed by `class_pos` (the
@@ -178,6 +187,8 @@ impl Character {
             needs_spell_prep: false,
             concentrating: None,
             level_grants: Vec::new(),
+            #[cfg(feature = "serde")]
+            spec: None,
             background: None,
             classes: Classes {
                 classes: vec![Class {
@@ -1248,6 +1259,8 @@ impl Default for Character {
             needs_spell_prep: false,
             concentrating: None,
             level_grants: Vec::new(),
+            #[cfg(feature = "serde")]
+            spec: None,
             background: None,
             gold: 0,
             classes: Default::default(),

@@ -20,8 +20,11 @@ pub fn run(
     let spec = suite::parse_spec(spec_path)?;
     let corpus = suite::load_corpus(packs, overrides)?;
 
-    let character =
+    let mut character =
         execute_build(&corpus, &spec, seed).map_err(|e| anyhow::anyhow!("build failed: {e:#}"))?;
+    // The sheet carries its own recipe (workshop plan): the Planner
+    // branches from the spec the build consumed.
+    character.spec = Some(spec);
 
     let out_path = out
         .map(Path::to_path_buf)
