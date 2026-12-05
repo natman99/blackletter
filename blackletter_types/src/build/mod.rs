@@ -560,7 +560,7 @@ fn grant_trait_spells(corpus: &Corpus, c: &mut Character, row: &crate::database:
 }
 
 /// Re-run racial trait grants after a level-up: spells whose character-
-/// level prereqs just opened (hellish rebuke at 3, fire blast at 5,
+/// level prereqs just opened (hellish rebuke at 3, fireball at 5,
 /// faerie fire at 3, …) land with their long-rest meters, and fixed
 /// trait proficiencies are re-applied. Traits are matched by name
 /// against the corpus trait rows; fully idempotent.

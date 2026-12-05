@@ -1765,9 +1765,9 @@
         },
         "spells": [
           {
-            "index": "fire-blast",
-            "name": "Fire Blast",
-            "url": "/api/2014/spells/fire-blast"
+            "index": "fireball",
+            "name": "Fireball",
+            "url": "/api/2014/spells/fireball"
           }
         ]
       }

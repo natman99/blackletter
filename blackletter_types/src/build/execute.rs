@@ -2668,8 +2668,8 @@ mod tests {
     fn racial_trait_grants_land_spells_meters_and_proficiencies() {
         // Trait rows are mechanical, not just prose: the tiefling's
         // Infernal Legacy grants thaumaturgy at will (no meter) and
-        // hellish rebuke 1/long rest at character level 3; fire blast
-        // (level 5) must NOT be there at level 4. Elf Weapon Training
+        // hellish rebuke 1/long rest at character level 3; fireball
+        // (level 5) must NOT be there at level 3. Elf Weapon Training
         // puts the four weapons on the proficiency list.
         let s = spec(
             r#"{
@@ -2690,7 +2690,7 @@ mod tests {
         assert!(c.meters.meters.get("Thaumaturgy").is_none(), "at-will: no meter");
         assert!(c.spells.spells.contains_key("Hellish Rebuke"), "level 3 grant at level 3");
         assert_eq!(c.meters.meters.get("Hellish Rebuke").map(|m| m.slot_number), Some(1));
-        assert!(!c.spells.spells.contains_key("Fire Blast"), "level 5 grant not at level 3");
+        assert!(!c.spells.spells.contains_key("Fireball"), "level 5 grant not at level 3");
 
         let s2 = spec(
             r#"{
