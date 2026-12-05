@@ -532,6 +532,29 @@ impl Character {
         self.features.inner.push(feature);
         self.sync_grant_meters();
     }
+    /// A re-granted feature name (the paladin class row grants a generic
+    /// "Channel Divinity"; the oath row refines it with the metered pool)
+    /// merges its `Effect::Meter` grants into the existing feature instead
+    /// of being discarded by name-dedup. Deduped by meter name.
+    pub fn merge_feature_meters(&mut self, name: &str, effects: &[crate::feature::Effect]) {
+        let mut merged = false;
+        if let Some(f) = self.features.inner.iter_mut().find(|f| f.name == name) {
+            for e in effects {
+                if let crate::feature::Effect::Meter(m) = e
+                    && !f.effects.iter().any(|existing| {
+                        matches!(existing,
+                            crate::feature::Effect::Meter(em) if em.name == m.name)
+                    })
+                {
+                    f.effects.push(e.clone());
+                    merged = true;
+                }
+            }
+        }
+        if merged {
+            self.sync_grant_meters();
+        }
+    }
     /// Add a feat grant.
     pub fn add_feat(&mut self, feat: Feat) {
         self.feats.push(feat);
@@ -1185,8 +1208,15 @@ impl Character {
                 } else if levels > 0 {
                     count = levels;
                 }
+            } else if let Some(score) = grant.ability_scaled {
+                // Charisma-modifier pools (Bardic Inspiration): the
+                // modifier, minimum one use.
+                count = self.ability_modifier_for(score).max(1) as u32;
             }
-            if grant.pb_scaled || grant.level_scaled.is_some() {
+            if grant.pb_scaled
+                || grant.level_scaled.is_some()
+                || grant.ability_scaled.is_some()
+            {
                 count = (count as i64 + grant.scale_offset as i64).max(0) as u32;
             }
             match best.get(grant.name.as_str()) {
@@ -1206,6 +1236,7 @@ impl Character {
             entry.pb_scaled = grant.pb_scaled;
             entry.level_scaled = grant.level_scaled.clone();
             entry.scale_table = grant.scale_table.clone();
+            entry.ability_scaled = grant.ability_scaled;
             entry.slot_number = count;
             entry.spent = entry.spent.min(entry.slot_number);
         }
@@ -2485,6 +2516,39 @@ mod tests {
         c.classes.classes[0].level = Level(20);
         c.sync_grant_meters();
         assert_eq!(c.meters.meters.get("Rage").unwrap().slot_number, 6);
+    }
+
+    #[test]
+    fn ability_scaled_meter_tracks_ability_modifier() {
+        // Bardic Inspiration: "a number of times equal to your Charisma
+        // modifier (a minimum of once)".
+        use crate::sheet::meter::RestoreTime;
+        let mut c = Character::new(
+            "Test".into(),
+            5,
+            HitPoints {
+                current: 30,
+                max: 30,
+                level_bonus: 0,
+                bonus: 0,
+                health_bonus_applied: 0,
+            },
+            ClassType::Bard,
+            AbilityScores::default(),
+        );
+        c.ability_scores.get_mut(&Score::Cha).base = 16;
+        let mut meter = Meter::new("Bardic Inspiration".into(), 1, RestoreTime::default());
+        meter.ability_scaled = Some(Score::Cha);
+        c.add_feature(crate::feature::Feature {
+            name: "Bardic Inspiration (d6)".into(),
+            source: None,
+            effects: vec![crate::feature::Effect::Meter(meter)],
+        });
+        assert_eq!(c.meters.meters.get("Bardic Inspiration").unwrap().slot_number, 3);
+        // Minimum one use even with a negative modifier.
+        c.ability_scores.get_mut(&Score::Cha).base = 8;
+        c.sync_grant_meters();
+        assert_eq!(c.meters.meters.get("Bardic Inspiration").unwrap().slot_number, 1);
     }
 
     #[test]

@@ -245,6 +245,7 @@ fn meter() {
             scale_offset: 0,
             level_scaled: None,
             scale_table: vec![],
+            ability_scaled: None,
         }
     );
 }
@@ -521,6 +522,7 @@ fn meter_functions() {
             scale_offset: 0,
             level_scaled: None,
             scale_table: vec![],
+            ability_scaled: None,
         }
     );
 }

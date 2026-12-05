@@ -5,3 +5,4 @@ ataxia_agent/.env
 .github/
 .*.txt
 .worktrees/
+/*.json

@@ -195,20 +195,22 @@ impl Character {
 
         let mut granted: Vec<String> = Vec::new();
         for name in &plan.feature_names {
-            if !self.has_grant(name) {
-                let mut effects = plan
-                    .feature_meters
+            let mut effects = plan
+                .feature_meters
+                .iter()
+                .filter(|m| &m.name == name)
+                .cloned()
+                .map(crate::feature::Effect::Meter)
+                .collect::<Vec<_>>();
+            effects.extend(
+                plan.feature_effects
                     .iter()
-                    .filter(|m| &m.name == name)
-                    .cloned()
-                    .map(crate::feature::Effect::Meter)
-                    .collect::<Vec<_>>();
-                effects.extend(
-                    plan.feature_effects
-                        .iter()
-                        .filter(|(n, _)| n == name)
-                        .flat_map(|(_, es)| es.iter().cloned()),
-                );
+                    .filter(|(n, _)| n == name)
+                    .flat_map(|(_, es)| es.iter().cloned()),
+            );
+            if self.has_grant(name) {
+                self.merge_feature_meters(name, &effects);
+            } else {
                 self.add_feature(Feature {
                     name: name.clone(),
                     source: Some(Source::Single("SRD (2014)".into())),
@@ -267,13 +269,19 @@ impl Character {
             }
             let exact = i64::from(row.level) == level;
             for f in &row.features {
-                if let Some(f) = corpus.feature(&f.index)
-                    && !self.has_grant(&f.name)
-                {
+                if let Some(f) = corpus.feature(&f.index) {
                     let mut effects =
                         crate::sheet::feature::charge_meter(&f.name, &f.desc.join("\n"))
                             .map_or_else(Vec::new, |m| vec![crate::feature::Effect::Meter(m)]);
                     effects.extend(f.effects.iter().cloned());
+                    if self.has_grant(&f.name) {
+                        // The class row granted a generic feature of this
+                        // name first (paladin's meterless "Channel
+                        // Divinity"); the subclass row refines it — merge
+                        // the meter effects rather than dropping them.
+                        self.merge_feature_meters(&f.name, &effects);
+                        continue;
+                    }
                     self.add_feature(Feature {
                         name: f.name.clone(),
                         source: Some(Source::Single("SRD (2014)".into())),
