@@ -9,6 +9,15 @@ in-repo under `srd/`; campaign content rides in as corpus *packs* (5e-bits
 shaped JSON dirs) merged over the SRD, and homebrew lives in a per-campaign
 library file.
 
+## Documentation
+
+- **`docs/user-guide.md`** — playing with Blackletter: the app's four modes
+  and their keys, the Workshop planner and its assertion pins, the CLI
+  build/suite workflow, packs, house rules, and agent (MCP) access.
+- `docs/library.md` — the homebrew/library + agent scraping contract.
+- `docs/campaign-notes.md` — the Shale campaign-vault bridge.
+- `docs/design-language.md` — the app's visual design system.
+
 ## Project Layout
 
 ### Blackletter Types
@@ -72,10 +81,11 @@ Headless CLI — the harness for humans and AI agents writing Blackletter types 
   the same rules surface, homebrew campaign rows included.
 
 ### Blackletter
-The GUI culmination of all the projects (GPUI). Three tabs: **ctrl-1** Sheet,
-**ctrl-2** Dungeon, **ctrl-3** Wiki. Sessions (mode, campaign, character) restore
-on launch; the status bar is the app's only feedback channel, and every tab's
-bottom tray lists only the hotkeys that work on screen.
+The GUI culmination of all the projects (GPUI). Four tabs: **ctrl-1** Sheet,
+**ctrl-2** Dungeon, **ctrl-3** Wiki, **ctrl-4** Workshop. Sessions (mode,
+campaign, character) restore on launch; the status bar is the app's only
+feedback channel, and every tab's bottom tray lists only the hotkeys that
+work on screen.
 
 **Sheet** — the character sheet, keyboard-first:
 - Hot reloading of the campaign/library files; consumables and HP survive reloads.
@@ -107,6 +117,16 @@ bottom tray lists only the hotkeys that work on screen.
 
 **Dungeon** — headless dungeon model (`blackletter_dungeon`) with a GUI: rooms,
 doors, floors, vertical links, enemy/loot/trap states, pathfinding, saves.
+
+**Workshop** — the character-planning bench (`[`/`]` walk sub-tabs). The
+**Planner** loads the open sheet's `BuildSpec` (reconstructing one when the
+sheet predates specs), forks in-memory branches, edits level choices
+(`a` ASI, `t` ASI→feat, `s` subclass, `+`/`-` level, `j`/`k` rail cursor),
+re-executes the whole build on the background executor, and diffs the branch
+against the sheet field-by-field before `c` commits it as one undo snapshot.
+`x` pins the sheet as a `<stem>-expect.json` assertion (the same format the
+CLI suite verifies); the assertion line re-checks on every sheet load.
+Inspector and Staging are placeholders until their phases.
 
 ### Blackletter Dungeon
 Headless dungeon-map model: rooms, doors, floors, pathfinding, saves. Ported
