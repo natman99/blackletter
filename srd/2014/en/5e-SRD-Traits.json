@@ -1765,9 +1765,9 @@
         },
         "spells": [
           {
-            "index": "fireball",
-            "name": "Fireball",
-            "url": "/api/2014/spells/fireball"
+            "index": "darkness",
+            "name": "Darkness",
+            "url": "/api/2014/spells/darkness"
           }
         ]
       }
