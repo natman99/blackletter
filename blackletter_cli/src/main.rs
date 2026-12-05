@@ -82,6 +82,10 @@ enum Command {
         /// Print the same snapshot JSON (see --write-expect) to stdout.
         #[arg(long)]
         json_summary: bool,
+        /// With --suite: report which corpus subclass indexes no spec
+        /// exercises; fail the run if any are uncovered.
+        #[arg(long)]
+        coverage: bool,
     },
     /// Print the level-by-level grant ledger of a character sheet.
     Ledger {
@@ -252,9 +256,10 @@ fn main() -> anyhow::Result<()> {
             verbose,
             write_expect,
             json_summary,
+            coverage,
         } => {
             if suite {
-                suite::run(&spec, &pack, &overrides, seed, verbose, write_expect)
+                suite::run(&spec, &pack, &overrides, seed, verbose, write_expect, coverage)
             } else {
                 build_cmd::run(
                     &spec,

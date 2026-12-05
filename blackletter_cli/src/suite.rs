@@ -59,6 +59,7 @@ pub fn run(
     seed: Option<u64>,
     verbose: bool,
     write_expect: bool,
+    coverage: bool,
 ) -> anyhow::Result<()> {
     let mut specs: Vec<PathBuf> = fs::read_dir(dir)?
         .filter_map(|e| {
@@ -90,6 +91,7 @@ pub fn run(
         .collect();
     let corpus = load_corpus(packs, overrides)?;
     let mut failures = 0;
+    let mut covered: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for orphan in &orphans {
         println!("FAIL orphan expectation {orphan}: no spec claims it");
         failures += 1;
@@ -102,6 +104,13 @@ pub fn run(
         let expect_path = spec_path.with_file_name(format!("{stem}-expect.json"));
         let outcome = (|| -> anyhow::Result<String> {
             let spec = parse_spec(spec_path)?;
+            for entry in &spec.classes {
+                if let Some(sc) = &entry.subclass
+                    && !sc.is_empty()
+                {
+                    covered.insert(sc.clone());
+                }
+            }
             let sheet = execute_build(&corpus, &spec, seed)?;
             if write_expect {
                 // Bulk pin refresh (`--suite --write-expect`): rewrite
@@ -146,6 +155,24 @@ pub fn run(
         }
     }
     println!("suite: {} specs, {} failed", specs.len(), failures);
+    if coverage {
+        // Which corpus subclass indexes does no spec exercise? Spec
+        // `subclass` fields carry the index they were built with.
+        let all: std::collections::BTreeSet<&str> =
+            corpus.subclasses.iter().map(|s| s.index.as_str()).collect();
+        let uncovered: Vec<&str> = all.iter().copied().filter(|i| covered.get(*i).is_none()).collect();
+        println!(
+            "coverage: {}/{} subclass indexes exercised",
+            all.len() - uncovered.len(),
+            all.len()
+        );
+        for u in &uncovered {
+            println!("  uncovered: {u}");
+        }
+        if !uncovered.is_empty() {
+            failures += 1;
+        }
+    }
     if failures > 0 {
         anyhow::bail!("suite: {failures} spec(s) failed");
     }
