@@ -1,11 +1,23 @@
-//! Workshop Planner (workshop plan, Phase 1): the 1–20 spec rail and
-//! the A/B branch diff. The character's `BuildSpec` (stored on the
-//! sheet, or reconstructed from it) renders as a level-by-level rail;
-//! `f` forks the spec into an ephemeral branch, `+`/`-` walk the
-//! branch's total level, `r` re-executes the branch on a BACKGROUND
-//! executor (the GUI thread never builds), and the meaningful-changes
-//! diff lands side-by-side. `c` commits the branch character to the
-//! sheet in one undo snapshot; `d` discards it.
+//! Workshop Planner (workshop plan, Phase 1): the 1–20 spec rail, the
+//! A/B branch diff, branch choice editing, and sheet assertions. The
+//! character's `BuildSpec` (stored on the sheet, or reconstructed from
+//! it) renders as a level-by-level rail; `f` forks the spec into an
+//! ephemeral branch, `+`/`-` walk the branch's total level, `j`/`k`
+//! move the rail cursor, and on the branch the cursor edits choices:
+//! `a` sets an ASI (repeat cycles the ability), `t` swaps that level's
+//! ASI for a feat (repeat cycles feats), `s` cycles the subclass.
+//! `r` re-executes the branch on a BACKGROUND executor (the GUI thread
+//! never builds) and the meaningful-changes diff lands side-by-side;
+//! invalid edits surface as the validator's own error, naming valid
+//! options. `c` commits the branch character to the sheet in one undo
+//! snapshot; `d` discards it.
+//!
+//! Assertions (Phase 1 task 5): `x` pins the current sheet into the
+//! `<sheet-stem>-expect.json` format next to the sheet file — the
+//! SAME format the CLI suite and `ledger --expect` read (the engine's
+//! `build::expect` module); `shift-x` clears it. The planner re-checks
+//! the pins whenever the sheet loads and shows a green/red assertion
+//! line, so any edit that breaks a pin turns the line red on return.
 //!
 //! Compute discipline (user ruling 2026-12-04): heavy math runs on the
 //! background executor with a visible "computing" state; a superseded
@@ -36,7 +48,14 @@ actions!(
         PlannerCommit,
         PlannerRecompute,
         PlannerLevelUp,
-        PlannerLevelDown
+        PlannerLevelDown,
+        PlannerUp,
+        PlannerDown,
+        PlannerAsi,
+        PlannerFeat,
+        PlannerSubclass,
+        PlannerPin,
+        PlannerUnpin
     ]
 );
 
@@ -51,6 +70,15 @@ pub fn planner_keys() -> Vec<KeyBinding> {
         KeyBinding::new("+", PlannerLevelUp, ctx),
         KeyBinding::new("=", PlannerLevelUp, ctx),
         KeyBinding::new("-", PlannerLevelDown, ctx),
+        KeyBinding::new("j", PlannerDown, ctx),
+        KeyBinding::new("down", PlannerDown, ctx),
+        KeyBinding::new("k", PlannerUp, ctx),
+        KeyBinding::new("up", PlannerUp, ctx),
+        KeyBinding::new("a", PlannerAsi, ctx),
+        KeyBinding::new("t", PlannerFeat, ctx),
+        KeyBinding::new("s", PlannerSubclass, ctx),
+        KeyBinding::new("x", PlannerPin, ctx),
+        KeyBinding::new("shift-x", PlannerUnpin, ctx),
     ]
 }
 
@@ -78,6 +106,12 @@ pub struct PlannerView {
     compute: Option<gpui::Task<()>>,
     status: SharedString,
     scroll: gpui::ScrollHandle,
+    /// Rail cursor (index into the rendered rail rows).
+    sel: usize,
+    /// Assertion file for the loaded sheet (`<sheet-stem>-expect.json`
+    /// beside the sheet file), and the current base-vs-pins mismatches.
+    assert_path: Option<std::path::PathBuf>,
+    assert_broken: Vec<String>,
     /// Hands the committed character back to the owner (the sheet,
     /// through one undo snapshot).
     on_commit: CommitFn,
@@ -103,18 +137,36 @@ impl PlannerView {
             compute: None,
             status: "open a sheet, then f to fork a branch".into(),
             scroll: gpui::ScrollHandle::new(),
+            sel: 0,
+            assert_path: None,
+            assert_broken: Vec::new(),
             on_commit: Box::new(on_commit),
         }
     }
 
     /// Load the planner from the live sheet character. Keeps an
     /// in-flight branch across re-entry: only the base refreshes, and
-    /// only when the sheet character actually changed.
-    pub fn load(&mut self, c: &Character, cx: &mut Context<Self>) {
+    /// only when the sheet character actually changed. `sheet_path`
+    /// locates the assertion file (`<stem>-expect.json` beside it).
+    pub fn load(
+        &mut self,
+        c: &Character,
+        sheet_path: Option<&std::path::Path>,
+        cx: &mut Context<Self>,
+    ) {
         let same = self.base.as_ref().is_some_and(|b| {
             b.name == c.name && b.classes.total_level() == c.classes.total_level()
         });
+        self.assert_path = sheet_path.map(|p| {
+            p.with_file_name(format!(
+                "{}-expect.json",
+                p.file_stem().unwrap_or_default().to_string_lossy()
+            ))
+        });
         if same {
+            self.base = Some(c.clone());
+            self.recheck_assertions();
+            cx.notify();
             return;
         }
         self.base = Some(c.clone());
@@ -130,6 +182,8 @@ impl PlannerView {
             Some(_) => "spec loaded from the sheet".into(),
             None => "no spec for this sheet (identity missing?)".into(),
         };
+        self.sel = 0;
+        self.recheck_assertions();
         cx.notify();
     }
 
@@ -147,7 +201,10 @@ impl PlannerView {
         self.branch_gen += 1;
         self.branch_char = None;
         self.deltas.clear();
-        self.say("branch forked — +/- set its level, r re-executes", cx);
+        self.say(
+            "branch forked — +/- level, j/k cursor, a/t/s edit, r re-executes",
+            cx,
+        );
     }
 
     fn discard(&mut self, cx: &mut Context<Self>) {
@@ -344,6 +401,255 @@ impl PlannerView {
         self.deltas.clear();
         self.say("branch committed to the sheet (ctrl-z there undoes)", cx);
     }
+
+    // ---- rail cursor + branch choice editing (Phase 1 task 3) ----
+
+    fn move_sel(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let rail = self.rail_spec();
+        let len = rail.as_ref().map_or(0, |s| self.rail_entries(s).len());
+        if len == 0 {
+            return;
+        }
+        let next = self.sel as isize + delta;
+        self.sel = next.clamp(0, len as isize - 1) as usize;
+        cx.notify();
+    }
+
+    /// The rail follows the branch when one is open — the branch is
+    /// what the user is editing; the base shows through the diff.
+    fn rail_spec(&self) -> Option<BuildSpec> {
+        self.branch.clone().or_else(|| self.spec.clone())
+    }
+
+    /// One entry per character level: label, class-entry position, and
+    /// that class's running level at this row.
+    fn rail_entries(&self, spec: &BuildSpec) -> Vec<(String, usize, i64)> {
+        rail_entries(&self.corpus, spec)
+    }
+
+    /// (class position, class level) at the cursor, from the branch.
+    fn cursor_class(&self) -> Option<(usize, i64)> {
+        let branch = self.branch.as_ref()?;
+        self.rail_entries(branch)
+            .get(self.sel)
+            .map(|&(_, pos, lvl)| (pos, lvl))
+    }
+
+    fn touch_branch(&mut self, cx: &mut Context<Self>) {
+        self.branch_gen += 1;
+        self.branch_char = None;
+        self.deltas.clear();
+        self.say("branch edited — r re-executes", cx);
+    }
+
+    /// `a`: make the cursor level an ASI. First press fills +2 to the
+    /// highest base; repeats cycle the target ability (str→dex→…).
+    fn edit_asi(&mut self, cx: &mut Context<Self>) {
+        let Some(branch) = self.branch.clone() else {
+            self.say("f forks a branch first", cx);
+            return;
+        };
+        let Some((pos, lvl)) = self.cursor_class() else {
+            return;
+        };
+        let level = self.sel as i64 + 1;
+        let class_name = branch.classes[pos].class.clone();
+        if !corpus_asi_at(&self.corpus, &class_name, lvl) {
+            self.say(format!("{class_name} {lvl} grants no ASI"), cx);
+            return;
+        }
+        let mut branch = branch;
+        if !branch.progression.levels.iter().any(|lc| lc.level == level) {
+            branch
+                .progression
+                .levels
+                .push(blackletter_types::build::LevelChoice {
+                    level,
+                    ..Default::default()
+                });
+            branch.progression.levels.sort_by_key(|lc| lc.level);
+        }
+        let li = branch
+            .progression
+            .levels
+            .iter()
+            .position(|lc| lc.level == level)
+            .unwrap();
+        let lc = &mut branch.progression.levels[li];
+        lc.feat = None;
+        let order = ["str", "dex", "con", "int", "wis", "cha"];
+        let next = lc
+            .asi
+            .keys()
+            .next()
+            .and_then(|k| order.iter().position(|s| *s == k.as_str()))
+            .map(|i| order[(i + 1) % order.len()].to_string())
+            .unwrap_or_else(|| {
+                branch
+                    .scores
+                    .iter()
+                    .max_by_key(|(_, v)| **v)
+                    .map(|(k, _)| k.clone())
+                    .unwrap_or_else(|| "str".to_string())
+            });
+        lc.asi = [(next.clone(), 2)].into_iter().collect();
+        self.branch = Some(branch);
+        self.touch_branch(cx);
+        self.say(format!("level {level}: ASI +2 {}", next.to_uppercase()), cx);
+    }
+
+    /// `t`: swap the cursor level's ASI for a feat; repeats cycle
+    /// through the corpus feats. Prereq violations surface on `r` as
+    /// the validator's own message, naming what's wrong.
+    fn edit_feat(&mut self, cx: &mut Context<Self>) {
+        let Some(branch) = self.branch.clone() else {
+            self.say("f forks a branch first", cx);
+            return;
+        };
+        let Some((pos, lvl)) = self.cursor_class() else {
+            return;
+        };
+        let level = self.sel as i64 + 1;
+        let class_name = branch.classes[pos].class.clone();
+        if !corpus_asi_at(&self.corpus, &class_name, lvl) {
+            self.say(format!("{class_name} {lvl} grants no ASI/feat"), cx);
+            return;
+        }
+        let mut feats: Vec<String> = self.corpus.feats.iter().map(|f| f.name.clone()).collect();
+        feats.sort();
+        feats.dedup();
+        if feats.is_empty() {
+            self.say("corpus has no feats", cx);
+            return;
+        }
+        let mut branch = branch;
+        if !branch.progression.levels.iter().any(|lc| lc.level == level) {
+            branch
+                .progression
+                .levels
+                .push(blackletter_types::build::LevelChoice {
+                    level,
+                    ..Default::default()
+                });
+            branch.progression.levels.sort_by_key(|lc| lc.level);
+        }
+        let li = branch
+            .progression
+            .levels
+            .iter()
+            .position(|lc| lc.level == level)
+            .unwrap();
+        let lc = &mut branch.progression.levels[li];
+        lc.asi.clear();
+        let next = lc
+            .feat
+            .as_ref()
+            .and_then(|f| feats.iter().position(|c| c == f))
+            .map(|i| feats[(i + 1) % feats.len()].clone())
+            .unwrap_or_else(|| feats[0].clone());
+        lc.feat = Some(next.clone());
+        self.branch = Some(branch);
+        self.touch_branch(cx);
+        self.say(format!("level {level}: feat {next}"), cx);
+    }
+
+    /// `s`: cycle the cursor level's class entry through its corpus
+    /// subclass options.
+    fn edit_subclass(&mut self, cx: &mut Context<Self>) {
+        let Some(branch) = self.branch.clone() else {
+            self.say("f forks a branch first", cx);
+            return;
+        };
+        let Some((pos, _)) = self.cursor_class() else {
+            return;
+        };
+        let mut branch = branch;
+        let class_name = branch.classes[pos].class.clone();
+        let Some(options) = self.corpus.class(&class_name).map(|c| {
+            c.subclasses
+                .iter()
+                .map(|s| s.index.clone())
+                .collect::<Vec<_>>()
+        }) else {
+            return;
+        };
+        if options.is_empty() {
+            self.say(format!("{class_name} has no subclasses"), cx);
+            return;
+        }
+        let next = match branch.classes[pos].subclass.as_deref() {
+            Some(c) => {
+                let i = options.iter().position(|o| o == c).map_or(0, |i| i + 1);
+                options[i % options.len()].clone()
+            }
+            None => options[0].clone(),
+        };
+        branch.classes[pos].subclass = Some(next.clone());
+        self.branch = Some(branch);
+        self.touch_branch(cx);
+        self.say(
+            format!("{class_name} subclass -> {next} (r re-executes)"),
+            cx,
+        );
+    }
+
+    // ---- assertions (Phase 1 task 5) ----
+
+    fn recheck_assertions(&mut self) {
+        self.assert_broken.clear();
+        let (Some(path), Some(base)) = (self.assert_path.as_ref(), self.base.as_ref()) else {
+            return;
+        };
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        if let Ok(e) = blackletter_types::build::expect::parse_expect(&text) {
+            self.assert_broken = blackletter_types::build::expect::diff(base, &e);
+        }
+    }
+
+    /// `x`: pin the current sheet as the assertion file (same format
+    /// the CLI suite pins).
+    fn pin_assertions(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.assert_path.clone() else {
+            self.say("assertions need a SAVED sheet (save it first)", cx);
+            return;
+        };
+        let Some(base) = self.base.clone() else {
+            self.say("no sheet loaded", cx);
+            return;
+        };
+        let json = serde_json::to_string_pretty(&blackletter_types::build::expect::snapshot(&base))
+            .expect("snapshot serializes");
+        match std::fs::write(&path, json) {
+            Ok(()) => {
+                self.recheck_assertions();
+                self.say(format!("assertions pinned: {}", path.display()), cx);
+            }
+            Err(e) => self.say(format!("pin failed: {e}"), cx),
+        }
+        cx.notify();
+    }
+
+    /// `shift-x`: remove the assertion file.
+    fn unpin_assertions(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.assert_path.clone() else {
+            self.say("no assertion file for this sheet", cx);
+            return;
+        };
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                self.assert_broken.clear();
+                self.say(format!("assertions cleared: {}", path.display()), cx);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.assert_broken.clear();
+                self.say("no assertion file to clear", cx);
+            }
+            Err(e) => self.say(format!("clear failed: {e}"), cx),
+        }
+        cx.notify();
+    }
 }
 
 /// True when the class's Levels row grants an ASI at class level `l`.
@@ -412,23 +718,30 @@ impl Render for PlannerView {
             (None, _) => "no sheet loaded".into(),
         };
 
-        // The 1–20 rail from the base spec.
+        // The rail follows the branch when one is open (that's what
+        // the cursor edits); the base shows through the diff.
         let mut rail = Vec::new();
-        if let Some(spec) = &self.spec {
-            for (i, row) in rail_rows(&self.corpus, spec).into_iter().enumerate() {
+        if let Some(spec) = self.rail_spec() {
+            for (i, (label, _pos, _lvl)) in self.rail_entries(&spec).into_iter().enumerate() {
+                let selected = i == self.sel;
                 rail.push(
                     div()
                         .id(("rail", i))
                         .flex()
                         .gap_3()
                         .px_2()
+                        .when(selected, |d| d.bg(theme::raised()))
                         .child(
                             div()
                                 .w(gpui::px(28.))
-                                .text_color(theme::faint())
+                                .text_color(if selected {
+                                    theme::accent()
+                                } else {
+                                    theme::faint()
+                                })
                                 .child(format!("{}", i + 1)),
                         )
-                        .child(div().child(row)),
+                        .child(div().child(label)),
                 );
             }
         }
@@ -493,6 +806,13 @@ impl Render for PlannerView {
             .on_action(cx.listener(|this, _: &PlannerCommit, w, cx| this.commit(w, cx)))
             .on_action(cx.listener(|this, _: &PlannerLevelUp, _, cx| this.bump_level(1, cx)))
             .on_action(cx.listener(|this, _: &PlannerLevelDown, _, cx| this.bump_level(-1, cx)))
+            .on_action(cx.listener(|this, _: &PlannerUp, _, cx| this.move_sel(-1, cx)))
+            .on_action(cx.listener(|this, _: &PlannerDown, _, cx| this.move_sel(1, cx)))
+            .on_action(cx.listener(|this, _: &PlannerAsi, _, cx| this.edit_asi(cx)))
+            .on_action(cx.listener(|this, _: &PlannerFeat, _, cx| this.edit_feat(cx)))
+            .on_action(cx.listener(|this, _: &PlannerSubclass, _, cx| this.edit_subclass(cx)))
+            .on_action(cx.listener(|this, _: &PlannerPin, _, cx| this.pin_assertions(cx)))
+            .on_action(cx.listener(|this, _: &PlannerUnpin, _, cx| this.unpin_assertions(cx)))
             .child(
                 div()
                     .flex()
@@ -501,6 +821,31 @@ impl Render for PlannerView {
                     .child(div().text_lg().child("Planner"))
                     .child(div().text_sm().text_color(theme::faint()).child(base_line)),
             )
+            .child({
+                let (color, line) = if !self.assert_broken.is_empty() {
+                    (
+                        theme::warn(),
+                        format!(
+                            "assertions: {} broken — {}",
+                            self.assert_broken.len(),
+                            self.assert_broken[0]
+                        ),
+                    )
+                } else if self.assert_path.as_ref().is_some_and(|p| p.exists()) {
+                    (
+                        theme::good(),
+                        "assertions hold (x re-pins, shift-x clears)".into(),
+                    )
+                } else if self.assert_path.is_some() {
+                    (
+                        theme::faint(),
+                        "no assertions — x pins this sheet's current state".into(),
+                    )
+                } else {
+                    (theme::faint(), "assertions need a saved sheet".into())
+                };
+                div().px_2().text_sm().text_color(color).child(line)
+            })
             .child(
                 div()
                     .flex_1()
@@ -549,8 +894,9 @@ fn stack_label(spec: &BuildSpec) -> String {
 }
 
 /// One display row per character level: the class gain, plus subclass
-/// and ASI/feat markers from the spec.
-fn rail_rows(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
+/// and ASI/feat markers from the spec — alongside the (class-entry
+/// position, running class level) the edit keys need.
+fn rail_entries(corpus: &Corpus, spec: &BuildSpec) -> Vec<(String, usize, i64)> {
     let total: i64 = spec.classes.iter().map(|e| e.levels).sum();
     // Resolve the per-level class order (explicit or contiguous).
     let mut order: Vec<&str> = vec![spec.classes[0].class.as_str()];
@@ -613,7 +959,7 @@ fn rail_rows(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
                 ));
             }
         }
-        rows.push(parts.join("  ·  "));
+        rows.push((parts.join("  ·  "), pos, running[pos]));
     }
     rows
 }
@@ -642,12 +988,12 @@ mod tests {
             }],
             background: "acolyte".into(),
             scores: [
-                ("str", 8),
+                ("str", 13),
                 ("dex", 14),
                 ("con", 15),
                 ("int", 16),
                 ("wis", 12),
-                ("cha", 10),
+                ("cha", 8),
             ]
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
@@ -711,7 +1057,8 @@ mod tests {
     fn forking_leveling_and_building_a_branch_diffs_against_the_sheet(cx: &mut TestAppContext) {
         let view = planner(cx);
         let base = execute_build(&test_corpus(), &spec(), Some(7)).unwrap();
-        view.update(cx, |p, _w, cx| p.load(&base, cx)).unwrap();
+        view.update(cx, |p, _w, cx| p.load(&base, None, cx))
+            .unwrap();
         assert!(view.read_with(cx, |p, _| p.spec.is_some()).unwrap());
         press(&view, "f", cx);
         assert!(view.read_with(cx, |p, _| p.branch.is_some()).unwrap());
@@ -745,10 +1092,98 @@ mod tests {
     }
 
     #[gpui::test]
+    fn cursor_edits_swap_an_asi_for_a_feat_and_cycle_the_subclass(cx: &mut TestAppContext) {
+        let view = planner(cx);
+        let base = execute_build(&test_corpus(), &spec(), Some(7)).unwrap();
+        view.update(cx, |p, _w, cx| p.load(&base, None, cx))
+            .unwrap();
+        press(&view, "f", cx);
+        for _ in 0..4 {
+            press(&view, "+", cx);
+        }
+        // Cursor to character level 4 (the autofilled ASI row), swap it
+        // for a feat: the SRD corpus's only feat is Grappler (STR 13).
+        for _ in 0..3 {
+            press(&view, "j", cx);
+        }
+        press(&view, "t", cx);
+        view.update(cx, |p, _, _| {
+            let b = p.branch.clone().unwrap();
+            let lc = b
+                .progression
+                .levels
+                .iter()
+                .find(|lc| lc.level == 4)
+                .unwrap();
+            assert_eq!(lc.feat.as_deref(), Some("Grappler"), "feat cycle landed");
+            assert!(lc.asi.is_empty(), "ASI cleared by the feat");
+        })
+        .unwrap();
+        press(&view, "r", cx);
+        view.update(cx, |p, _, _| {
+            let bc = p
+                .branch_char
+                .clone()
+                .unwrap_or_else(|| panic!("build failed: {}", p.status));
+            assert!(
+                bc.feats.iter().any(|f| f.name == "Grappler"),
+                "feat granted on the branch sheet"
+            );
+        })
+        .unwrap();
+        // Subclass cycling on the same branch. The SRD publishes one
+        // wizard school (Evocation), so the cycle wraps onto itself —
+        // what must be visible is that the edit landed and reported.
+        press(&view, "s", cx);
+        view.update(cx, |p, _, _| {
+            let b = p.branch.clone().unwrap();
+            assert_eq!(b.classes[0].subclass.as_deref(), Some("evocation"));
+            assert!(
+                p.status.contains("subclass -> evocation"),
+                "cycle reported: {}",
+                p.status
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn x_pins_assertions_beside_the_sheet_and_edits_turn_them_red(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("blackletter-assert-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sheet_path = dir.join("testey.json");
+        let view = planner(cx);
+        let base = execute_build(&test_corpus(), &spec(), Some(7)).unwrap();
+        view.update(cx, |p, _w, cx| p.load(&base, Some(&sheet_path), cx))
+            .unwrap();
+        press(&view, "x", cx);
+        let expect_path = dir.join("testey-expect.json");
+        assert!(expect_path.exists(), "pin wrote the expect file");
+        view.update(cx, |p, _, _| {
+            assert!(p.assert_broken.is_empty(), "fresh pin holds")
+        })
+        .unwrap();
+        // An edit that breaks a pin turns the line red on the next load.
+        let mut bumped = base.clone();
+        bumped.health.max += 5;
+        view.update(cx, |p, _w, cx| p.load(&bumped, Some(&sheet_path), cx))
+            .unwrap();
+        view.update(cx, |p, _, _| {
+            assert!(!p.assert_broken.is_empty(), "broken pin surfaces");
+            assert!(p.assert_broken.iter().any(|m| m.starts_with("hp_total")));
+        })
+        .unwrap();
+        press(&view, "shift-x", cx);
+        assert!(!expect_path.exists(), "shift-x cleared the file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
     fn a_discarded_branch_and_its_in_flight_build_leave_nothing_behind(cx: &mut TestAppContext) {
         let view = planner(cx);
         let base = execute_build(&test_corpus(), &spec(), Some(7)).unwrap();
-        view.update(cx, |p, _w, cx| p.load(&base, cx)).unwrap();
+        view.update(cx, |p, _w, cx| p.load(&base, None, cx))
+            .unwrap();
         press(&view, "f", cx);
         press(&view, "+", cx);
         press(&view, "r", cx); // build in flight

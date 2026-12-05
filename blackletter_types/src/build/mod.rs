@@ -15,6 +15,7 @@ use crate::sheet::{
 use serde::{Deserialize, Serialize};
 
 pub mod execute;
+pub mod expect;
 pub mod validate;
 
 /// Everything the wizard collects, as plain data (testable without gpui).

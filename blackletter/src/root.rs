@@ -1149,7 +1149,8 @@ impl RootView {
         let planner = self.planner.clone().expect("just built");
         if let Some(sheet) = self.sheet.clone() {
             let c = sheet.read(cx).doc().character.clone();
-            planner.update(cx, |p, cx| p.load(&c, cx));
+            let path = sheet.read(cx).doc().file.clone();
+            planner.update(cx, |p, cx| p.load(&c, path.as_deref(), cx));
         }
         window.focus(&planner.read(cx).focus_handle(cx), cx);
     }
