@@ -38,6 +38,24 @@ pub fn lens_matches(id: &WikiId, name: &str, facets: &FacetBag, lens: Lens, c: &
     }
 }
 
+/// Whether a fixed-table grant on the sheet names this spell outright
+/// (the Clockwork Magic table), keyed through a subclass entry whose
+/// class level has reached the spell's table level. The 2014 TCE table
+/// grants spell level n at class level n — BEFORE the slot budget
+/// reaches it (2nd-level table spells at class level 2, 2nd-level
+/// slots at 3) — so these grants bypass the slot gate, never eat one.
+fn fixed_table_grant(c: &Character, name: &str, spell_level: u8) -> bool {
+    SPELL_LIST_GRANTS.iter().any(|g| {
+        !g.fixed.is_empty()
+            && g.fixed.iter().any(|f| f.eq_ignore_ascii_case(name))
+            && c.classes.classes.iter().any(|cl| {
+                !cl.subclass.is_empty()
+                    && cl.level.0 >= i64::from(spell_level)
+                    && g.keys.iter().any(|k| name_eq(&cl.subclass, k))
+            })
+    })
+}
+
 /// Whether a spell-list grant on the sheet covers this spell (table in
 /// `database::grants`, shared with the build executor). The caller has
 /// already applied the slot-budget gate.
@@ -110,6 +128,11 @@ fn eligible(kind: WikiKind, name: &str, facets: &FacetBag, c: &Character) -> boo
             let Some(s) = &facets.spell else {
                 return false;
             };
+            // Fixed-table grants land at their table level regardless
+            // of the slot budget (see `fixed_table_grant`).
+            if fixed_table_grant(c, name, s.level) {
+                return true;
+            }
             // Cantrips (level 0) fit any slot budget; the class-list
             // gate still applies. Pact slots count too (`pact_slot_N`).
             if s.level > max_slot_level(c) {
@@ -272,8 +295,9 @@ mod tests {
     #[test]
     fn clockwork_magic_grants_fixed_table_and_replacement_schools() {
         let mut sorc = Character::default();
-        sorc.classes.classes.push(Class::new(Level(9), "sorcerer"));
-        sorc.classes.classes[0].subclass = "Clockwork Soul".into();
+        let mut cl = Class::new(Level(9), "sorcerer");
+        cl.subclass = "Clockwork Soul".into();
+        sorc.classes.classes.push(cl);
         for n in 1..=5 {
             sorc.meters.meters.insert(
                 format!("spell_slot_{n}"),
@@ -322,34 +346,41 @@ mod tests {
 
     #[test]
     fn clockwork_table_spells_are_never_slot_blocked() {
-        // The 2024 table grants each spell at exactly the level the
-        // slot budget reaches it — the gate must never eat a grant.
+        // The 2014 TCE table grants each pair one class level EARLIER
+        // than the slot budget reaches that spell level (2nd-level
+        // table spells at class level 2, 2nd-level slots at 3) — the
+        // gate must never eat a grant.
         // (gain level, spell level, table spell, its real class lists, school)
         let table = [
-            (1u8, 1u8, "Alarm", &["ranger", "wizard"][..], "abjuration"),
-            (3, 2, "Aid", &["cleric", "paladin"], "abjuration"),
             (
-                5,
+                1u8,
+                1u8,
+                "Shield",
+                &["sorcerer", "wizard"][..],
+                "abjuration",
+            ),
+            (2, 2, "Aid", &["cleric", "paladin"], "abjuration"),
+            (
+                3,
                 3,
                 "Dispel Magic",
                 &["cleric", "druid", "sorcerer", "wizard"],
                 "abjuration",
             ),
             (
-                7,
                 4,
-                "Freedom of Movement",
-                &["cleric", "druid", "ranger"],
+                4,
+                "Banishment",
+                &["paladin", "sorcerer", "warlock", "wizard"],
                 "abjuration",
             ),
-            (9, 5, "Wall of Force", &["sorcerer", "wizard"], "evocation"),
+            (5, 5, "Wall of Force", &["sorcerer", "wizard"], "evocation"),
         ];
         for (gain, spell_level, name, classes, school) in table {
             let mut sorc = Character::default();
-            sorc.classes
-                .classes
-                .push(Class::new(Level(i64::from(gain)), "sorcerer"));
-            sorc.classes.classes[0].subclass = "Clockwork Soul".into();
+            let mut cl = Class::new(Level(i64::from(gain)), "sorcerer");
+            cl.subclass = "Clockwork Soul".into();
+            sorc.classes.classes.push(cl);
             for n in 1..=((gain + 1) / 2) {
                 sorc.meters.meters.insert(
                     format!("spell_slot_{n}"),
@@ -366,11 +397,27 @@ mod tests {
                 "{name} eligible at sorcerer {gain}"
             );
         }
+        // The bypass honors the table's own schedule: a 5th-level
+        // table spell is not eligible at 1st.
+        let mut low = Character::default();
+        let mut cl = Class::new(Level(1), "sorcerer");
+        cl.subclass = "Clockwork Soul".into();
+        low.classes.classes.push(cl);
+        assert!(
+            !eligible(
+                WikiKind::Spell,
+                "Wall of Force",
+                &spell_facets(5, &["sorcerer", "wizard"], "evocation"),
+                &low
+            ),
+            "table spells land at their table level, not before"
+        );
         // Swap clause caps at the table's top level (5th): a 6th-level
         // transmutation is not a legal replacement at 13th.
         let mut high = Character::default();
-        high.classes.classes.push(Class::new(Level(13), "sorcerer"));
-        high.classes.classes[0].subclass = "Clockwork Soul".into();
+        let mut cl = Class::new(Level(13), "sorcerer");
+        cl.subclass = "Clockwork Soul".into();
+        high.classes.classes.push(cl);
         for n in 1..=7 {
             high.meters.meters.insert(
                 format!("spell_slot_{n}"),
