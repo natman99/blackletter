@@ -16,6 +16,7 @@ use blackletter_types::{
     condition::{Condition, ConditionKind},
     damage::DamageType,
     database::corpus::Corpus,
+    database::grants::{grant_for, name_eq},
     library::Library,
     roll::Advantage,
     sheet::feature::Effect,
@@ -75,6 +76,7 @@ actions!(
         UseCharge,
         DeleteGrant,
         RemoveClass,
+        SwapSpell,
     ]
 );
 
@@ -111,6 +113,7 @@ pub fn keybindings() -> Vec<KeyBinding> {
         "space" => ToggleRow,
         "u" => UseCharge,
         "shift-d" => DeleteGrant,
+        "shift-r" => SwapSpell,
         "shift-m" => RemoveClass,
         "d" => QuickDamage,
         "f" => QuickHeal,
@@ -350,6 +353,12 @@ impl SheetView {
 
     pub fn doc(&self) -> &SheetDoc {
         &self.doc
+    }
+
+    /// Replace the whole character in ONE undo snapshot (workshop
+    /// Planner commit: the branch build becomes the sheet).
+    pub fn replace_character(&mut self, c: blackletter_types::sheet::Character) {
+        self.doc.edit(|ch| *ch = c);
     }
 
     #[allow(dead_code)] // read by tests
@@ -3857,6 +3866,202 @@ impl SheetView {
         }
     }
 
+    /// `R` on a spell row: swap a subclass expanded-table spell for a
+    /// legal replacement (Clockwork Magic's clause). Offered only when
+    /// the spell sits in an expanded table AND `database::grants`
+    /// models that subclass's replacement rule — the same refuse-
+    /// rather-than-guess contract the build executor keeps.
+    fn on_swap_spell(&mut self, _: &SwapSpell, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.is_some()
+            || self.levelup.is_some()
+            || self.form.is_some()
+            || self.class_info.is_some()
+            || self.asi.is_some()
+        {
+            return;
+        }
+        if self.section != Section::Spells {
+            self.report("R replaces a subclass table spell (Spells tab)", cx);
+            return;
+        }
+        let Some((name, _)) = self.spell_rows().get(self.sel).cloned() else {
+            return;
+        };
+        let Some(corpus) = self.corpus.clone() else {
+            self.report("SRD corpus not found — pickers disabled", cx);
+            return;
+        };
+        // Which subclass's expanded table granted this spell?
+        let owner = self
+            .doc
+            .character
+            .classes
+            .classes
+            .iter()
+            .filter(|cl| !cl.subclass.is_empty())
+            .find_map(|cl| {
+                corpus.subclasses.iter().find(|s| {
+                    s.index == cl.subclass
+                        && s.spells.iter().any(|e| {
+                            name_eq(&e.spell.index, &name) || name_eq(&e.spell.name, &name)
+                        })
+                })
+            });
+        let Some(sub) = owner else {
+            self.report(
+                format!("`{name}` is not a subclass expanded-table spell"),
+                cx,
+            );
+            return;
+        };
+        let Some(grant) = grant_for(&sub.name) else {
+            self.report(
+                format!(
+                    "{}'s expanded table has no modeled replacement rule",
+                    sub.name
+                ),
+                cx,
+            );
+            return;
+        };
+        let from_level = self.doc.character.spells.spells[&name].level;
+        let lib = self.library.read(cx).clone();
+        let on_sheet: Vec<String> = self.doc.character.spells.spells.keys().cloned().collect();
+        let learned = |n: &str| on_sheet.iter().any(|x| name_eq(x, n));
+        let mut rows: Vec<(String, String, String)> = Vec::new();
+        for sp in &corpus.spells {
+            let classes: Vec<String> = sp.classes.iter().map(|c| c.index.clone()).collect();
+            if sp.level != from_level
+                || !grant.covers_spell(sp.level, &sp.school.index, &classes)
+                || learned(&sp.name)
+                || learned(&sp.index)
+            {
+                continue;
+            }
+            rows.push((
+                sp.index.clone(),
+                format!("{} — L{}", sp.name, sp.level),
+                format!("{} · replaces {name}", sp.school.name),
+            ));
+        }
+        for sp in lib.spells.values() {
+            let classes: Vec<String> = sp
+                .classes
+                .iter()
+                .map(|c| format!("{c:?}").to_lowercase())
+                .collect();
+            let school = format!("{:?}", sp.school);
+            if sp.level != from_level
+                || !grant.covers_spell(sp.level, &school, &classes)
+                || learned(&sp.name)
+            {
+                continue;
+            }
+            rows.push((
+                Library::custom_index(&sp.name),
+                format!("{} — L{} [custom]", sp.name, sp.level),
+                format!("{school} · replaces {name}"),
+            ));
+        }
+        if rows.is_empty() {
+            self.report(
+                format!(
+                    "no legal replacement for {name} (level {from_level}, lists {:?}, schools {:?})",
+                    grant.lists,
+                    grant.schools.unwrap_or(&[])
+                ),
+                cx,
+            );
+            return;
+        }
+        rows.sort_by(|a, b| a.1.cmp(&b.1));
+        let from = name.clone();
+        let sheet = cx.entity().downgrade();
+        let picker = cx.new(|cx| {
+            Picker::with_rows(
+                PickKind::Spell,
+                rows,
+                move |outcome, window, cx| {
+                    sheet
+                        .update(cx, |v, cx| v.finish_spell_swap(&from, outcome, window, cx))
+                        .ok();
+                },
+                cx,
+            )
+        });
+        self.picker = Some(picker.clone());
+        window.focus(&picker.read(cx).focus_handle(cx), cx);
+        self.report(
+            format!("replace {name}: filter, enter picks, esc cancels"),
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// The swap picker's answer: trade the table spell for the chosen
+    /// replacement and RECORD it on the sheet, so later retroactive
+    /// table grants (level-up) do not resurrect the traded-away spell.
+    fn finish_spell_swap(
+        &mut self,
+        from: &str,
+        outcome: PickerOutcome,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.picker = None;
+        window.focus(&self.focus_handle, cx);
+        let PickerOutcome::Chosen(index) = outcome else {
+            self.report("swap cancelled", cx);
+            cx.notify();
+            return;
+        };
+        let Some(corpus) = self.corpus.clone() else {
+            cx.notify();
+            return;
+        };
+        let prepared_caster = matches!(
+            self.doc.character.casting_mechanic(),
+            Some(CastingMechanic::Prepared) | Some(CastingMechanic::PreparedWithSpellbook)
+        );
+        let replacement = if let Some(custom) = index.strip_prefix("custom:") {
+            self.library.read(cx).spells.get(custom).cloned()
+        } else {
+            corpus
+                .spells
+                .iter()
+                .find(|s| s.index == index)
+                .cloned()
+                .and_then(|db| {
+                    blackletter_types::sheet::spells::Spell::try_from_database(
+                        db,
+                        &self.doc.character,
+                    )
+                    .ok()
+                })
+        };
+        let Some(mut sp) = replacement else {
+            self.report(format!("replacement `{index}` no longer resolves"), cx);
+            cx.notify();
+            return;
+        };
+        sp.prepared = prepared_caster || sp.level == 0;
+        let to = if index.starts_with("custom:") {
+            sp.name.clone()
+        } else {
+            index.clone()
+        };
+        let from_key = from.to_string();
+        let label = sp.name.clone();
+        self.doc.edit(move |c| {
+            c.spells.spells.remove(&from_key.clone());
+            c.spells.spells.insert(sp.name.clone(), sp);
+            c.expanded_swaps
+                .push(blackletter_types::sheet::ExpandedSwap { from: from_key, to });
+        });
+        self.report(format!("swapped {from} for {label} (ctrl-z to undo)"), cx);
+        cx.notify();
+    }
+
     /// enter: expand the selected entry's full description (features,
     /// spells, items), open the SRD picker on add rows, and open the
     /// class-detail popup on the Basic tab.
@@ -4546,6 +4751,7 @@ impl Render for SheetView {
             .on_action(cx.listener(Self::on_expand_row))
             .on_action(cx.listener(Self::on_use_charge))
             .on_action(cx.listener(Self::on_delete_grant))
+            .on_action(cx.listener(Self::on_swap_spell))
             .on_action(cx.listener(Self::on_remove_class))
             .on_action(cx.listener(Self::on_class_next))
             .on_action(cx.listener(Self::on_class_prev))
@@ -4938,10 +5144,14 @@ mod tests {
     }
 
     fn test_corpus() -> Arc<Corpus> {
+        Arc::new(test_corpus_owned())
+    }
+
+    fn test_corpus_owned() -> Corpus {
         use blackletter_types::database::reference::Edition;
         // The corpus is vendored in-repo under `srd/`.
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en");
-        Arc::new(Corpus::load(&dir, Edition::Y2014).expect("vendored corpus loads"))
+        Corpus::load(&dir, Edition::Y2014).expect("vendored corpus loads")
     }
 
     fn open_sheet_with(
@@ -6368,6 +6578,103 @@ mod tests {
         assert!(
             cx.read(|cx| view.read(cx).picker.is_none()),
             "picker dismisses after picking"
+        );
+    }
+
+    #[gpui::test]
+    fn shift_r_swaps_a_clockwork_table_spell(cx: &mut TestAppContext) {
+        // Blessing of the Clockwork in the sheet: `R` on an expanded-
+        // table spell opens a picker of legal same-level replacements,
+        // trades the spells, and RECORDS the swap so later retroactive
+        // table grants (level-up) never resurrect the traded-away one.
+        // The pack fixture lives in a throwaway temp dir the test owns.
+        let dir =
+            std::env::temp_dir().join(format!("blackletter-swap-pack-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("5e-SRD-Subclasses.json"),
+            r#"[{"index":"clockwork-soul","name":"Clockwork Soul","class":{"index":"warlock","name":"Warlock","url":"/api/2014/classes/warlock"},"subclass_flavor":"Otherworldly Patron","desc":["probe"],"spells":[{"prerequisites":[{"index":"level-1","name":"Level 1","type":"level"}],"spell":{"index":"burning-hands","name":"Burning Hands","url":""}},{"prerequisites":[{"index":"level-1","name":"Level 1","type":"level"}],"spell":{"index":"command","name":"Command","url":""}}],"url":""}]"#,
+        )
+        .unwrap();
+        let mut raw = test_corpus_owned();
+        raw.merge_dir(&dir).expect("swap pack merges");
+        std::fs::remove_dir_all(&dir).ok();
+        let corpus = Arc::new(raw);
+        let (window, root) = open_sheet_with(cx, Some(corpus.clone()));
+        let view = sheet(cx, &root);
+        // Seat the character as a Clockwork Soul warlock with the table
+        // spells granted (the level-up flow's own grant call).
+        view.update(cx, |v, _| {
+            v.doc.edit(move |c| {
+                c.classes.classes[0].set_class("warlock");
+                c.classes.classes[0].set_level(2);
+                c.classes.classes[0].subclass = "clockwork-soul".into();
+                let _ = c.grant_subclass_spells(&corpus, "clockwork-soul", 2);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "] ] ] ]"); // Spells
+        cx.run_until_parked();
+        let row = cx.read(|cx| {
+            view.read(cx)
+                .spell_rows()
+                .iter()
+                .position(|(n, _)| n == "Burning Hands")
+                .expect("table spell on the sheet")
+        });
+        view.update(cx, |v, _| v.sel = row);
+        cx.simulate_keystrokes(window.into(), "shift-r");
+        cx.run_until_parked();
+        assert!(
+            cx.read(|cx| view.read(cx).picker.is_some()),
+            "R opens the replacement picker on a table spell"
+        );
+        let rows = cx.read(|cx| {
+            view.read(cx)
+                .picker
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .row_indexes()
+        });
+        assert!(
+            rows.iter().any(|r| r == "expeditious-retreat"),
+            "legal L1 transmutation wizard-list spell offered: {rows:?}"
+        );
+        assert!(
+            !rows.iter().any(|r| r == "command"),
+            "already-learned spells stay out of the replacement list"
+        );
+        assert!(
+            !rows.iter().any(|r| r == "fireball"),
+            "wrong-level spells stay out"
+        );
+        cx.simulate_input(window.into(), "expeditious");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "enter");
+        cx.run_until_parked();
+        let (spells, swaps) = cx.read(|cx| {
+            let c = &view.read(cx).doc().character;
+            (
+                c.spells.spells.keys().cloned().collect::<Vec<_>>(),
+                c.expanded_swaps.clone(),
+            )
+        });
+        assert!(
+            spells.iter().any(|s| s == "Expeditious Retreat"),
+            "replacement learned: {spells:?}"
+        );
+        assert!(
+            !spells.iter().any(|s| s == "Burning Hands"),
+            "table spell traded away: {spells:?}"
+        );
+        assert_eq!(
+            swaps,
+            vec![blackletter_types::sheet::ExpandedSwap {
+                from: "Burning Hands".into(),
+                to: "expeditious-retreat".into(),
+            }],
+            "the swap is recorded on the sheet"
         );
     }
 

@@ -25,6 +25,8 @@ actions!(
         ModeDungeon,
         ModeWiki,
         ModeWorkshop,
+        WorkshopPrevSub,
+        WorkshopNextSub,
         NewCampaign,
         OpenCampaign,
         PrevDungeon,
@@ -92,6 +94,11 @@ pub fn keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-2", ModeDungeon, None),
         KeyBinding::new("ctrl-3", ModeWiki, None),
         KeyBinding::new("ctrl-4", ModeWorkshop, None),
+        // Sub-tab chords inside the workshop; the wizard and the sheet
+        // bind [ and ] in their own contexts and shadow these while
+        // focused, and the handlers no-op outside the workshop tab.
+        KeyBinding::new("[", WorkshopPrevSub, None),
+        KeyBinding::new("]", WorkshopNextSub, None),
         KeyBinding::new("ctrl-n", NewCampaign, None),
         KeyBinding::new("ctrl-shift-n", NewCharacter, None),
         KeyBinding::new("ctrl-o", OpenCampaign, None),
@@ -113,6 +120,16 @@ pub enum Mode {
     Dungeon,
     Wiki,
     Workshop,
+}
+
+/// Sub-tabs inside the Workshop tab (workshop plan): the Planner is
+/// live; Inspector/Staging are the Phase 2/3 homes already claimed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorkshopTab {
+    #[default]
+    Planner,
+    Inspector,
+    Staging,
 }
 
 pub struct RootView {
@@ -157,6 +174,8 @@ pub struct RootView {
     campaign_layer_sig: Option<(PathBuf, Option<PathBuf>, usize, bool)>,
     /// The new-character wizard (plan Task 5.1), open as a full view.
     wizard: Option<Entity<crate::wizard::WizardView>>,
+    workshop_tab: WorkshopTab,
+    planner: Option<Entity<crate::planner_view::PlannerView>>,
     /// The character-switch picker (ctrl-p).
     picker: Option<Entity<crate::picker::Picker>>,
     /// Live OS-appearance follower (system theme); installed once the
@@ -198,6 +217,8 @@ impl RootView {
             vault_label: None,
             campaign_layer_sig: None,
             wizard: None,
+            workshop_tab: WorkshopTab::default(),
+            planner: None,
             picker: None,
             _appearance_sub: None,
             help: false,
@@ -460,13 +481,18 @@ impl RootView {
     /// keys). Wraps instead of clipping at narrow widths.
     fn tray_keys(&self, cx: &App) -> Vec<(&'static str, &'static str)> {
         match self.mode {
-            Mode::Workshop => {
-                if self.wizard.is_some() {
-                    vec![("enter", "next"), ("esc", "discard draft")]
-                } else {
-                    vec![("ctrl-shift-n", "new character")]
-                }
-            }
+            Mode::Workshop => match (&self.wizard, self.workshop_tab) {
+                (Some(_), _) => vec![("enter", "next"), ("esc", "discard draft")],
+                (None, WorkshopTab::Planner) => vec![
+                    ("f", "fork"),
+                    ("+/-", "branch level"),
+                    ("r", "rebuild"),
+                    ("c", "commit"),
+                    ("d", "discard"),
+                    ("[ ]", "sub-tabs"),
+                ],
+                (None, _) => vec![("ctrl-shift-n", "new character"), ("[ ]", "sub-tabs")],
+            },
             Mode::Sheet => vec![
                 ("j/k", "move"),
                 ("[ ]", "section"),
@@ -638,10 +664,14 @@ impl RootView {
                 // The wizard is a pane, not a modal: leaving the tab
                 // keeps the draft (the entity survives, unrendered);
                 // re-entry hands it the keyboard back. With no draft
-                // the root itself holds focus so the global chords and
-                // ctrl-shift-n keep working.
+                // the Planner takes the keyboard (it survives too —
+                // branches and computed diffs are simply there on
+                // return); only the placeholder panes park focus on
+                // the root.
                 if let Some(view) = self.wizard.clone() {
                     window.focus(&view.read(cx).focus_handle(cx), cx);
+                } else if self.workshop_tab == WorkshopTab::Planner {
+                    self.ensure_planner(window, cx);
                 } else {
                     window.focus(&self.focus_handle, cx);
                 }
@@ -1052,6 +1082,99 @@ impl RootView {
         self.set_mode(Mode::Workshop, window, cx);
     }
 
+    fn on_workshop_prev_sub(
+        &mut self,
+        _: &WorkshopPrevSub,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cycle_workshop_sub(-1, window, cx);
+    }
+
+    fn on_workshop_next_sub(
+        &mut self,
+        _: &WorkshopNextSub,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cycle_workshop_sub(1, window, cx);
+    }
+
+    fn cycle_workshop_sub(&mut self, dir: i32, window: &mut Window, cx: &mut Context<Self>) {
+        // [ and ] are bound at the root context; everywhere else they
+        // belong to another view (or nothing) — no-op here.
+        if self.mode != Mode::Workshop || self.wizard.is_some() {
+            return;
+        }
+        let idx = match self.workshop_tab {
+            WorkshopTab::Planner => 0,
+            WorkshopTab::Inspector => 1,
+            WorkshopTab::Staging => 2,
+        };
+        self.workshop_tab = match (idx + dir + 3) % 3 {
+            0 => WorkshopTab::Planner,
+            1 => WorkshopTab::Inspector,
+            _ => WorkshopTab::Staging,
+        };
+        if self.workshop_tab == WorkshopTab::Planner {
+            self.ensure_planner(window, cx);
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
+        cx.notify();
+    }
+
+    /// Build (if needed), load from the open sheet, and focus the
+    /// Planner. Corpus-less installs keep the root focused (the
+    /// Planner has nothing to reason about).
+    pub fn ensure_planner(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.planner.is_none() {
+            let Some(corpus) = self.corpus.clone() else {
+                window.focus(&self.focus_handle, cx);
+                return;
+            };
+            let root = cx.entity().downgrade();
+            let view = cx.new(|cx| {
+                crate::planner_view::PlannerView::new(
+                    corpus,
+                    move |c, window, cx| {
+                        root.update(cx, |r, cx| r.on_planner_commit(c, window, cx))
+                            .ok();
+                    },
+                    cx,
+                )
+            });
+            self.planner = Some(view.clone());
+        }
+        let planner = self.planner.clone().expect("just built");
+        if let Some(sheet) = self.sheet.clone() {
+            let c = sheet.read(cx).doc().character.clone();
+            planner.update(cx, |p, cx| p.load(&c, cx));
+        }
+        window.focus(&planner.read(cx).focus_handle(cx), cx);
+    }
+
+    /// The Planner's commit: the branch character replaces the open
+    /// sheet in one undo snapshot (ctrl-z on the sheet reverts).
+    fn on_planner_commit(
+        &mut self,
+        c: blackletter_types::sheet::Character,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = c.name.clone();
+        match self.sheet.clone() {
+            Some(sheet) => {
+                sheet.update(cx, |v, _| v.replace_character(c));
+                self.set_status(
+                    format!("planner branch committed for {name} (ctrl-z undoes)"),
+                    cx,
+                );
+            }
+            None => self.set_status("planner commit needs an open sheet", cx),
+        }
+    }
+
     fn on_open_campaign(&mut self, _: &OpenCampaign, _: &mut Window, cx: &mut Context<Self>) {
         let root = cx.entity().downgrade();
         crate::files::pick_folder(
@@ -1199,6 +1322,11 @@ impl RootView {
     }
 
     #[allow(dead_code)] // read by sheet_view tests
+    #[cfg(test)]
+    pub fn workshop_tab(&self) -> WorkshopTab {
+        self.workshop_tab
+    }
+
     pub fn sheet_view(&self) -> Option<&gpui::Entity<SheetView>> {
         self.sheet.as_ref()
     }
@@ -1215,6 +1343,38 @@ impl RootView {
     #[allow(dead_code)]
     pub fn mode(&self) -> Mode {
         self.mode
+    }
+
+    /// The Workshop's internal sub-tab strip ([ / ] walk it).
+    fn workshop_sub_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let row = |label: &'static str, tab: WorkshopTab| {
+            let active = self.workshop_tab == tab;
+            div()
+                .id(label)
+                .px_2()
+                .py_1()
+                .text_sm()
+                .when(active, |d| d.underline().text_color(theme::accent()))
+                .when(!active, |d| d.text_color(theme::faint()))
+                .child(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.workshop_tab = tab;
+                    if tab == WorkshopTab::Planner {
+                        this.ensure_planner(window, cx);
+                    } else {
+                        window.focus(&this.focus_handle, cx);
+                    }
+                    cx.notify();
+                }))
+        };
+        div()
+            .flex()
+            .gap_1()
+            .px_2()
+            .pt_1()
+            .child(row("Planner", WorkshopTab::Planner))
+            .child(row("Inspector", WorkshopTab::Inspector))
+            .child(row("Staging", WorkshopTab::Staging))
     }
 
     /// Underline tab (design-language.md §2): active = 2px bottom accent
@@ -1276,6 +1436,8 @@ impl Render for RootView {
             .on_action(cx.listener(Self::on_mode_dungeon))
             .on_action(cx.listener(Self::on_mode_wiki))
             .on_action(cx.listener(Self::on_mode_workshop))
+            .on_action(cx.listener(Self::on_workshop_prev_sub))
+            .on_action(cx.listener(Self::on_workshop_next_sub))
             .on_action(cx.listener(Self::on_new_campaign))
             .on_action(cx.listener(Self::on_open_campaign))
             .on_action(cx.listener(Self::on_prev_dungeon))
@@ -1330,15 +1492,56 @@ impl Render for RootView {
                             self.sheet.clone(),
                             self.wiki.clone(),
                         ) {
-                            (Mode::Workshop, _, _, _) => match self.wizard.clone() {
-                                Some(view) => view.into_any_element(),
-                                None => div()
+                            (Mode::Workshop, _, _, _) => match (
+                                self.wizard.clone(),
+                                self.workshop_tab,
+                                self.planner.clone(),
+                            ) {
+                                (Some(view), _, _) => view.into_any_element(),
+                                (None, WorkshopTab::Planner, Some(view)) => div()
                                     .size_full()
                                     .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_2xl()
-                                    .child("Workshop — start a new character (ctrl-shift-n)")
+                                    .flex_col()
+                                    .child(self.workshop_sub_bar(cx))
+                                    .child(div().flex_1().min_h_0().child(view))
+                                    .into_any_element(),
+                                (None, WorkshopTab::Planner, None) => div()
+                                    .size_full()
+                                    .flex()
+                                    .flex_col()
+                                    .child(self.workshop_sub_bar(cx))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_2xl()
+                                            .child("Planner — needs the SRD corpus"),
+                                    )
+                                    .into_any_element(),
+                                (None, tab, _) => div()
+                                    .size_full()
+                                    .flex()
+                                    .flex_col()
+                                    .child(self.workshop_sub_bar(cx))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_2xl()
+                                            .child(match tab {
+                                                WorkshopTab::Inspector => {
+                                                    "Inspector — provenance tree & linter (Phase 2)"
+                                                }
+                                                WorkshopTab::Staging => {
+                                                    "Staging — what-ifs & prep loadouts (Phase 3)"
+                                                }
+                                                WorkshopTab::Planner => unreachable!(),
+                                            }),
+                                    )
                                     .into_any_element(),
                             },
                             (Mode::Dungeon, Some(view), _, _) => view.into_any_element(),
@@ -1833,5 +2036,79 @@ mod tests {
         cx.simulate_keystrokes(window.into(), "ctrl-3");
         cx.run_until_parked();
         assert_eq!(cx.read(|cx| root.read(cx).vault_status()), None);
+    }
+
+    /// The [ / ] sub-tab chords inside the Workshop (workshop plan):
+    /// bound at the root context and wired to handlers — the missing
+    /// `.on_action` wiring pitfall makes a bound key silently dead, so
+    /// this drives the keystrokes, not the methods.
+    #[gpui::test]
+    fn the_workshop_sub_tab_chords_cycle_planner_inspector_staging(cx: &mut gpui::TestAppContext) {
+        use crate::autosave::Autosave;
+        use crate::session::Session;
+        cx.update(|cx| {
+            cx.bind_keys(keybindings());
+            cx.bind_keys(crate::sheet_view::keybindings());
+            cx.bind_keys(crate::field::field_keys(crate::dungeon_view::FIELD_CTX));
+            cx.bind_keys(crate::picker::picker_keys());
+            cx.bind_keys(crate::form::form_keys());
+            cx.bind_keys(crate::wizard::wizard_keys());
+            cx.bind_keys(crate::planner_view::planner_keys());
+            Autosave::init(cx);
+        });
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en");
+        let corpus = std::sync::Arc::new(
+            blackletter_types::database::corpus::Corpus::load(
+                &dir,
+                blackletter_types::database::reference::Edition::Y2014,
+            )
+            .expect("vendored corpus loads"),
+        );
+        let window = cx.add_window(|_, cx| {
+            RootView::new(
+                cx,
+                Session::default(),
+                None,
+                Some(corpus),
+                Library::default(),
+                None,
+                None,
+            )
+        });
+        window
+            .update(cx, |view, window, cx| window.focus(view.focus_handle(), cx))
+            .unwrap();
+        cx.simulate_keystrokes(window.into(), "ctrl-4");
+        cx.run_until_parked();
+        let root = window.root(cx).unwrap();
+        assert_eq!(root.read_with(cx, |r, _| r.mode()), Mode::Workshop);
+        assert_eq!(
+            root.read_with(cx, |r, _| r.workshop_tab()),
+            WorkshopTab::Planner,
+            "the Planner is the default sub-tab"
+        );
+        // The Planner took the keyboard on entry; [ and ] are bound at
+        // the root context and must still reach the root handlers.
+        cx.simulate_keystrokes(window.into(), "]");
+        cx.run_until_parked();
+        assert_eq!(
+            root.read_with(cx, |r, _| r.workshop_tab()),
+            WorkshopTab::Inspector,
+            "] advances the sub-tab"
+        );
+        cx.simulate_keystrokes(window.into(), "] ]");
+        cx.run_until_parked();
+        assert_eq!(
+            root.read_with(cx, |r, _| r.workshop_tab()),
+            WorkshopTab::Planner,
+            "] wraps back to the Planner"
+        );
+        cx.simulate_keystrokes(window.into(), "[");
+        cx.run_until_parked();
+        assert_eq!(
+            root.read_with(cx, |r, _| r.workshop_tab()),
+            WorkshopTab::Staging,
+            "[ walks backwards"
+        );
     }
 }

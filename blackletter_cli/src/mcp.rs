@@ -23,12 +23,14 @@ use serde_json::{Value, json};
 
 use blackletter_types::{
     Character, Item,
-    build::execute::edit_distance,
+    build::BuildSpec,
+    build::execute::{edit_distance, execute_build, spec_from_sheet},
     campaign::CampaignIndex,
     database::corpus::Corpus,
     database::grants::name_eq,
     database::spell::DatabaseSpell,
     library::Library,
+    sheet::diff::diff_characters,
     sheet::{
         background::Background,
         class::{CastingMechanic, ClassType},
@@ -118,6 +120,56 @@ pub struct SlotTableRequest {
     pub class: String,
     #[schemars(description = "class level, 1-20")]
     pub level: i64,
+}
+
+// Workshop tools (workshop plan): headless build/branch/diff math.
+// Deliberately NOT connected to the live desktop app — agent and app
+// meet only through sheet files, and both sides guard writes: this
+// server refuses to replace an existing file unless `overwrite` is
+// explicit, and the app refuses to save over a file that changed on
+// disk under it. Neither can silently clobber the other.
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct BuildRequest {
+    #[schemars(description = "the full BuildSpec JSON (schema: `blackletter_cli schema build`)")]
+    pub spec: Value,
+    #[schemars(
+        description = "seed for HP rolls; pass the SAME seed to keep A/B branches comparable"
+    )]
+    #[serde(default)]
+    pub seed: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct TwoSpecRequest {
+    pub spec_a: Value,
+    pub spec_b: Value,
+    #[serde(default)]
+    pub seed: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SheetRequest {
+    #[schemars(
+        description = "the full character-sheet JSON (schema: `blackletter_cli schema character`)"
+    )]
+    pub character: Value,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct TwoSheetRequest {
+    pub sheet_a: Value,
+    pub sheet_b: Value,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SaveSheetRequest {
+    #[schemars(description = "destination path for the sheet JSON")]
+    pub path: String,
+    pub character: Value,
+    #[schemars(description = "must be true to replace an EXISTING file (write-conflict guard)")]
+    #[serde(default)]
+    pub overwrite: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -661,6 +713,84 @@ impl RulesTools {
             Err(e) => tool_error(e),
         }
     }
+
+    #[tool(
+        description = "Validate a BuildSpec WITHOUT building: shape problems plus corpus problems (unknown indexes, missing subclass/ASI/spell picks at each level). Returns {valid, problems}. The spec schema prints with `blackletter_cli schema build`. Headless: never touches the running app."
+    )]
+    fn validate_build(&self, Parameters(req): Parameters<BuildRequest>) -> CallToolResult {
+        match serde_json::from_value::<BuildSpec>(req.spec.clone()) {
+            Err(e) => tool_error(format!("spec JSON: {e}")),
+            Ok(spec) => {
+                let mut problems = spec.validate();
+                problems.extend(blackletter_types::build::validate::validate_spec(
+                    &self.corpus,
+                    &spec,
+                ));
+                tool_json(json!({"valid": problems.is_empty(), "problems": problems}))
+            }
+        }
+    }
+
+    #[tool(
+        description = "Build a character from a BuildSpec and return the FULL sheet JSON, with the spec stored on the sheet so the app's Planner can branch from it later. Seeded HP rolls (same seed = comparable A/B). Headless: writes nothing."
+    )]
+    fn build_character(&self, Parameters(req): Parameters<BuildRequest>) -> CallToolResult {
+        match self.build_character_value(&req.spec, req.seed) {
+            Ok(v) => tool_json(v),
+            Err(e) => tool_error(e),
+        }
+    }
+
+    #[tool(
+        description = "A/B branch diff: build two BuildSpecs with the SAME seed and return the meaningful changes between the resulting characters (level, class stack, scores, saves, AC, HP, slots, feats, features, spells...). The heavy math is engine-side; the answer is a compact delta table. Headless."
+    )]
+    fn diff_builds(&self, Parameters(req): Parameters<TwoSpecRequest>) -> CallToolResult {
+        let a = match self.build_character_value(&req.spec_a, req.seed) {
+            Ok(v) => v,
+            Err(e) => return tool_error(format!("spec_a: {e}")),
+        };
+        let b = match self.build_character_value(&req.spec_b, req.seed) {
+            Ok(v) => v,
+            Err(e) => return tool_error(format!("spec_b: {e}")),
+        };
+        match self.diff_sheets_value(&a, &b) {
+            Ok(v) => tool_json(v),
+            Err(e) => tool_error(e),
+        }
+    }
+
+    #[tool(
+        description = "Reconstruct the BuildSpec a character sheet was built from (sheets saved without a stored spec): identity, class stack, scores, picks, progression — re-executing the spec reproduces the sheet's numbers. Returns {spec: <BuildSpec JSON>}, or {spec: null} when reconstruction is impossible. Headless."
+    )]
+    fn reconstruct_spec(&self, Parameters(req): Parameters<SheetRequest>) -> CallToolResult {
+        match serde_json::from_value::<Character>(req.character.clone()) {
+            Err(e) => tool_error(format!("sheet JSON: {e}")),
+            Ok(c) => {
+                let spec = spec_from_sheet(&self.corpus, &c);
+                tool_json(json!({"spec": spec}))
+            }
+        }
+    }
+
+    #[tool(
+        description = "Diff two character-sheet JSONs directly (no rebuild): meaningful changes only — the same delta table the Planner shows. Headless."
+    )]
+    fn diff_sheets(&self, Parameters(req): Parameters<TwoSheetRequest>) -> CallToolResult {
+        match self.diff_sheets_value(&req.sheet_a, &req.sheet_b) {
+            Ok(v) => tool_json(v),
+            Err(e) => tool_error(e),
+        }
+    }
+
+    #[tool(
+        description = "Save a character sheet JSON to a path: the JSON is re-validated through the engine type first, then written atomically (temp+rename). WRITE-CONFLICT GUARD: an existing path is REFUSED unless overwrite:true, and the desktop app refuses to save over a file that changed on disk under it — so an agent write and an open app sheet cannot silently clobber each other. Not connected to the live app."
+    )]
+    fn save_character(&self, Parameters(req): Parameters<SaveSheetRequest>) -> CallToolResult {
+        match self.save_character_value(&req.path, &req.character, req.overwrite.unwrap_or(false)) {
+            Ok(v) => tool_json(v),
+            Err(e) => tool_error(e),
+        }
+    }
 }
 
 impl RulesTools {
@@ -1178,6 +1308,59 @@ fn tool_text(msg: String) -> CallToolResult {
     CallToolResult::success(vec![ContentBlock::text(msg)])
 }
 
+impl RulesTools {
+    fn build_character_value(&self, spec: &Value, seed: Option<u64>) -> Result<Value, String> {
+        let spec: BuildSpec =
+            serde_json::from_value(spec.clone()).map_err(|e| format!("spec JSON: {e}"))?;
+        let mut c = execute_build(&self.corpus, &spec, seed).map_err(|e| format!("{e:#}"))?;
+        // The sheet carries its own recipe (workshop plan).
+        c.spec = Some(spec);
+        serde_json::to_value(&c).map_err(|e| e.to_string())
+    }
+
+    fn diff_sheets_value(&self, a: &Value, b: &Value) -> Result<Value, String> {
+        let a: Character = serde_json::from_value(a.clone()).map_err(|e| e.to_string())?;
+        let b: Character = serde_json::from_value(b.clone()).map_err(|e| e.to_string())?;
+        serde_json::to_value(diff_characters(&a, &b)).map_err(|e| e.to_string())
+    }
+
+    fn save_character_value(
+        &self,
+        path: &str,
+        character: &Value,
+        overwrite: bool,
+    ) -> Result<Value, String> {
+        // Re-validate through the engine type: a malformed agent write
+        // never lands on disk. Character's serde is lenient (defaults
+        // everywhere), so also demand the identity fields a real sheet
+        // must carry — `{"nope": 1}` must not save as a blank sheet.
+        if character.get("name").and_then(Value::as_str).is_none()
+            || character.get("classes").is_none()
+        {
+            return Err(
+                "character JSON must carry name and classes (schema:                  `blackletter_cli schema character`)"
+                    .into(),
+            );
+        }
+        let c: Character = serde_json::from_value(character.clone()).map_err(|e| e.to_string())?;
+        let target = std::path::Path::new(path);
+        if target.exists() && !overwrite {
+            return Err(format!(
+                "{path} already exists — pass overwrite:true to replace it, or save under a new name                  (the desktop app may have this sheet open; it will refuse to clobber this write,                  but two agents overwriting each other is on you)"
+            ));
+        }
+        let json = serde_json::to_string_pretty(&c).map_err(|e| e.to_string())?;
+        let tmp = target.with_extension("json.tmp");
+        std::fs::write(&tmp, &json).map_err(|e| format!("writing {tmp:?}: {e}"))?;
+        std::fs::rename(&tmp, target).map_err(|e| format!("renaming into {path}: {e}"))?;
+        Ok(json!({
+            "saved": path,
+            "name": c.name,
+            "level": c.classes.total_level(),
+        }))
+    }
+}
+
 fn tool_json(v: Value) -> CallToolResult {
     // Compact, not pretty: agents parse JSON fine and tokens are precious.
     CallToolResult::success(vec![ContentBlock::text(v.to_string())])
@@ -1263,6 +1446,108 @@ mod tests {
             t.campaign_show_value("Endara/Wash.md").unwrap()["campaign"],
             "no vault configured"
         );
+    }
+
+    fn wizard_spec(level: u64) -> Value {
+        let mut known: Vec<String> = [
+            "magic-missile",
+            "shield",
+            "detect-magic",
+            "burning-hands",
+            "charm-person",
+            "feather-fall",
+        ]
+        .map(String::from)
+        .to_vec();
+        let mut cantrips: Vec<String> = ["fire-bolt", "light", "mage-hand"]
+            .map(String::from)
+            .to_vec();
+        let mut progression = json!({"levels": []});
+        if level >= 5 {
+            known.extend(
+                [
+                    "acid-arrow",
+                    "alarm",
+                    "blur",
+                    "find-familiar",
+                    "invisibility",
+                    "levitate",
+                    "expeditious-retreat",
+                    "mirror-image",
+                    "misty-step",
+                    "web",
+                ]
+                .map(String::from),
+            );
+            cantrips.push("mending".to_string());
+            progression = json!({"levels": [{"level": 4, "asi": {"int": 2}}]});
+        }
+        json!({
+            "name": "Testey",
+            "race": "elf",
+            "subrace": "high-elf",
+            "classes": [{"class": "wizard", "levels": level, "subclass": "evocation"}],
+            "background": "acolyte",
+            "scores": {"str": 8, "dex": 14, "con": 15, "int": 16, "wis": 12, "cha": 10},
+            "choices": {
+                "skills": ["arcana", "history"],
+                "equipment": ["quarterstaff", "component-pouch", "scholars-pack"]
+            },
+            "spells": {"cantrips": cantrips, "known": known},
+            "progression": progression
+        })
+    }
+
+    #[test]
+    fn workshop_build_carries_its_spec_and_diffs_cleanly() {
+        let t = tools();
+        let a = t.build_character_value(&wizard_spec(1), Some(7)).unwrap();
+        assert_eq!(a["name"], "Testey");
+        assert!(a["spec"].is_object(), "the sheet carries its recipe");
+        let b = t.build_character_value(&wizard_spec(5), Some(7)).unwrap();
+        let d = t.diff_sheets_value(&a, &b).unwrap();
+        let rows = d.as_array().unwrap();
+        assert!(rows.iter().any(|r| r["field"] == "level"), "{d}");
+        // Reconstructing a spec-less sheet reproduces the build.
+        let mut bare = a.clone();
+        bare["spec"] = json!(null);
+        let c: Character = serde_json::from_value(bare).unwrap();
+        let rec = blackletter_types::build::execute::spec_from_sheet(&t.corpus, &c)
+            .expect("reconstructable");
+        let a2 = t
+            .build_character_value(&serde_json::to_value(&rec).unwrap(), Some(7))
+            .unwrap();
+        let d2 = t.diff_sheets_value(&a, &a2).unwrap();
+        assert!(d2.as_array().unwrap().is_empty(), "rebuild matches: {d2}");
+    }
+
+    #[test]
+    fn save_character_guards_existing_paths_and_malformed_json() {
+        let t = tools();
+        let dir = std::env::temp_dir().join(format!("bl_mcp_save_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let built = t.build_character_value(&wizard_spec(1), Some(7)).unwrap();
+        let path = dir.join("testey.json");
+        let saved = t
+            .save_character_value(path.to_str().unwrap(), &built, false)
+            .unwrap();
+        assert_eq!(saved["name"], "Testey");
+        // Conflict guard: existing path refused without overwrite:true.
+        let e = t
+            .save_character_value(path.to_str().unwrap(), &built, false)
+            .unwrap_err();
+        assert!(e.contains("already exists"), "{e}");
+        t.save_character_value(path.to_str().unwrap(), &built, true)
+            .expect("explicit overwrite allowed");
+        // Malformed JSON never touches disk.
+        let bad = dir.join("bad.json");
+        assert!(
+            t.save_character_value(bad.to_str().unwrap(), &json!({"nope": 1}), false)
+                .is_err()
+        );
+        assert!(!bad.exists(), "re-validated before written");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

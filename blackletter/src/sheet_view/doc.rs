@@ -12,6 +12,10 @@ const UNDO_CAP: usize = 64;
 pub struct SheetDoc {
     pub character: Character,
     /// The file this sheet was loaded from / last saved to.
+    /// The on-disk mtime at that moment: the write-conflict guard
+    /// compares it before every save (workshop plan — MCP writes and
+    /// app saves must not silently clobber each other).
+    file_mtime: Option<std::time::SystemTime>,
     pub file: Option<PathBuf>,
     pub dirty: bool,
     undo: Vec<Character>,
@@ -25,6 +29,7 @@ impl SheetDoc {
         Self {
             character,
             file: None,
+            file_mtime: None,
             dirty: true,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -48,6 +53,7 @@ impl SheetDoc {
                 blackletter_types::AbilityScores::default(),
             ),
             file: None,
+            file_mtime: None,
             dirty: false,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -60,6 +66,7 @@ impl SheetDoc {
         Ok(Self {
             character,
             file: Some(path.to_path_buf()),
+            file_mtime: mtime_of(path),
             dirty: false,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -135,8 +142,21 @@ impl SheetDoc {
         }
         let path = match &self.file {
             // Known file: write exactly where it lives (no re-sanitizing —
-            // campaign folder filenames are authoritative).
+            // campaign folder filenames are authoritative). The
+            // write-conflict guard (workshop plan): if the file changed
+            // on disk since we read or last wrote it (an MCP
+            // save_character, another editor), refuse — the app and the
+            // agent meet through files, and neither silently clobbers
+            // the other. Reopen to take the external version.
             Some(f) => {
+                if let (Some(seen), Some(now)) = (self.file_mtime, mtime_of(f))
+                    && now != seen
+                {
+                    anyhow::bail!(
+                        "{} changed on disk since it was opened (an agent or editor wrote it) —                          NOT overwriting. Reopen the sheet to take the external version, or                          rename this sheet to keep both.",
+                        f.display()
+                    );
+                }
                 let json = serde_json::to_string_pretty(&self.character)?;
                 std::fs::write(f, json)?;
                 f.clone()
@@ -153,15 +173,73 @@ impl SheetDoc {
                     })
                     .collect();
                 let path = dir.join(format!("{stem}.json"));
+                if path.exists() {
+                    anyhow::bail!(
+                        "a sheet named {} already exists at {} — rename this sheet first                          (write-conflict guard)",
+                        self.character.name,
+                        path.display()
+                    );
+                }
                 let json = serde_json::to_string_pretty(&self.character)?;
                 std::fs::write(&path, json)?;
                 path
             }
         };
         self.file = Some(path.clone());
+        self.file_mtime = mtime_of(&path);
         self.dirty = false;
         Ok(Some(path))
     }
+}
+
+#[cfg(test)]
+mod conflict_tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn save_refuses_to_clobber_a_file_that_changed_on_disk() {
+        let dir = scratch("bl_conflict");
+        let mut doc = SheetDoc::new("Conflicty");
+        doc.edit(|c| c.gold = 1); // dirty: a pristine new sheet saves nothing
+        doc.save_to_dir(&dir).unwrap();
+        let path = dir.join("Conflicty.json");
+        assert!(path.exists());
+        // An agent (MCP save_character) rewrites the file under us.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::fs::write(&path, std::fs::read_to_string(&path).unwrap()).unwrap();
+        doc.edit(|c| c.name = "Conflicty II".into());
+        let e = doc.save_to_dir(&dir).unwrap_err();
+        assert!(e.to_string().contains("changed on disk"), "{e}");
+        // Reopening takes the external version; saving then works.
+        let mut doc2 = SheetDoc::load(&path).unwrap();
+        doc2.edit(|c| c.name = "Conflicty III".into());
+        doc2.save_to_dir(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_sheet_never_overwrites_an_existing_namesake() {
+        let dir = scratch("bl_namesake");
+        let mut doc = SheetDoc::new("Twinsy");
+        doc.edit(|c| c.gold = 1);
+        doc.save_to_dir(&dir).unwrap();
+        let mut other = SheetDoc::new("Twinsy");
+        other.edit(|c| c.gold = 3);
+        let e = other.save_to_dir(&dir).unwrap_err();
+        assert!(e.to_string().contains("already exists"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn mtime_of(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 #[cfg(test)]

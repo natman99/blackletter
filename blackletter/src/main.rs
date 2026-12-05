@@ -11,6 +11,7 @@ mod files;
 mod form;
 mod levelup_view;
 mod picker;
+mod planner_view;
 mod root;
 mod session;
 mod sheet_view;
@@ -94,6 +95,7 @@ fn main() {
         cx.bind_keys(form::form_keys());
         cx.bind_keys(wizard::wizard_keys());
         cx.bind_keys(levelup_view::levelup_keys());
+        cx.bind_keys(planner_view::planner_keys());
         cx.bind_keys(class_view::class_keys());
         cx.bind_keys(asi_view::asi_keys());
         cx.bind_keys(wiki_view::wiki_keys());
@@ -175,7 +177,15 @@ fn main() {
                 root::Mode::Dungeon => view.ensure_dungeon(window, cx),
                 root::Mode::Wiki => view.ensure_wiki(window, cx),
                 root::Mode::Sheet => view.ensure_sheet(window, cx),
-                root::Mode::Workshop => {}
+                root::Mode::Workshop => {
+                    // A restored workshop session gets its sheet AND
+                    // its Planner immediately (the Planner loads from
+                    // the sheet; the placeholder would otherwise lie
+                    // at startup), with the keyboard left on the
+                    // Planner.
+                    view.ensure_sheet(window, cx);
+                    view.ensure_planner(window, cx);
+                }
             }
         });
     });
