@@ -537,23 +537,28 @@ fn grant_trait_spells(corpus: &Corpus, c: &mut Character, row: &crate::database:
             let Some(db) = corpus.spells.iter().find(|s| s.index == sp.index) else {
                 continue;
             };
-            if c.spells.spells.contains_key(&db.name) {
-                continue;
-            }
-            if let Ok(sheet_spell) = crate::sheet::spells::Spell::try_from_database(db.clone(), c) {
+            if !c.spells.spells.contains_key(&db.name)
+                && let Ok(sheet_spell) = crate::sheet::spells::Spell::try_from_database(db.clone(), c)
+            {
                 c.spells.spells.insert(db.name.clone(), sheet_spell);
-                if group.prerequisite.index > 1 {
-                    c.meters.meters.entry(db.name.clone()).or_insert_with(|| {
-                        Meter::new(
-                            db.name.clone(),
-                            1,
-                            RestoreTime {
-                                short_rest: false,
-                                long_rest: true,
-                            },
-                        )
-                    });
-                }
+            }
+            // The meter is ensured independently of the spell: level-up
+            // prunes grant-derived meters (prune_grant_meters), so a
+            // level-down/level-up round trip drops the racial pool on
+            // the way down (correct: the prereq no longer holds) and
+            // this pass must put it back on the way up even though the
+            // spell itself never left the sheet.
+            if group.prerequisite.index > 1 {
+                c.meters.meters.entry(db.name.clone()).or_insert_with(|| {
+                    Meter::new(
+                        db.name.clone(),
+                        1,
+                        RestoreTime {
+                            short_rest: false,
+                            long_rest: true,
+                        },
+                    )
+                });
             }
         }
     }

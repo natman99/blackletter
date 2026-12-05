@@ -2712,4 +2712,133 @@ mod tests {
             assert!(c2.proficiencies.has(p), "elf weapon training: {p}");
         }
     }
+
+    #[test]
+    fn rest_cycle_recovers_each_pool_by_its_own_rules() {
+        // SRD 2014 play state: a short rest refills NOTHING here
+        // (sorcerer slots, racial hellish rebuke, and hit dice are all
+        // long-rest resources); the long rest heals to max, refills
+        // slots and the racial pool, and regains spent hit dice up to
+        // half the total rounded up (4 spent of 5 -> 3 regained).
+        let s = spec(
+            r#"{
+            "name": "Emberling",
+            "race": "tiefling",
+            "background": "acolyte",
+            "classes": [{"class": "sorcerer", "levels": 5, "subclass": "draconic"}],
+            "scores": {"str": 8, "dex": 14, "con": 14, "int": 10, "wis": 11, "cha": 16},
+            "choices": {"skills": ["arcana", "persuasion"],
+                        "equipment": ["crossbow-light", "crossbow-bolt", "component-pouch", "dungeoneers-pack"]},
+            "spells": {"cantrips": ["fire-bolt", "light", "mage-hand", "prestidigitation", "acid-splash"],
+                       "known": ["shield", "mage-armor", "burning-hands", "thunderwave", "web", "haste"]},
+            "progression": {"hp": "fixed", "levels": [{"level": 4, "asi": {"cha": 2}}]}
+        }"#,
+        );
+        let mut c = execute_build(&test_corpus(), &s, None).expect("builds");
+        c.health.current = 5;
+        for _ in 0..4 {
+            assert!(c.spend_hit_die(0, false).is_some(), "hit die available");
+        }
+        assert!(c.spend_spell_slot(1), "one 1st-level slot");
+        assert!(c.spend_spell_slot(2), "one 2nd-level slot");
+        c.meters.meters.get_mut("Hellish Rebuke").expect("racial meter").spend();
+
+        c.short_rest();
+        assert_eq!(c.meters.meters.get("spell_slot_1").map(|m| m.spent), Some(1));
+        assert_eq!(c.meters.meters.get("Hellish Rebuke").map(|m| m.spent), Some(1));
+        assert_eq!(c.classes.classes[0].healing_die_remaining, 1, "short rest spends no dice");
+        assert_eq!(c.health.current, 29, "the rest itself heals nothing (5 + 4 dice x 6)");
+
+        c.long_rest();
+        assert_eq!(c.health.current, c.health.max, "long rest heals to max");
+        assert_eq!(c.classes.classes[0].healing_die_remaining, 4, "4 spent of 5 regain 3 -> 1 still spent");
+        assert_eq!(c.meters.meters.get("spell_slot_1").map(|m| m.spent), Some(0));
+        assert_eq!(c.meters.meters.get("spell_slot_2").map(|m| m.spent), Some(0));
+        assert_eq!(c.meters.meters.get("spell_slot_3").map(|m| m.slot_number), Some(2));
+        assert_eq!(c.meters.meters.get("Hellish Rebuke").map(|m| m.spent), Some(0));
+    }
+
+    #[test]
+    fn short_rest_refills_short_rest_pools() {
+        // Fighter: Action Surge ("short or long rest") recovers on a
+        // short rest; the long-rest-only pools (slots, racial spells,
+        // hit dice) do not — checked in the sibling test.
+        let s = spec(
+            r#"{
+            "name": "Drey",
+            "race": "human",
+            "background": "acolyte",
+            "classes": [{"class": "fighter", "levels": 5, "subclass": "champion"}],
+            "scores": {"str": 16, "dex": 14, "con": 14, "int": 10, "wis": 12, "cha": 10},
+            "choices": {"skills": ["athletics", "intimidation"],
+                        "equipment": ["chain-mail", "longsword", "handaxe", "explorers-pack"]},
+            "progression": {"hp": "fixed", "levels": [{"level": 4, "asi": {"str": 2}}]}
+        }"#,
+        );
+        let mut c = execute_build(&test_corpus(), &s, None).expect("builds");
+        let surge = "Action Surge (1 use)";
+        for name in [surge] {
+            assert!(c.meters.meters.contains_key(name), "meter {name} missing: {:?}", c.meters.meters.keys());
+            let m = c.meters.meters.get_mut(name).expect("meter");
+            while m.check() {
+                m.spend();
+            }
+            assert_eq!(m.spent, m.slot_number, "{name} fully spent");
+        }
+        c.short_rest();
+        for name in [surge] {
+            assert_eq!(c.meters.meters.get(name).map(|m| m.spent), Some(0), "{name} back");
+        }
+    }
+
+    #[test]
+    fn level_up_down_up_round_trip_keeps_racial_grants_consistent() {
+        // GUI-shaped flow (plan -> apply -> refresh, then the stepper's
+        // level-down revoke, then level up again): the level-3 racial
+        // spell lands exactly once and its meter never double-charges.
+        let corpus = test_corpus();
+        let s = spec(
+            r#"{
+            "name": "Emberkin",
+            "race": "tiefling",
+            "background": "acolyte",
+            "classes": [{"class": "sorcerer", "levels": 2, "subclass": "draconic"}],
+            "scores": {"str": 8, "dex": 14, "con": 14, "int": 10, "wis": 11, "cha": 16},
+            "choices": {"skills": ["arcana", "persuasion"],
+                        "equipment": ["crossbow-light", "crossbow-bolt", "component-pouch", "dungeoneers-pack"]},
+            "spells": {"cantrips": ["fire-bolt", "light", "mage-hand", "prestidigitation"],
+                       "known": ["shield", "mage-armor", "burning-hands"]},
+            "progression": {"hp": "fixed"}
+        }"#,
+        );
+        let mut c = execute_build(&corpus, &s, None).expect("builds");
+        assert!(!c.spells.spells.contains_key("Hellish Rebuke"), "not at level 2");
+
+        let con_mod = c.ability_modifier_for(Score::Con);
+        let plan = crate::sheet::levelup::plan_level_up(&corpus, &c.classes.classes[0].class, 2, Some("draconic"), con_mod)
+            .expect("plan for level 3");
+        assert!(c.apply_level_up(0, &plan, plan.hp_fixed, &[], None), "apply level 3");
+        crate::build::refresh_racial_trait_grants(&corpus, &mut c);
+        assert!(c.spells.spells.contains_key("Hellish Rebuke"), "level 3 opens the grant");
+        assert_eq!(c.meters.meters.get("Hellish Rebuke").map(|m| (m.slot_number, m.spent)), Some((1, 0)));
+
+        // Stepper level-down (GUI change_level): decrement, revoke the
+        // ledger entry, resync.
+        c.classes.classes[0].level.0 = 2;
+        c.revoke_level_grants(0, 3).expect("ledger entry for 3");
+        c.sync_spell_slots();
+        // The pool is pruned while its character-level prereq doesn't
+        // hold (correct); the spell itself is ledger-untracked and
+        // stays on the sheet — pre-existing edge, noted in the ledger.
+        assert!(c.meters.meters.get("Hellish Rebuke").is_none(), "pool pruned below prereq");
+
+        // And back up: the refresh pass must not duplicate or
+        // double-charge the racial pool.
+        let plan = crate::sheet::levelup::plan_level_up(&corpus, &c.classes.classes[0].class, 2, Some("draconic"), con_mod)
+            .expect("plan for level 3 again");
+        assert!(c.apply_level_up(0, &plan, plan.hp_fixed, &[], None), "re-apply level 3");
+        crate::build::refresh_racial_trait_grants(&corpus, &mut c);
+        assert_eq!(c.meters.meters.get("Hellish Rebuke").map(|m| (m.slot_number, m.spent)), Some((1, 0)), "exactly one charge, unspent");
+        assert_eq!(c.classes.classes[0].get_level(), 3);
+    }
 }

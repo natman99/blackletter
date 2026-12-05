@@ -218,8 +218,15 @@ impl Class {
     }
 
     pub fn set_level(&mut self, level: i64) {
+        let delta = level - self.level.0;
         self.level.0 = level;
         self.max_healing_die = level;
+        // The hit-die pool tracks class level: a gained level adds one
+        // unspent die (previously spent ones stay spent), a lost level
+        // gives one back from the unspent side. Without this, leveled
+        // sheets kept the creation-time pool (a level-5 character with
+        // one die).
+        self.healing_die_remaining = (self.healing_die_remaining + delta).clamp(0, level);
     }
 
     pub fn set_class(&mut self, class: &str) {
