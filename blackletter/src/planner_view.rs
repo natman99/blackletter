@@ -751,7 +751,7 @@ impl Render for PlannerView {
             (None, _) => div()
                 .text_sm()
                 .text_color(theme::faint())
-                .child("no branch — f forks one; +/- set its level; r re-executes"),
+                .child("no branch — f forks one; +/- level, j/k cursor, a/t/s edit; r re-executes"),
             (Some(b), true) => div()
                 .text_sm()
                 .child(format!("computing branch {} — hold on…", stack_label(b))),
