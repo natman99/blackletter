@@ -357,6 +357,14 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
             if !c.has_grant(&tr.name) {
                 c.add_trait(tr);
             }
+            // Fixed proficiencies the trait grants (Elf Weapon
+            // Training's swords/bows, Dwarven Combat Training's
+            // axes/hammer, Stonecunning's tools, Shadow Magic's
+            // Perception). `add_index` is set-backed: idempotent.
+            for p in &row.proficiencies {
+                c.proficiencies.add_index(&p.index);
+            }
+            grant_trait_spells(corpus, &mut c, row);
         }
     }
 
@@ -511,6 +519,60 @@ pub(crate) fn choice_index_for(
         class_db.starting_equipment_options.len() + i
     } else {
         i
+    }
+}
+
+/// Level-gated spell grants from a trait row (infernal legacy, drow
+/// magic). Idempotent: spells already on the sheet are skipped. Gated
+/// spells (prereq > 1) get a 1/long-rest meter per the SRD's "once
+/// with this trait" phrasing; the level-1 entry is at will
+/// (thaumaturgy) and gets no meter.
+fn grant_trait_spells(corpus: &Corpus, c: &mut Character, row: &crate::database::traits::Trait) {
+    use crate::sheet::meter::{Meter, RestoreTime};
+    for group in &row.spells {
+        if group.prerequisite.index > c.classes.total_level() {
+            continue;
+        }
+        for sp in &group.spells {
+            let Some(db) = corpus.spells.iter().find(|s| s.index == sp.index) else {
+                continue;
+            };
+            if c.spells.spells.contains_key(&db.name) {
+                continue;
+            }
+            if let Ok(sheet_spell) = crate::sheet::spells::Spell::try_from_database(db.clone(), c) {
+                c.spells.spells.insert(db.name.clone(), sheet_spell);
+                if group.prerequisite.index > 1 {
+                    c.meters.meters.entry(db.name.clone()).or_insert_with(|| {
+                        Meter::new(
+                            db.name.clone(),
+                            1,
+                            RestoreTime {
+                                short_rest: false,
+                                long_rest: true,
+                            },
+                        )
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Re-run racial trait grants after a level-up: spells whose character-
+/// level prereqs just opened (hellish rebuke at 3, fire blast at 5,
+/// faerie fire at 3, …) land with their long-rest meters, and fixed
+/// trait proficiencies are re-applied. Traits are matched by name
+/// against the corpus trait rows; fully idempotent.
+pub fn refresh_racial_trait_grants(corpus: &Corpus, c: &mut Character) {
+    let names: Vec<String> = c.traits.iter().map(|t| t.name.clone()).collect();
+    for name in names {
+        if let Some(row) = corpus.traits.iter().find(|t| t.name == name) {
+            for p in &row.proficiencies {
+                c.proficiencies.add_index(&p.index);
+            }
+            grant_trait_spells(corpus, c, row);
+        }
     }
 }
 

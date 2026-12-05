@@ -1806,6 +1806,10 @@ pub fn execute_build(
             if !c.apply_level_up(pos, &plan, hp_gain, &asi, sub_pick) {
                 bail!("apply_level_up failed for {} at class slot {pos}", row.name);
             }
+            // Racial trait spell prereqs are CHARACTER levels (infernal
+            // legacy at 3/5, drow magic at 3/5): re-run the trait grant
+            // pass so newly-opened grants land at the right level.
+            super::refresh_racial_trait_grants(corpus, &mut c);
             // Named feature picks at this level (invocations, pact boon,
             // Metamagic): the class Levels row grants the generic parent;
             // these name the specific options. `replace_features` drops a
@@ -2658,5 +2662,54 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("prerequisites unmet"), "{e}");
+    }
+
+    #[test]
+    fn racial_trait_grants_land_spells_meters_and_proficiencies() {
+        // Trait rows are mechanical, not just prose: the tiefling's
+        // Infernal Legacy grants thaumaturgy at will (no meter) and
+        // hellish rebuke 1/long rest at character level 3; fire blast
+        // (level 5) must NOT be there at level 4. Elf Weapon Training
+        // puts the four weapons on the proficiency list.
+        let s = spec(
+            r#"{
+            "name": "Ember",
+            "race": "tiefling",
+            "background": "acolyte",
+            "classes": [{"class": "sorcerer", "levels": 3, "subclass": "draconic"}],
+            "scores": {"str": 8, "dex": 14, "con": 14, "int": 10, "wis": 11, "cha": 16},
+            "choices": {"skills": ["arcana", "persuasion"],
+                        "equipment": ["crossbow-light", "crossbow-bolt", "component-pouch", "dungeoneers-pack"]},
+            "spells": {"cantrips": ["fire-bolt", "light", "mage-hand", "prestidigitation"],
+                       "known": ["shield", "mage-armor", "burning-hands", "thunderwave"]},
+            "progression": {"hp": "fixed"}
+        }"#,
+        );
+        let c = execute_build(&test_corpus(), &s, None).expect("builds");
+        assert!(c.spells.spells.contains_key("Thaumaturgy"), "thaumaturgy at will");
+        assert!(c.meters.meters.get("Thaumaturgy").is_none(), "at-will: no meter");
+        assert!(c.spells.spells.contains_key("Hellish Rebuke"), "level 3 grant at level 3");
+        assert_eq!(c.meters.meters.get("Hellish Rebuke").map(|m| m.slot_number), Some(1));
+        assert!(!c.spells.spells.contains_key("Fire Blast"), "level 5 grant not at level 3");
+
+        let s2 = spec(
+            r#"{
+            "name": "Elara",
+            "race": "elf",
+            "subrace": "high-elf",
+            "background": "acolyte",
+            "classes": [{"class": "sorcerer", "levels": 1, "subclass": "draconic"}],
+            "scores": {"str": 8, "dex": 16, "con": 14, "int": 10, "wis": 11, "cha": 14},
+            "choices": {"skills": ["arcana", "persuasion"],
+                        "equipment": ["crossbow-light", "crossbow-bolt", "component-pouch", "dungeoneers-pack"]},
+            "spells": {"cantrips": ["fire-bolt", "light", "mage-hand", "prestidigitation"],
+                       "known": ["shield", "mage-armor"]},
+            "progression": {"hp": "fixed"}
+        }"#,
+        );
+        let c2 = execute_build(&test_corpus(), &s2, None).expect("builds");
+        for p in ["longswords", "shortswords", "shortbows", "longbows"] {
+            assert!(c2.proficiencies.has(p), "elf weapon training: {p}");
+        }
     }
 }

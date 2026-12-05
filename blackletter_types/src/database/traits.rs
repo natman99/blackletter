@@ -30,6 +30,31 @@ pub struct Trait {
     /// trait's wrapped feature.
     #[serde(default)]
     pub effects: Vec<crate::sheet::feature::Effect>,
+    /// Level-gated spell grants on the trait row (drow magic, infernal
+    /// legacy). `prerequisite.index` is a CHARACTER level; the SRD
+    /// phrases prereq > 1 grants as "once with this trait" (long rest),
+    /// while the level-1 entry is at will (tiefling's thaumaturgy).
+    #[serde(default)]
+    pub spells: Vec<TraitSpellGroup>,
+}
+
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TraitSpellGroup {
+    pub prerequisite: TraitSpellPrereq,
+    pub spells: Vec<TraitSpellRef>,
+}
+
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TraitSpellPrereq {
+    pub index: i64,
+    #[serde(rename = "type", default)]
+    pub type_field: String,
+}
+
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TraitSpellRef {
+    pub index: String,
+    pub name: String,
 }
 
 impl Display for Trait {

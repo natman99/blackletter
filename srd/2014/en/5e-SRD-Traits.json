@@ -191,7 +191,9 @@
     ],
     "subraces": [],
     "name": "Keen Senses",
-    "desc": ["You have proficiency in the Perception skill."],
+    "desc": [
+      "You have proficiency in the Perception skill."
+    ],
     "proficiencies": [
       {
         "index": "skill-perception",
@@ -584,7 +586,9 @@
     ],
     "subraces": [],
     "name": "Brave",
-    "desc": ["You have advantage on saving throw against being frightened."],
+    "desc": [
+      "You have advantage on saving throw against being frightened."
+    ],
     "proficiencies": [],
     "url": "/api/2014/traits/brave"
   },
@@ -1478,7 +1482,9 @@
     ],
     "subraces": [],
     "name": "Skill Versatility",
-    "desc": ["You gain proficiency in two skills of your choice."],
+    "desc": [
+      "You gain proficiency in two skills of your choice."
+    ],
     "proficiencies": [],
     "proficiency_choices": {
       "choose": 2,
@@ -1646,7 +1652,9 @@
     ],
     "subraces": [],
     "name": "Menacing",
-    "desc": ["You gain proficiency in the Intimidation skill."],
+    "desc": [
+      "You gain proficiency in the Intimidation skill."
+    ],
     "proficiencies": [
       {
         "index": "skill-intimidation",
@@ -1701,7 +1709,9 @@
     ],
     "subraces": [],
     "name": "Hellish Resistance",
-    "desc": ["You have resistance to fire damage."],
+    "desc": [
+      "You have resistance to fire damage."
+    ],
     "proficiencies": [],
     "url": "/api/2014/traits/hellish-resistance"
   },
@@ -1720,6 +1730,47 @@
       "You know the thaumaturgy cantrip. When you reach 3rd level, you can cast the hellish rebuke spell as a 2nd-level spell once with this trait and regain the ability to do so when you finish a long rest. When you reach 5th level, you can cast the darkness spell once with this trait and regain the ability to do so when you finish a long rest. Charisma is your spellcasting ability for these spells."
     ],
     "proficiencies": [],
-    "url": "/api/2014/traits/infernal-legacy"
+    "url": "/api/2014/traits/infernal-legacy",
+    "spells": [
+      {
+        "prerequisite": {
+          "index": 1,
+          "type": "level"
+        },
+        "spells": [
+          {
+            "index": "thaumaturgy",
+            "name": "Thaumaturgy",
+            "url": "/api/2014/spells/thaumaturgy"
+          }
+        ]
+      },
+      {
+        "prerequisite": {
+          "index": 3,
+          "type": "level"
+        },
+        "spells": [
+          {
+            "index": "hellish-rebuke",
+            "name": "Hellish Rebuke",
+            "url": "/api/2014/spells/hellish-rebuke"
+          }
+        ]
+      },
+      {
+        "prerequisite": {
+          "index": 5,
+          "type": "level"
+        },
+        "spells": [
+          {
+            "index": "fire-blast",
+            "name": "Fire Blast",
+            "url": "/api/2014/spells/fire-blast"
+          }
+        ]
+      }
+    ]
   }
 ]

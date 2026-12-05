@@ -984,6 +984,11 @@ impl SheetView {
                 // a level-down revokes it alongside the level.
                 c.tag_level_feat(class_pos, plan.new_level, &feat.name);
             }
+            // Racial trait spell prereqs are CHARACTER levels (infernal
+            // legacy at 3/5, drow magic at 3/5): the batch executor
+            // re-runs this pass per level; the interactive path must
+            // too, or tieflings never learn hellish rebuke.
+            blackletter_types::build::refresh_racial_trait_grants(&corpus, c);
             c.sync_proficiency_bonus();
             c.sync_spell_slots();
             c.sync_health_bonuses();
