@@ -705,6 +705,7 @@ fn grant_spell_gains(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> an
     struct EntryCasting<'a> {
         pos: usize,
         class: &'a crate::database::class::DatabaseClass,
+        subclass: Option<&'a str>,
         cantrips: usize,
         known: usize,
         p_cantrips: usize,
@@ -757,6 +758,7 @@ fn grant_spell_gains(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> an
         plan.push(EntryCasting {
             pos,
             class,
+            subclass: entry.subclass.as_deref(),
             cantrips,
             known,
             p_cantrips,
@@ -818,7 +820,7 @@ fn grant_spell_gains(corpus: &Corpus, c: &mut Character, spec: &BuildSpec) -> an
         for want in k_slice.iter().skip(skip) {
             let db = find_row(&corpus.spells, "spell", want, |s| &s.index, |s| &s.name)?;
             if !corpus
-                .class_spell_list(&e.class.index, db.level)
+                .class_spell_list_with_expanded(&e.class.index, e.subclass, db.level)
                 .iter()
                 .any(|s| s.index == db.index)
             {
@@ -904,7 +906,7 @@ fn apply_special_spells(
                 );
             }
             if !corpus
-                .class_spell_list("warlock", db.level)
+                .class_spell_list_with_expanded("warlock", wl.subclass.as_deref(), db.level)
                 .iter()
                 .any(|s| s.index == db.index)
             {
@@ -2405,6 +2407,193 @@ mod tests {
         let sheet2 = execute_build(&corpus, &rec, Some(7)).expect("rebuilds");
         let d = crate::sheet::diff::diff_characters(&c, &sheet2);
         assert!(d.is_empty(), "rebuild matches: {d:?}");
+    }
+
+    #[test]
+    fn expanded_table_spells_are_eligible_known_picks() {
+        // XGE p.74: an expanded list's spells "count as warlock spells
+        // for you". Command is on the Fiend table but NOT the SRD
+        // warlock list — it must still be a legal known pick.
+        let s = spec(
+            r#"{
+            "name": "Tablepick",
+            "race": "human",
+            "background": "acolyte",
+            "classes": [{"class": "warlock", "levels": 2, "subclass": "fiend"}],
+            "scores": {"str": 8, "dex": 12, "con": 14, "int": 10, "wis": 11, "cha": 16},
+            "choices": {
+                "skills": ["arcana", "deception"],
+                "equipment": ["crossbow-light", "crossbow-bolt", "dagger", "component-pouch", "dungeoneers-pack"]
+            },
+            "spells": {
+                "cantrips": ["eldritch-blast", "minor-illusion"],
+                "known": ["charm-person", "command", "unseen-servant"]
+            },
+            "progression": {"hp": "fixed", "levels": [{"level": 2, "features": ["eldritch invocation: agonizing blast"]}]}
+        }"#,
+        );
+        let c = execute_build(&test_corpus(), &s, None).expect("builds");
+        assert!(
+            c.spells.spells.contains_key("Command"),
+            "{:?}",
+            c.spells.spells.keys()
+        );
+    }
+
+    #[test]
+    fn arcanum_from_expanded_table_builds() {
+        // Genie's wish at 9th is the poster case (TCE), and no SRD
+        // expanded table carries a 6th+ spell — so clone the Fiend's
+        // rows under a Genie-shaped subclass whose table grants wish,
+        // exactly like the clockwork-soul clone test above.
+        let mut corpus = Corpus::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en"),
+            crate::database::reference::Edition::Y2014,
+        )
+        .expect("vendored corpus loads");
+        let mut sub = corpus
+            .subclasses
+            .iter()
+            .find(|x| x.index == "fiend")
+            .expect("fiend")
+            .clone();
+        sub.index = "the-genie".into();
+        sub.name = "The Genie".into();
+        sub.spells = vec![crate::database::subclass::DatabaseSubclassSpell {
+            prerequisites: vec![
+                crate::database::subclass::DatabaseSubclassSpellPrerequisite {
+                    index: "warlock-9".into(),
+                    prereq_type: "level".into(),
+                    name: "Warlock 9".into(),
+                    url: String::new(),
+                },
+            ],
+            spell: crate::database::reference::Reference {
+                index: "wish".into(),
+                name: "Wish".into(),
+                url: String::new(),
+            },
+        }];
+        corpus.subclasses.push(sub);
+        if let Some(warlock) = corpus.classes.iter_mut().find(|x| x.index == "warlock") {
+            warlock
+                .subclasses
+                .push(crate::database::reference::Reference {
+                    index: "the-genie".into(),
+                    name: "The Genie".into(),
+                    url: String::new(),
+                });
+        }
+        let fiend_rows: Vec<_> = corpus
+            .levels
+            .iter()
+            .filter(|l| l.subclass.as_ref().is_some_and(|r| r.index == "fiend"))
+            .cloned()
+            .collect();
+        for mut row in fiend_rows {
+            if let Some(r) = row.subclass.as_mut() {
+                r.index = "the-genie".into();
+                r.name = "The Genie".into();
+            }
+            corpus.levels.push(row);
+        }
+        corpus.build_indexes();
+        let corpus = Arc::new(corpus);
+        let l9: Vec<String> = corpus
+            .class_spell_list_with_expanded("warlock", Some("the-genie"), 9)
+            .into_iter()
+            .map(|s| s.index.clone())
+            .collect();
+        assert!(l9.contains(&"wish".to_string()), "helper: {l9:?}");
+        assert!(
+            !corpus
+                .class_spell_list("warlock", 9)
+                .iter()
+                .any(|s| s.index == "wish"),
+            "wish is table-only for this warlock"
+        );
+        let s = spec(
+            r#"{
+            "name": "Arcafire",
+            "race": "human",
+            "background": "acolyte",
+            "classes": [{"class": "warlock", "levels": 17, "subclass": "the-genie"}],
+            "scores": {"str": 8, "dex": 12, "con": 14, "int": 10, "wis": 11, "cha": 18},
+            "choices": {
+                "skills": ["arcana", "deception"],
+                "equipment": ["crossbow-light", "crossbow-bolt", "dagger", "component-pouch", "dungeoneers-pack"]
+            },
+            "spells": {
+                "cantrips": ["eldritch-blast", "minor-illusion", "mage-hand", "prestidigitation"],
+                "known": ["charm-person", "chill-touch", "enthrall", "hellish-rebuke", "misty-step",
+                          "ray-of-enfeeblement", "suggestion", "shatter", "unseen-servant",
+                          "expeditious-retreat", "invisibility", "hold-person", "hypnotic-pattern",
+                          "counterspell"],
+                "mystic_arcanum": ["eyebite", "plane-shift", "glibness", "wish"]
+            },
+            "progression": {"hp": "fixed", "levels": [
+                {"level": 2, "features": ["eldritch invocation: agonizing blast", "eldritch invocation: eldritch sight"]},
+                {"level": 4, "asi": {"cha": 2}},
+                {"level": 5, "features": ["eldritch invocation: thirsting blade"]},
+                {"level": 7, "features": ["eldritch invocation: eyes of the rune keeper"]},
+                {"level": 8, "asi": {"cha": 1, "con": 1}},
+                {"level": 9, "features": ["eldritch invocation: fiendish vigor"]},
+                {"level": 11, "features": ["eldritch invocation: mask of many faces"]},
+                {"level": 12, "asi": {"cha": 2}},
+                {"level": 15, "features": ["eldritch invocation: devil's sight"]},
+                {"level": 16, "asi": {"cha": 2}}
+            ]}
+        }"#,
+        );
+        let c = execute_build(&corpus, &s, None).expect("builds");
+        assert!(
+            c.spells.spells.contains_key("Wish"),
+            "{:?}",
+            c.spells.spells.keys()
+        );
+        assert!(c.meters.meters.contains_key("mystic_arcanum_wish"));
+    }
+
+    #[test]
+    fn bad_arcanum_reports_in_validation_not_mid_executor() {
+        // The whole point of mirroring the arcanum checks in
+        // validate_spec: a bad pick surfaces with the other spec
+        // problems in ONE pass instead of aborting the executor.
+        let s = spec(
+            r#"{
+            "name": "Misarc",
+            "race": "human",
+            "background": "acolyte",
+            "classes": [{"class": "warlock", "levels": 11, "subclass": "fiend"}],
+            "scores": {"str": 8, "dex": 12, "con": 14, "int": 10, "wis": 11, "cha": 17},
+            "choices": {
+                "skills": ["arcana", "deception"],
+                "equipment": ["crossbow-light", "crossbow-bolt", "dagger", "component-pouch", "dungeoneers-pack"]
+            },
+            "spells": {
+                "cantrips": ["eldritch-blast", "minor-illusion", "mage-hand", "prestidigitation"],
+                "known": ["armor-of-agathys", "charm-person", "hex", "shatter", "unseen-servant",
+                          "expeditious-retreat", "invisibility", "hold-person", "hypnotic-pattern",
+                          "counterspell", "dispel-magic"],
+                "mystic_arcanum": ["forcecage"]
+            },
+            "progression": {"hp": "fixed", "levels": [
+                {"level": 2, "features": ["eldritch invocation: agonizing blast", "eldritch invocation: eldritch sight"]},
+                {"level": 4, "asi": {"cha": 2}},
+                {"level": 5, "features": ["eldritch invocation: thirsting blade"]},
+                {"level": 7, "features": ["eldritch invocation: eyes of the rune keeper"]},
+                {"level": 8, "asi": {"cha": 1, "con": 1}},
+                {"level": 9, "features": ["eldritch invocation: fiendish vigor"]},
+                {"level": 11, "features": ["eldritch invocation: mask of many faces"]}
+            ]}
+        }"#,
+        );
+        let errs = crate::build::validate::validate_spec(&test_corpus(), &s);
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("Mystic Arcanum pick 0 must be a level-6 spell")),
+            "{errs:?}"
+        );
     }
 
     #[test]

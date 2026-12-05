@@ -440,6 +440,44 @@ impl Corpus {
             .collect()
     }
 
+    /// Spells ELIGIBLE for that class's picks at a spell level: the class
+    /// list plus the subclass's expanded-table entries. XGE p.74/TCE
+    /// expanded lists state the listed spells "count as <class> spells
+    /// for you", so they are legal known-spell picks, wizard-book fills,
+    /// and Mystic Arcanum picks (e.g. Genie's wish at 9th). Deduplicated
+    /// by index; unknown expanded refs are skipped (the grant path
+    /// hard-errors on those separately).
+    #[must_use]
+    pub fn class_spell_list_with_expanded(
+        &self,
+        class_index: &str,
+        subclass_index: Option<&str>,
+        spell_level: i64,
+    ) -> Vec<&DatabaseSpell> {
+        let mut list = self.class_spell_list(class_index, spell_level);
+        let Some(sub) = subclass_index else {
+            return list;
+        };
+        let Some(row) = self
+            .subclasses
+            .iter()
+            .find(|s| s.index == sub || s.name.eq_ignore_ascii_case(sub))
+        else {
+            return list;
+        };
+        for e in &row.spells {
+            if list.iter().any(|s| s.index == e.spell.index) {
+                continue;
+            }
+            if let Some(sp) = self.spells.iter().find(|s| s.index == e.spell.index)
+                && sp.level == spell_level
+            {
+                list.push(sp);
+            }
+        }
+        list
+    }
+
     /// The level rows for a class (optionally narrowed to a subclass),
     /// sorted by level.
     #[must_use]

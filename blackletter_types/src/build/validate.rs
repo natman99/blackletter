@@ -415,6 +415,7 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
     struct Expect {
         class_name: String,
         class_index: String,
+        subclass_index: Option<String>,
         cantrips: usize,
         known: usize,
     }
@@ -458,6 +459,7 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
         plan.push(Expect {
             class_name: class.name.clone(),
             class_index: class.index.clone(),
+            subclass_index: entry.subclass.clone(),
             cantrips,
             known,
         });
@@ -524,7 +526,11 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
                 continue;
             };
             if !corpus
-                .class_spell_list(&e.class_index, db.level)
+                .class_spell_list_with_expanded(
+                    &e.class_index,
+                    e.subclass_index.as_deref(),
+                    db.level,
+                )
                 .iter()
                 .any(|s| s.index == db.index)
             {
@@ -535,6 +541,71 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
                     e.class_name,
                     super::execute::near_spell_names(corpus, &e.class_index, db.level, &db.name)
                 ));
+            }
+        }
+    }
+
+    // ---- Mystic Arcanum (mirrors apply_special_spells: count, spell
+    // level, list membership — so a bad arcanum pick reports alongside
+    // the other spec problems instead of aborting the executor) ----
+    if !spec.spells.mystic_arcanum.is_empty() {
+        let wl = spec
+            .classes
+            .iter()
+            .find(|e| e.class.eq_ignore_ascii_case("warlock"));
+        match wl {
+            None => errs
+                .push("mystic_arcanum picks given but the spec has no warlock entry".to_string()),
+            Some(wl) => {
+                let expected: usize = match wl.levels {
+                    l if l >= 17 => 4,
+                    l if l >= 15 => 3,
+                    l if l >= 13 => 2,
+                    l if l >= 11 => 1,
+                    _ => 0,
+                };
+                if spec.spells.mystic_arcanum.len() != expected {
+                    errs.push(format!(
+                        "warlock {} has {expected} Mystic Arcanum pick(s); spec gives {}: {:?}",
+                        wl.levels,
+                        spec.spells.mystic_arcanum.len(),
+                        spec.spells.mystic_arcanum
+                    ));
+                }
+                for (i, want) in spec.spells.mystic_arcanum.iter().enumerate() {
+                    let Some(db) = check(
+                        &mut errs,
+                        super::execute::find_row(
+                            &corpus.spells,
+                            "spell",
+                            want,
+                            |s| &s.index,
+                            |s| &s.name,
+                        ),
+                    ) else {
+                        continue;
+                    };
+                    let lvl = 6 + i as i64;
+                    if db.level != lvl {
+                        errs.push(format!(
+                            "Mystic Arcanum pick {i} must be a level-{lvl} spell; {} is level {}",
+                            db.name, db.level
+                        ));
+                        continue;
+                    }
+                    if !corpus
+                        .class_spell_list_with_expanded("warlock", wl.subclass.as_deref(), db.level)
+                        .iter()
+                        .any(|s| s.index == db.index)
+                    {
+                        errs.push(format!(
+                            "spell {} (level {}) is not on the Warlock spell list; {}",
+                            db.name,
+                            db.level,
+                            super::execute::near_spell_names(corpus, "warlock", db.level, &db.name)
+                        ));
+                    }
+                }
             }
         }
     }
