@@ -75,8 +75,9 @@ enum Command {
         /// After a successful build, write a <stem>-expect.json next
         /// to the SPEC pinning the sheet (hp/ac/scores/languages/
         /// spells/meters/per-level grants) in the suite's expect
-        /// format — regression-pin generation.
-        #[arg(long, conflicts_with = "suite")]
+        /// format — regression-pin generation. With --suite, rewrites
+        /// every spec's expect file in one pass (single corpus load).
+        #[arg(long)]
         write_expect: bool,
         /// Print the same snapshot JSON (see --write-expect) to stdout.
         #[arg(long)]
@@ -253,7 +254,7 @@ fn main() -> anyhow::Result<()> {
             json_summary,
         } => {
             if suite {
-                suite::run(&spec, &pack, &overrides, seed, verbose)
+                suite::run(&spec, &pack, &overrides, seed, verbose, write_expect)
             } else {
                 build_cmd::run(
                     &spec,

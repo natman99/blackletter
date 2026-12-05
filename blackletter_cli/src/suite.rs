@@ -58,6 +58,7 @@ pub fn run(
     overrides: &[PathBuf],
     seed: Option<u64>,
     verbose: bool,
+    write_expect: bool,
 ) -> anyhow::Result<()> {
     let mut specs: Vec<PathBuf> = fs::read_dir(dir)?
         .filter_map(|e| {
@@ -102,7 +103,17 @@ pub fn run(
         let outcome = (|| -> anyhow::Result<String> {
             let spec = parse_spec(spec_path)?;
             let sheet = execute_build(&corpus, &spec, seed)?;
-            if expect_path.is_file() {
+            if write_expect {
+                // Bulk pin refresh (`--suite --write-expect`): rewrite
+                // every expect from the current engine+pack state, in
+                // one corpus load instead of N spec invocations.
+                let p = spec_path.with_file_name(format!("{stem}-expect.json"));
+                fs::write(
+                    &p,
+                    serde_json::to_string_pretty(&ledger::snapshot(&sheet))?,
+                )
+                .with_context(|| format!("writing {p:?}"))?;
+            } else if expect_path.is_file() {
                 let text = fs::read_to_string(&expect_path)?;
                 if let Err(e) = ledger::verify(&sheet, &ledger::parse_expect(&text)?) {
                     // Save the separate `ledger` run: show WHY the
