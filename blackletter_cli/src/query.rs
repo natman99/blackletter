@@ -275,7 +275,14 @@ pub fn prompts(c: &Corpus, index: &str) -> anyhow::Result<()> {
                 .iter()
                 .map(|x| format!("{} ({})", x.name, x.index))
                 .collect();
-            writeln!(out, "  skills (choose {}): {}", s.choose, opts.join(", "))?;
+            // Name the spec field: these picks go in choices.race_skills,
+            // NOT choices.skills (which feeds the class prompt).
+            writeln!(
+                out,
+                "  race_skills (choose {}): {}",
+                s.choose,
+                opts.join(", ")
+            )?;
         }
     }
     if let Some(b) = c.backgrounds.iter().find(|x| hit(&x.index) || hit(&x.name)) {

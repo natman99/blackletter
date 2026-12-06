@@ -96,6 +96,16 @@ pub enum Effect {
     Condition(Condition),
     /// Expertise in a skill (proficiency doubled).
     Expertise(Skill),
+    /// Marker: this grant lets the bearer choose `count` skills for a
+    /// proficiency (Skill Expert's "proficiency in one skill"). The
+    /// build spec's `choices.feat_skills` fills the choice; the marker
+    /// itself applies nothing.
+    ChooseSkill { count: i64 },
+    /// Marker: this grant lets the bearer choose `count` proficient
+    /// skills whose proficiency bonus is doubled (bard/rogue Expertise,
+    /// Skill Expert's expertise clause). Filled by `choices.expertise`;
+    /// the marker itself applies nothing.
+    ChooseExpertise { count: i64 },
     /// Bonus to walking speed in feet.
     SpeedBonus(i64),
     /// Flat bonus to a specific skill check.
@@ -139,6 +149,14 @@ impl Display for Effect {
             Effect::InitiativeBonus(b) => format!("Initiative {:+}", b),
             Effect::Condition(condition) => format!("{}", condition.kind),
             Effect::Expertise(skill) => format!("Expertise {skill}"),
+            Effect::ChooseSkill { count } => format!(
+                "Choose {count} skill proficienc{}",
+                if *count == 1 { "y" } else { "ies" }
+            ),
+            Effect::ChooseExpertise { count } => format!(
+                "Choose {count} skill expertise{}",
+                if *count == 1 { "" } else { "s" }
+            ),
             Effect::SpeedBonus(b) => format!("Speed {b:+} ft"),
             Effect::SkillBonus { skill, bonus } => format!("{skill} {bonus:+}"),
             Effect::SaveBonus { score, bonus } => format!("{score} save {bonus:+}"),

@@ -156,6 +156,23 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
                     }
                 }
             }
+        } else if let Some(opt) = &race.skill_options {
+            // The prompt exists, so the spec must answer it — silently
+            // skipping the variant human's bonus skill used to pass.
+            let need = usize::try_from(opt.choose).unwrap_or(0);
+            if need > 0 {
+                let cands = opt.candidates();
+                errs.push(format!(
+                    "race {} offers {need} skill choice(s) in choices.race_skills; \
+                     spec gives none; options: {}",
+                    race.name,
+                    cands
+                        .iter()
+                        .map(|c| c.index.trim_start_matches("skill-").to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
         }
 
         validate_languages(corpus, spec, &mut errs);
@@ -300,6 +317,12 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
             }
         }
     }
+
+    // ---- expertise + feat skill-proficiency picks ----
+    validate_skill_choices(corpus, spec, race, &classes, &mut errs);
+
+    // ---- the ASI cap: no ability score may ride past 20 ----
+    validate_score_cap(corpus, spec, race, &mut errs);
 
     // ---- feats + named features ----
     for want in &spec.feats {
@@ -660,6 +683,291 @@ fn check<T, E: std::fmt::Display>(errs: &mut Vec<String>, r: Result<T, E>) -> Op
         Err(e) => {
             errs.push(format!("{e}"));
             None
+        }
+    }
+}
+
+/// Resolve a skill pick to its `skill-*` proficiency index via the
+/// corpus skills table (index or display name).
+fn skill_index(corpus: &Corpus, want: &str) -> Option<String> {
+    let hit = |s: &str| s.eq_ignore_ascii_case(want);
+    corpus
+        .skills
+        .iter()
+        .find(|s| hit(&s.index) || hit(&s.name))
+        .map(|s| format!("skill-{}", s.index))
+}
+
+/// Skill proficiencies the finished build will hold from automatic
+/// sources: class fixed rows, background, race fixed rows, and the
+/// race/feat skill picks.
+fn proficient_skill_indexes(
+    corpus: &Corpus,
+    spec: &BuildSpec,
+    race: Option<&crate::database::race::Race>,
+    classes: &[Option<&crate::database::class::DatabaseClass>],
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |idx: &str| {
+        if idx.starts_with("skill-") && !out.iter().any(|s| s == idx) {
+            out.push(idx.to_string());
+        }
+    };
+    for class in classes.iter().flatten() {
+        for p in &class.proficiencies {
+            add(&p.index);
+        }
+        // Class skill-choice picks (the "choose N" prompt) are also
+        // proficiencies the build will hold.
+        for opt in &class.proficiency_choices {
+            if opt.choose <= 0 {
+                continue;
+            }
+            for want in &spec.choices.skills {
+                if opt.candidates().iter().any(|c| cand_match(c, want)) {
+                    if let Some(idx) = skill_index(corpus, want) {
+                        add(&idx);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(bg) = corpus
+        .backgrounds
+        .iter()
+        .find(|b| b.index == spec.background || b.name.eq_ignore_ascii_case(&spec.background))
+    {
+        for p in &bg.starting_proficiencies {
+            add(&p.index);
+        }
+    }
+    if let Some(r) = race {
+        // Racial fixed proficiencies ride the trait rows (Skill
+        // Versatility, Variant Human Skill, …).
+        for t in &r.traits {
+            if let Some(tr) = corpus.traits.iter().find(|x| x.index == t.index) {
+                for p in &tr.proficiencies {
+                    add(&p.index);
+                }
+            }
+        }
+        for want in &spec.choices.race_skills {
+            if let Some(idx) = skill_index(corpus, want) {
+                add(&idx);
+            }
+        }
+    }
+    for want in &spec.choices.feat_skills {
+        if let Some(idx) = skill_index(corpus, want) {
+            add(&idx);
+        }
+    }
+    out
+}
+
+/// `choices.expertise` / `choices.feat_skills`: picks must fit the
+/// sources the class stack and feats offer (SRD: Expertise "choose two
+/// of your skill proficiencies"; Skill Expert "proficiency in one skill
+/// of your choice"), name real skills, be picked once each, and — for
+/// expertise — already be proficient.
+fn validate_skill_choices(
+    corpus: &Corpus,
+    spec: &BuildSpec,
+    race: Option<&crate::database::race::Race>,
+    classes: &[Option<&crate::database::class::DatabaseClass>],
+    errs: &mut Vec<String>,
+) {
+    if !spec.choices.expertise.is_empty() {
+        let mut sources = 0i64;
+        for class in classes.iter().flatten() {
+            let levels = spec
+                .classes
+                .iter()
+                .find(|e| {
+                    corpus.classes.iter().any(|c| {
+                        c.index == class.index
+                            && (c.index == e.class || c.name.eq_ignore_ascii_case(&e.class))
+                    })
+                })
+                .map(|e| e.levels as i32)
+                .unwrap_or(0);
+            for row in corpus
+                .levels
+                .iter()
+                .filter(|r| r.class.index == class.index && r.level <= levels)
+            {
+                for f in &row.features {
+                    if let Some(fr) = corpus.features.iter().find(|x| x.index == f.index) {
+                        sources += fr.expertise_choices;
+                    }
+                }
+            }
+        }
+        for want in &spec.feats {
+            if let Ok(f) =
+                super::execute::find_row(&corpus.feats, "feat", want, |f| &f.index, |f| &f.name)
+            {
+                sources += f
+                    .effects
+                    .iter()
+                    .filter(|e| matches!(e, crate::feature::Effect::ChooseExpertise { .. }))
+                    .count() as i64;
+            }
+        }
+        for lc in &spec.progression.levels {
+            if let Some(want) = &lc.feat
+                && let Ok(f) =
+                    super::execute::find_row(&corpus.feats, "feat", want, |f| &f.index, |f| &f.name)
+            {
+                sources += f
+                    .effects
+                    .iter()
+                    .filter(|e| matches!(e, crate::feature::Effect::ChooseExpertise { .. }))
+                    .count() as i64;
+            }
+        }
+        let mut seen: Vec<String> = Vec::new();
+        for want in &spec.choices.expertise {
+            let Some(idx) = skill_index(corpus, want) else {
+                errs.push(format!("expertise pick {want:?} is not a known skill"));
+                continue;
+            };
+            if seen.contains(&idx) {
+                errs.push(format!(
+                    "expertise pick {want:?} chosen twice — a skill's proficiency is doubled only once"
+                ));
+                continue;
+            }
+            seen.push(idx.clone());
+            if !proficient_skill_indexes(corpus, spec, race, classes).contains(&idx) {
+                errs.push(format!(
+                    "expertise pick {want:?} is not a proficient skill on this build — \
+                     Expertise doubles proficiencies you already have"
+                ));
+            }
+        }
+        if (spec.choices.expertise.len() as i64) > sources {
+            errs.push(format!(
+                "expertise picks: {} chosen but the class stack and feats offer {sources}",
+                spec.choices.expertise.len()
+            ));
+        }
+    }
+    if !spec.choices.feat_skills.is_empty() {
+        let mut sources = 0i64;
+        let mut feats: Vec<&String> = spec.feats.iter().collect();
+        feats.extend(
+            spec.progression
+                .levels
+                .iter()
+                .filter_map(|lc| lc.feat.as_ref()),
+        );
+        for want in feats {
+            if let Ok(f) =
+                super::execute::find_row(&corpus.feats, "feat", want, |f| &f.index, |f| &f.name)
+            {
+                sources += f
+                    .effects
+                    .iter()
+                    .filter(|e| matches!(e, crate::feature::Effect::ChooseSkill { .. }))
+                    .count() as i64;
+            }
+        }
+        if (spec.choices.feat_skills.len() as i64) > sources {
+            errs.push(format!(
+                "feat_skills: {} chosen but the feats offer {sources} skill-proficiency choice(s)",
+                spec.choices.feat_skills.len()
+            ));
+        }
+        for want in &spec.choices.feat_skills {
+            let Some(idx) = skill_index(corpus, want) else {
+                errs.push(format!("feat_skills pick {want:?} is not a known skill"));
+                continue;
+            };
+            let automatic = {
+                let mut without_pick = spec.clone();
+                without_pick.choices.feat_skills.retain(|w| w != want);
+                proficient_skill_indexes(corpus, &without_pick, race, classes).contains(&idx)
+            };
+            if automatic {
+                errs.push(format!(
+                    "feat_skills pick {want:?} is already proficient from another source"
+                ));
+            }
+        }
+    }
+}
+
+/// The 20 cap (SRD: "You can't increase an ability score above 20
+/// using this feature"; feat bumps carry the same ceiling). The total
+/// checked is base + racial + feat bumps + ASI allocations up to each
+/// level — the same effective number the ledger prints.
+fn validate_score_cap(
+    corpus: &Corpus,
+    spec: &BuildSpec,
+    race: Option<&crate::database::race::Race>,
+    errs: &mut Vec<String>,
+) {
+    // Racial bonuses: fixed rows plus the spec's chosen +1s.
+    let mut racial = [0i64; 6];
+    if let Some(r) = race {
+        for b in &r.ability_bonuses {
+            if let Some(i) = Score::ALL_STR
+                .iter()
+                .position(|s| s.eq_ignore_ascii_case(&b.ability_score.index))
+            {
+                racial[i] += b.bonus;
+            }
+        }
+        for want in &spec.choices.ability_bonuses {
+            if let Some(i) = Score::ALL_STR
+                .iter()
+                .position(|s| s.eq_ignore_ascii_case(want))
+            {
+                racial[i] += 1;
+            }
+        }
+    }
+    let mut feat_bonuses = [0i64; 6];
+    let mut feat_bonus = |want: &str| {
+        if let Ok(f) =
+            super::execute::find_row(&corpus.feats, "feat", want, |f| &f.index, |f| &f.name)
+        {
+            for e in &f.effects {
+                if let crate::feature::Effect::AbilityScoreBonus(b) = e
+                    && let Some(i) = Score::ALL.iter().position(|s| *s == b.score)
+                {
+                    feat_bonuses[i] += b.bonus as i64;
+                }
+            }
+        }
+    };
+    for want in &spec.feats {
+        feat_bonus(want);
+    }
+    for lc in &spec.progression.levels {
+        if let Some(want) = &lc.feat {
+            feat_bonus(want);
+        }
+    }
+    let mut alloc = [0i64; 6];
+    let mut levels: Vec<&super::LevelChoice> = spec.progression.levels.iter().collect();
+    levels.sort_by_key(|lc| lc.level);
+    for lc in levels {
+        for (k, v) in &lc.asi {
+            let Some(i) = Score::ALL_STR.iter().position(|s| s == k) else {
+                continue; // the asi-key resolver names this elsewhere
+            };
+            alloc[i] += v;
+            let total =
+                spec.scores.get(k).copied().unwrap_or(0) + racial[i] + feat_bonuses[i] + alloc[i];
+            if total > 20 {
+                errs.push(format!(
+                    "{} reaches {total} at level {} — ability scores can't go above 20 (ASI cap)",
+                    k.to_uppercase(),
+                    lc.level
+                ));
+            }
         }
     }
 }

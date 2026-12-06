@@ -27,6 +27,13 @@ pub struct DatabaseFeature {
     /// CC-BY corrections in the vendored dump.
     #[serde(default)]
     pub effects: Vec<crate::sheet::feature::Effect>,
+    /// How many proficient skills this feature lets the character pick
+    /// for doubled proficiency (bard Expertise 2/2, rogue Expertise 2/2,
+    /// at 1st and 6th/10th respectively). The build spec's
+    /// `choices.expertise` fills the picks; 0/absent means the feature
+    /// grants no choice (prose-only rows stay honest).
+    #[serde(default)]
+    pub expertise_choices: i64,
 }
 
 /// `reference` is sometimes a `{index, name, url}` object and sometimes

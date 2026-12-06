@@ -500,6 +500,11 @@
     "prof_bonus": 2,
     "features": [
       {
+        "index": "bard-expertise-1",
+        "name": "Expertise",
+        "url": "/api/2014/features/bard-expertise-1"
+      },
+      {
         "index": "spellcasting-bard",
         "name": "Spellcasting: Bard",
         "url": "/api/2014/features/spellcasting-bard"

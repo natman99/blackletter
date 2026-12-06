@@ -207,6 +207,9 @@ impl Modifiers {
                 }
                 Effect::AddProficiency(skill) => self.proficiencies.push(skill),
                 Effect::Expertise(skill) => self.expertise.push(skill),
+                // Choice markers are filled by the build spec; they
+                // carry no standing modifier of their own.
+                Effect::ChooseSkill { .. } | Effect::ChooseExpertise { .. } => {}
                 Effect::Sense(sense) => self.senses.push(sense),
                 Effect::Meter(meter) => self.meters.push(meter),
                 Effect::Spell(spell) => self.spells.push(spell.name),

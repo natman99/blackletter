@@ -16,9 +16,11 @@ use rand::{RngExt as _, SeedableRng as _, rngs::StdRng};
 use super::{BuildSpec, ClassEntry, Draft, SpellPrompt, build_character};
 use crate::database::corpus::Corpus;
 use crate::feat::Feat;
+use crate::feature::Feature;
 use crate::language::Language;
 use crate::sheet::class::Class;
 use crate::sheet::levelup::{meets_multiclass_prerequisites, plan_level_up};
+use crate::sheet::skills::Skill;
 use crate::sheet::{Character, Score, spells::Spell};
 use std::str::FromStr;
 
@@ -1338,6 +1340,43 @@ fn apply_starting_feats(
     Ok(())
 }
 
+/// Fill the choice markers: `choices.expertise` doubles proficiency on
+/// already-proficient skills (bard/rogue Expertise, Skill Expert), and
+/// `choices.feat_skills` grants the feats' "proficiency in one skill of
+/// your choice". Both land as named features carrying concrete
+/// `Expertise`/`AddProficiency` effects; the sheet's `skill_check`
+/// folds them in at query time.
+fn apply_skill_choices(c: &mut Character, spec: &BuildSpec) -> anyhow::Result<()> {
+    if !spec.choices.expertise.is_empty() {
+        let mut f = Feature {
+            name: "Expertise".to_string(),
+            ..Default::default()
+        };
+        for want in &spec.choices.expertise {
+            let skill = want
+                .parse::<Skill>()
+                .map_err(|_| anyhow!("expertise pick {want:?} is not a skill"))?;
+            f.effects.push(crate::feature::Effect::Expertise(skill));
+        }
+        c.add_feature(f);
+    }
+    if !spec.choices.feat_skills.is_empty() {
+        let mut f = Feature {
+            name: "Skill Expert".to_string(),
+            ..Default::default()
+        };
+        for want in &spec.choices.feat_skills {
+            let skill = want
+                .parse::<Skill>()
+                .map_err(|_| anyhow!("feat_skills pick {want:?} is not a skill"))?;
+            f.effects
+                .push(crate::feature::Effect::AddProficiency(skill));
+        }
+        c.add_feature(f);
+    }
+    Ok(())
+}
+
 /// Racial cantrips (`choices.race_cantrips`): the race or subrace row
 /// must offer a cantrip trait (high elf's "High Elf Cantrip"); picks
 /// land as prepared cantrips outside the class cantrip budget.
@@ -1917,6 +1956,11 @@ pub fn execute_build(
         }
     }
 
+    // Expertise and feat skill-proficiency picks land AFTER leveling so
+    // every proficiency source (class, background, race, feats) is on
+    // the sheet; the effects are read at query time, so grant order
+    // does not matter — the validation does.
+    apply_skill_choices(&mut c, spec)?;
     grant_spell_gains(corpus, &mut c, spec)?;
     apply_special_spells(corpus, &mut c, spec)?;
     apply_spell_replacements(corpus, &mut c, spec)?;
@@ -1957,9 +2001,9 @@ mod tests {
                 "progression": {"hp": "fixed", "levels": [
                     {"level": 4, "asi": {"str": 2}},
                     {"level": 6, "asi": {"str": 2}},
-                    {"level": 8, "asi": {"str": 1, "con": 1}},
-                    {"level": 12, "asi": {"str": 2}},
-                    {"level": 14, "asi": {"str": 1, "con": 1}}
+                    {"level": 8, "asi": {"con": 2}},
+                    {"level": 12, "asi": {"con": 1, "dex": 1}},
+                    {"level": 14, "asi": {"dex": 2}}
                 ]}
             }"#,
         );
@@ -1984,9 +2028,9 @@ mod tests {
         let levels = r#"[
             {"level": 5, "asi": {"wis": 2}},
             {"level": 9, "asi": {"wis": 2}},
-            {"level": 13, "asi": {"wis": 2}},
-            {"level": 17, "asi": {"wis": 2}},
-            {"level": 20, "asi": {"wis": 2}}
+            {"level": 13, "asi": {"con": 2}},
+            {"level": 17, "asi": {"con": 1, "cha": 1}},
+            {"level": 20, "asi": {"cha": 2}}
         ]"#;
         let base = r#"{
             "name": "Dip",
@@ -2024,9 +2068,9 @@ mod tests {
         let shifted = r#"[
             {"level": 4, "asi": {"wis": 2}},
             {"level": 9, "asi": {"wis": 2}},
-            {"level": 13, "asi": {"wis": 2}},
-            {"level": 17, "asi": {"wis": 2}},
-            {"level": 20, "asi": {"wis": 2}}
+            {"level": 13, "asi": {"con": 2}},
+            {"level": 17, "asi": {"con": 1, "cha": 1}},
+            {"level": 20, "asi": {"cha": 2}}
         ]"#;
         let err = execute_build(&corpus, &mk(shifted, order), None)
             .expect_err("ASI at char 4 is the wrong level for this order");
@@ -2589,15 +2633,15 @@ mod tests {
             },
             "progression": {"hp": "fixed", "levels": [
                 {"level": 2, "features": ["eldritch invocation: agonizing blast", "eldritch invocation: eldritch sight"]},
-                {"level": 4, "asi": {"cha": 2}},
+                {"level": 4, "asi": {"cha": 1, "con": 1}},
                 {"level": 5, "features": ["eldritch invocation: thirsting blade"]},
                 {"level": 7, "features": ["eldritch invocation: eyes of the rune keeper"]},
-                {"level": 8, "asi": {"cha": 1, "con": 1}},
+                {"level": 8, "asi": {"con": 2}},
                 {"level": 9, "features": ["eldritch invocation: fiendish vigor"]},
                 {"level": 11, "features": ["eldritch invocation: mask of many faces"]},
-                {"level": 12, "asi": {"cha": 2}},
+                {"level": 12, "asi": {"con": 2}},
                 {"level": 15, "features": ["eldritch invocation: devil's sight"]},
-                {"level": 16, "asi": {"cha": 2}}
+                {"level": 16, "asi": {"dex": 1, "wis": 1}}
             ]}
         }"#,
         );
@@ -2635,10 +2679,10 @@ mod tests {
             },
             "progression": {"hp": "fixed", "levels": [
                 {"level": 2, "features": ["eldritch invocation: agonizing blast", "eldritch invocation: eldritch sight"]},
-                {"level": 4, "asi": {"cha": 2}},
+                {"level": 4, "asi": {"cha": 1, "con": 1}},
                 {"level": 5, "features": ["eldritch invocation: thirsting blade"]},
                 {"level": 7, "features": ["eldritch invocation: eyes of the rune keeper"]},
-                {"level": 8, "asi": {"cha": 1, "con": 1}},
+                {"level": 8, "asi": {"con": 2}},
                 {"level": 9, "features": ["eldritch invocation: fiendish vigor"]},
                 {"level": 11, "features": ["eldritch invocation: mask of many faces"]}
             ]}

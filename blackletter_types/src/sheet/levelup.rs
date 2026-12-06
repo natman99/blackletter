@@ -220,8 +220,12 @@ impl Character {
             }
         }
         for (score, n) in asi {
+            // SRD/Wiki/03: "You can't increase an ability score above
+            // 20 using this feature." The clamp is the backstop — the
+            // spec validator and the GUI's ASI menu refuse the overflow
+            // with a message first.
             let s = self.ability_scores.get_mut(score);
-            s.base = (s.base + n).min(30);
+            s.base = (s.base + n).min(20);
         }
         // Provenance ledger: record what this level actually gave, so a
         // level-down can revoke it exactly (rolled HP and feat swaps are
@@ -819,8 +823,10 @@ mod tests {
 
         assert_eq!(c.classes[0].get_level(), 20);
         assert_eq!(c.classes.total_level(), 20);
-        // Six ASIs landed on STR (default base 12 -> 24).
-        assert_eq!(c.ability_scores.str.base, 24);
+        // Six ASIs aimed at STR; the 20 cap (SRD: "You can't increase
+        // an ability score above 20 using this feature") lands it at
+        // 20 (default base 12 + four +2s, the last two clamped).
+        assert_eq!(c.ability_scores.str.base, 20);
         // HP: 12 at 1 + 19 levels x (10/2+1+2=8) = 164.
         assert_eq!(c.health.max, 12 + 19 * 8);
 

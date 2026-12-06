@@ -785,6 +785,18 @@ pub struct Choices {
     /// tools/instrument option etc.).
     #[serde(default)]
     pub tools: Vec<String>,
+    /// Expertise picks (bard/rogue Expertise, Skill Expert): skills
+    /// already proficient on this build whose proficiency bonus is
+    /// doubled. The count must not exceed what the class stack and
+    /// feats offer; no skill may be picked twice.
+    #[serde(default)]
+    pub expertise: Vec<String>,
+    /// Skill-proficiency picks for feats that grant "proficiency in one
+    /// skill of your choice" (Skill Expert). Count must not exceed the
+    /// feats' `ChooseSkill` markers; the skill must not already be
+    /// proficient by another source.
+    #[serde(default)]
+    pub feat_skills: Vec<String>,
 }
 
 /// Starting spells, name-keyed. `known` is the TOTAL known list
