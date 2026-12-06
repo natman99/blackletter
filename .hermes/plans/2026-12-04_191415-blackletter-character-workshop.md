@@ -91,11 +91,11 @@ These ride the existing `blackletter_cli`/MCP server; each is a thin wrapper ove
 ## Phasing
 
 **Phase 1 — Planner slice (the vertical slice).** Scrubber + A/B diff + assertions, no Crucible, no linter:
-1. Workshop sub-tab frame (`[`/`]` walk sub-tabs; Planner/Inspector/Staging placeholders).
-2. Load the open character's `BuildSpec` + ledger; render the 1–20 rail with per-level grant highlights (ledger data already exists per level).
-3. Branch model: fork spec in memory, edit a level's choices, re-execute via `build/execute.rs`, flag downstream breakage with valid options (validate.rs already produces these errors).
-4. Side-by-side delta view reusing `suite::diff` field-by-field output; commit-branch button → one undo snapshot on the sheet.
-5. Assertions: `<stem>-expect.json` pin/unpin from the GUI; status-bar red line on break (diff() already formats mismatches).
+1. Workshop sub-tab frame (`[`/`]` walk sub-tabs; Planner/Inspector/Staging placeholders). ✅
+2. Load the open character's `BuildSpec` + ledger; render the 1–20 rail with per-level grant highlights (ledger data already exists per level). ✅
+3. Branch model: fork spec in memory, edit a level's choices, re-execute via `build/execute.rs`, flag downstream breakage with valid options (validate.rs already produces these errors). ✅ (2026-12-05: rail cursor `j/k`; `a` ASI w/ ability cycling, `t` ASI→feat w/ feat cycling, `s` subclass cycling; `r` re-executes on the background executor with a visible computing state)
+4. Side-by-side delta view reusing `suite::diff` field-by-field output; commit-branch button → one undo snapshot on the sheet. ✅
+5. Assertions: `<stem>-expect.json` pin/unpin from the GUI; status-bar red line on break (diff() already formats mismatches). ✅ (2026-12-05: `x`/`shift-x`; the Expect format moved into the engine — `blackletter_types::build::expect` — so the CLI suite and the GUI share one implementation. Committed `35241a4`.)
 
 **Phase 2 — Inspector.** Grant tree (modifiers() chain → wiki `w` jumps) + per-level timeline view; then the linter pass (prereqs/counts first, kit-bottleneck audits second).
 
