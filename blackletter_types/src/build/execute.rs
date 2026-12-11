@@ -477,13 +477,36 @@ pub fn spec_from_sheet(corpus: &Corpus, c: &Character) -> Option<BuildSpec> {
         feats: c.feats.iter().map(|f| f.name.clone()).collect(),
         ..Default::default()
     };
+    // Scores: the sheet's base equals the spec base PLUS the ASI bumps
+    // apply_level_up wrote onto it; racial and feat +1s ride the race /
+    // feat rows (the modifiers layer), NOT the base. Reconstructing the
+    // raw sheet base double-counts every ASI and the cap fires on
+    // rebuild (live bug 2026-12-11: Aldric's CHA 19 -> "reaches 22 at
+    // level 4"). The ledger's per-level deltas are the exact inverse.
+    // (A legacy sheet with no ledger cannot be un-bumped — its rebuild
+    // is a theory, and the header already says so.)
+    let mut base: [i64; 6] = [
+        c.ability_scores.str.base,
+        c.ability_scores.dex.base,
+        c.ability_scores.con.base,
+        c.ability_scores.int.base,
+        c.ability_scores.wis.base,
+        c.ability_scores.cha.base,
+    ];
+    for g in &c.level_grants {
+        for (score, delta) in &g.deltas {
+            if let Some(i) = Score::ALL.iter().position(|s| s == score) {
+                base[i] -= *delta;
+            }
+        }
+    }
     for (key, score) in [
-        ("str", c.ability_scores.str.base),
-        ("dex", c.ability_scores.dex.base),
-        ("con", c.ability_scores.con.base),
-        ("int", c.ability_scores.int.base),
-        ("wis", c.ability_scores.wis.base),
-        ("cha", c.ability_scores.cha.base),
+        ("str", base[0]),
+        ("dex", base[1]),
+        ("con", base[2]),
+        ("int", base[3]),
+        ("wis", base[4]),
+        ("cha", base[5]),
     ] {
         spec.scores.insert(key.to_string(), score);
     }
@@ -2507,6 +2530,56 @@ mod tests {
         let sheet2 = execute_build(&corpus, &rec, Some(7)).expect("rebuilds");
         let d = crate::sheet::diff::diff_characters(&c, &sheet2);
         assert!(d.is_empty(), "rebuild matches: {d:?}");
+    }
+
+    #[test]
+    fn spec_from_sheet_unwinds_asi_bumps_from_score_bases() {
+        // The sheet's base carries the ASI bumps apply_level_up wrote
+        // onto it; the spec's scores are pre-ASI. Reconstructing the raw
+        // sheet base double-counts every ASI and the cap fires on
+        // rebuild (live bug 2026-12-11: Aldric's CHA 19 -> "reaches 22
+        // at level 4").
+        let corpus = test_corpus();
+        let s = spec(
+            r#"{
+            "name": "Scorecheck",
+            "race": "elf",
+            "subrace": "high-elf",
+            "background": "acolyte",
+            "classes": [{"class": "wizard", "levels": 5, "subclass": "evocation"}],
+            "scores": {"str": 8, "dex": 14, "con": 12, "int": 14, "wis": 13, "cha": 10},
+            "choices": {
+                "skills": ["arcana", "history"],
+                "equipment": ["quarterstaff", "component-pouch", "scholars-pack"]
+            },
+            "spells": {
+                "cantrips": ["fire-bolt", "light", "mage-hand", "prestidigitation"],
+                "known": ["magic-missile", "shield", "detect-magic", "burning-hands",
+                          "charm-person", "feather-fall", "identify", "mirror-image",
+                          "misty-step", "ray-of-enfeeblement", "web", "fireball",
+                          "fly", "counterspell"]
+            },
+            "progression": {"hp": "fixed", "levels": [
+                {"level": 4, "asi": {"int": 2}}
+            ]}
+        }"#,
+        );
+        let c = execute_build(&corpus, &s, None).expect("builds");
+        // Sheet base = spec + ASI +2 int (racial +2 dex rides the race
+        // row's modifiers, NOT the base).
+        assert_eq!(c.ability_scores.dex.base, 14);
+        assert_eq!(c.ability_scores.int.base, 16);
+        let rec = spec_from_sheet(&corpus, &c).expect("reconstructs");
+        assert_eq!(rec.scores["dex"], 14, "dex untouched");
+        assert_eq!(rec.scores["int"], 14, "ASI +2 subtracted");
+        let sheet2 = execute_build(&corpus, &rec, Some(7)).expect("rebuilds");
+        for score in Score::ALL {
+            assert_eq!(
+                c.ability_modifier_for(score),
+                sheet2.ability_modifier_for(score),
+                "{score:?} modifier matches after rebuild"
+            );
+        }
     }
 
     #[test]
