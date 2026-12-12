@@ -121,12 +121,21 @@ fn r_name(n: &str) -> String {
     n.to_lowercase()
 }
 
-/// Match one spec string against an option-set candidate.
+/// Match one spec string against an option-set candidate. A pick may be
+/// written as the row index (`sleight-of-hand`) or the human name
+/// (`sleight of hand`), so separators are interchangeable on both sides.
+/// Without that normalization every multi-word skill pick silently
+/// matched nothing: `skill-sleight-of-hand` with `skill-` stripped still
+/// reads `sleight-of-hand`, which is not `sleight of hand`, and the
+/// failure surfaced as the misleading "matches no <class> proficiency
+/// option".
 pub(crate) fn cand_match(cand: &crate::database::options::Candidate, want: &str) -> bool {
+    let norm = |s: &str| s.replace('-', " ").to_lowercase();
+    let want = norm(want);
     cand.index == want
-        || cand.index.replace("skill-", "") == want
-        || cand.name.eq_ignore_ascii_case(want)
-        || cand.index.replace('-', " ").eq_ignore_ascii_case(want)
+        || norm(cand.index.strip_prefix("skill-").unwrap_or(&cand.index)) == want
+        || cand.name.eq_ignore_ascii_case(&want)
+        || norm(&cand.index) == want
 }
 
 /// Turn the name-keyed spec into the wizard-shaped `Draft` (candidate
@@ -1790,8 +1799,11 @@ pub fn execute_build(
             // Entering a new class (GUI `m` flow): prereq gate, reduced
             // proficiency package, level-1 features — NO skills or
             // equipment (PHB multiclass entry, Wiki/03:87).
+            // The gate reads EFFECTIVE scores: a half-elf cleric dip with
+            // Wis 12 + the racial +1 meets the 13 prerequisite, and
+            // reading raw base scores turned that into a false rejection.
             if !meets_multiclass_prerequisites(
-                &c.ability_scores,
+                &c.effective_scores(),
                 &row.index,
                 row.multi_classing.as_ref(),
             ) {
@@ -2169,6 +2181,79 @@ mod tests {
 
     fn spec(json: &str) -> BuildSpec {
         serde_json::from_str(json).expect("spec parses")
+    }
+
+    #[test]
+    fn multi_word_skill_picks_match_their_prompt() {
+        // A skill pick written as the human name ("sleight of hand")
+        // rather than the row index ("sleight-of-hand") matched nothing:
+        // stripping `skill-` leaves hyphens, so the comparison failed and
+        // the error blamed the class ("matches no Bard proficiency
+        // option"). Found building the vault's "Build Ideas" face build.
+        let corpus = test_corpus();
+        let spec = spec(
+            r#"{
+                "name": "Face",
+                "race": "half-elf",
+                "background": "acolyte",
+                "classes": [{"class": "bard", "levels": 3, "subclass": "lore"}],
+                "scores": {"str": 8, "dex": 12, "con": 14, "int": 10, "wis": 12, "cha": 15},
+                "choices": {"ability_bonuses": ["dex", "con"],
+                            "skills": ["sleight of hand", "intimidation",
+                                       "deception", "persuasion", "performance"],
+                            "equipment": ["rapier", "diplomats-pack", "lute"],
+                            "tools": ["lute", "lyre", "viol"]},
+                "spells": {"cantrips": ["vicious mockery", "minor illusion"],
+                           "known": ["healing word", "sleep", "charm person",
+                                     "detect magic", "thunderwave", "calm emotions"]},
+                "progression": {"hp": "fixed", "levels": []}
+            }"#,
+        );
+        let c = execute_build(&corpus, &spec, None).expect("half-elf glamour bard builds");
+        use crate::sheet::skills::Skill;
+        for want in [Skill::SleightOfHand, Skill::Intimidation, Skill::Performance] {
+            assert!(
+                c.skills.proficiencies.contains(want),
+                "{want:?} missing from {:?}",
+                c.skills.proficiencies
+            );
+        }
+    }
+
+    #[test]
+    fn multiclass_prereqs_count_the_racial_layer() {
+        // The PHB gate is on the score you actually have. A half-elf with
+        // Wis 12 plus the racial +1 clears the cleric's Wis 13; reading
+        // raw base scores rejected the dip outright (found building the
+        // vault's "Build Ideas" Eloquence/Peace face build).
+        let corpus = test_corpus();
+        let spec = spec(
+            r#"{
+                "name": "EloquencePeace",
+                "race": "half-elf",
+                "background": "acolyte",
+                "classes": [
+                    {"class": "bard", "levels": 4, "subclass": "lore"},
+                    {"class": "cleric", "levels": 1, "subclass": "life"}
+                ],
+                "scores": {"str": 8, "dex": 12, "con": 14, "int": 10, "wis": 12, "cha": 15},
+                "choices": {"ability_bonuses": ["wis", "con"],
+                            "skills": ["sleight of hand", "intimidation",
+                                       "deception", "persuasion", "insight"],
+                            "equipment": ["rapier", "diplomats-pack", "lute"],
+                            "tools": ["lute", "lyre", "viol"]},
+                "spells": {"cantrips": ["vicious mockery", "minor illusion", "guidance",
+                                        "thaumaturgy", "sacred flame", "spare the dying"],
+                           "known": ["healing word", "sleep", "charm person", "detect magic",
+                                     "thunderwave", "bane", "suggestion"]},
+                "progression": {"hp": "fixed",
+                                "level_order": ["bard", "bard", "bard", "cleric"],
+                                "levels": [{"level": 4, "asi": {"cha": 2}}]}
+            }"#,
+        );
+        let c = execute_build(&corpus, &spec, None).expect("bard 4 / cleric 1 builds");
+        assert_eq!(c.classes.classes.len(), 2, "both class entries landed");
+        assert_eq!(c.ability_modifier_for(crate::Score::Wis), 1);
     }
 
     #[test]

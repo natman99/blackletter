@@ -1095,7 +1095,7 @@ impl SheetView {
             return;
         };
         if !blackletter_types::sheet::levelup::meets_multiclass_prerequisites(
-            &self.doc.character.ability_scores,
+            &self.doc.character.effective_scores(),
             class_index,
             db.multi_classing.as_ref(),
         ) {

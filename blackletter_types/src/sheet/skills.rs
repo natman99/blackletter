@@ -142,7 +142,17 @@ impl TryFrom<&str> for Skill {
     type Error = ();
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
-        match value.to_lowercase().as_str() {
+        // Separators are interchangeable on the way in: corpus indexes
+        // are hyphenated ("sleight-of-hand"), human names are spaced
+        // ("sleight of hand"), and the arms below are bare. Without this
+        // the hyphenated index form of every multi-word skill failed to
+        // parse and the proficiency was silently dropped.
+        let key: String = value
+            .chars()
+            .filter(|c| !matches!(c, '-' | '_' | ' '))
+            .collect::<String>()
+            .to_lowercase();
+        match key.as_str() {
             "athletics" => Ok(Skill::Athletics),
             "acrobatics" => Ok(Skill::Acrobatics),
             "sleightofhand" => Ok(Skill::SleightOfHand),
@@ -152,7 +162,7 @@ impl TryFrom<&str> for Skill {
             "investigation" => Ok(Skill::Investigation),
             "nature" => Ok(Skill::Nature),
             "religion" => Ok(Skill::Religion),
-            "animalhandling" | "animal_handling" => Ok(Skill::AnimalHandling),
+            "animalhandling" => Ok(Skill::AnimalHandling),
             "insight" => Ok(Skill::Insight),
             "medicine" => Ok(Skill::Medicine),
             "perception" => Ok(Skill::Perception),
