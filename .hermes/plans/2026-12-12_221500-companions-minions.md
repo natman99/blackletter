@@ -28,6 +28,22 @@ Phase 0 and Phase 1 are LANDED: engine 57d385e (monsters vendored in 63dbb84),
 corpus repo d3746b0 (pin normalization) + b92a15b (companion rows). Suite
 160/160, coverage gates full, workspace tests green, 13 new engine tests.
 
+Phase 2 is PARTLY landed. The `stat_block: Own | Monster(index)` seam is in
+(engine d2680ba): a monster-backed companion reads AC/HP/speed/size/scores/
+saves/skills/senses/immunities and its action list off the vendored Monsters
+row, while the companion row keeps the owner link, command rule, meters and
+level gates. The TCE primal companion is in as the first companion *choice*
+(engine fb0f1d6, corpus 92a43f0): `Effect::CompanionChoice { options }` +
+`choices.companions` + `resolve_companion_choices`, pinned at AC 19 / 105 HP
+for a level-20 beast-master with Beast of the Land.
+
+Still open in Phase 2: spell-granted minions (find familiar, animate dead,
+conjure/summon). The blocker is plumbing, not data — spells land as known/
+prepared entries, not feature grants, so a companion-granting spell needs a
+grant path from the spell layer plus duration/concentration gating. Definition
+rows also grew `climb`/`swim`/`fly` speeds and a `primal_bond` flag (the bond
+adds the owner's PB to a block that lists no saves of its own).
+
 One design change from the plan, made while writing the tests: the sheet stores
 `damage_taken`, not `hp_current`. Current hit points are derived as
 `hp_max - damage_taken`, so a level-up grows the pool while a wounded drake
@@ -40,6 +56,11 @@ only through schemars, so a CLI build without it rewrote every pin in sorted
 order; and the snapshot iterated `Meters` (a HashMap), so pin key order
 depended on the process hash seed. Both fixed (workspace Cargo.toml pins
 `preserve_order`; the snapshot sorts meter names).
+
+Validator trap worth remembering: a companion choice validator that walks
+`corpus.levels` filtered by class index demands the pick from every ranger,
+including drakewarden. Use `levels_for(class, None)` plus
+`levels_for(class, Some(sub))` — the walk the level-up flow takes.
 
 ## Phase 0 — vendor the SRD monster table
 
