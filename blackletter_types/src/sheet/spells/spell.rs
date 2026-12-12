@@ -248,7 +248,11 @@ impl Spell {
         });
         let mut components = vec![];
         for i in value.components {
-            let a = Component::from_str(&i).context("Missing component")?;
+            // Name the spell: a bare "Missing component" from a 20-spec
+            // suite run says nothing about which row is malformed.
+            let a = Component::from_str(&i).with_context(|| {
+                format!("spell {:?} has unparseable component {:?}", value.name, i)
+            })?;
             components.push(a);
         }
 
@@ -397,6 +401,25 @@ mod tests {
         School::from_str("Conjuration").unwrap();
         let s = School::from_str("conjuration").unwrap();
         assert_eq!(s.to_string(), "Conjuration");
+    }
+
+    /// A malformed corpus row must name itself: the pack's
+    /// leomunds-secret-chest row once carried material-component prose
+    /// inside `components`, and the failure surfaced as a bare
+    /// "Missing component" with no way to find the row.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn malformed_component_names_the_spell() {
+        let db = DatabaseSpell {
+            name: "Leomund's Secret Chest".to_string(),
+            components: vec!["V".to_string(), "3 feet by 2 feet by 2 feet".to_string()],
+            ..Default::default()
+        };
+        let err = Spell::try_from_database(db, &Character::default())
+            .expect_err("prose in components must fail")
+            .to_string();
+        assert!(err.contains("Leomund's Secret Chest"), "{err}");
+        assert!(err.contains("3 feet by 2 feet"), "{err}");
     }
     #[cfg(feature = "serde")]
     #[test]

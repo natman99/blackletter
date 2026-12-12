@@ -806,8 +806,11 @@ fn validate_skill_choices(
     classes: &[Option<&crate::database::class::DatabaseClass>],
     errs: &mut Vec<String>,
 ) {
-    if !spec.choices.expertise.is_empty() {
+    // Always evaluated (not only when picks exist): a feat that offers an
+    // expertise choice must have that choice named in the spec.
+    {
         let mut sources = 0i64;
+        let mut feat_sources = 0i64;
         for class in classes.iter().flatten() {
             let levels = spec
                 .classes
@@ -836,11 +839,13 @@ fn validate_skill_choices(
             if let Ok(f) =
                 super::execute::find_row(&corpus.feats, "feat", want, |f| &f.index, |f| &f.name)
             {
-                sources += f
+                let n = f
                     .effects
                     .iter()
                     .filter(|e| matches!(e, crate::feature::Effect::ChooseExpertise { .. }))
                     .count() as i64;
+                sources += n;
+                feat_sources += n;
             }
         }
         for lc in &spec.progression.levels {
@@ -848,11 +853,13 @@ fn validate_skill_choices(
                 && let Ok(f) =
                     super::execute::find_row(&corpus.feats, "feat", want, |f| &f.index, |f| &f.name)
             {
-                sources += f
+                let n = f
                     .effects
                     .iter()
                     .filter(|e| matches!(e, crate::feature::Effect::ChooseExpertise { .. }))
                     .count() as i64;
+                sources += n;
+                feat_sources += n;
             }
         }
         let mut seen: Vec<String> = Vec::new();
@@ -881,8 +888,17 @@ fn validate_skill_choices(
                 spec.choices.expertise.len()
             ));
         }
+        // The upper bound alone let a spec take Skill Expert and never
+        // name its expertise choice: the sheet silently lost the benefit.
+        if feat_sources > 0 && (spec.choices.expertise.len() as i64) < sources {
+            errs.push(format!(
+                "expertise picks: {} chosen but the class stack and feats offer {sources} \
+                 ({feat_sources} from feats) — an unmade choice is a feat benefit that never lands",
+                spec.choices.expertise.len()
+            ));
+        }
     }
-    if !spec.choices.feat_skills.is_empty() {
+    {
         let mut sources = 0i64;
         let mut feats: Vec<&String> = spec.feats.iter().collect();
         feats.extend(
@@ -905,6 +921,13 @@ fn validate_skill_choices(
         if (spec.choices.feat_skills.len() as i64) > sources {
             errs.push(format!(
                 "feat_skills: {} chosen but the feats offer {sources} skill-proficiency choice(s)",
+                spec.choices.feat_skills.len()
+            ));
+        }
+        if sources > 0 && (spec.choices.feat_skills.len() as i64) < sources {
+            errs.push(format!(
+                "feat_skills: the feats offer {sources} skill-proficiency choice(s) but the spec \
+                 gives {} — an unmade choice is a feat benefit that never lands",
                 spec.choices.feat_skills.len()
             ));
         }

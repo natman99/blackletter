@@ -2211,7 +2211,11 @@ mod tests {
         );
         let c = execute_build(&corpus, &spec, None).expect("half-elf glamour bard builds");
         use crate::sheet::skills::Skill;
-        for want in [Skill::SleightOfHand, Skill::Intimidation, Skill::Performance] {
+        for want in [
+            Skill::SleightOfHand,
+            Skill::Intimidation,
+            Skill::Performance,
+        ] {
             assert!(
                 c.skills.proficiencies.contains(want),
                 "{want:?} missing from {:?}",
@@ -2920,6 +2924,57 @@ mod tests {
             errs.iter()
                 .any(|e| e.contains("Mystic Arcanum pick 0 must be a level-6 spell")),
             "{errs:?}"
+        );
+    }
+
+    #[test]
+    fn feat_choice_markers_must_be_named() {
+        // Skill Expert's "proficiency in one skill of your choice" and
+        // "expertise in one skill you already have" are ChooseSkill /
+        // ChooseExpertise markers. With only an upper-bound check a spec
+        // could take the feat and name neither choice, and the sheet
+        // silently lost both benefits.
+        let mut corpus = test_corpus().as_ref().clone();
+        corpus.feats.push(crate::database::feat::DatabaseFeat {
+            index: "skill-expert".to_string(),
+            name: "Skill Expert".to_string(),
+            prerequisites: vec![],
+            desc: vec![],
+            url: String::new(),
+            effects: vec![
+                crate::feature::Effect::ChooseSkill { count: 1 },
+                crate::feature::Effect::ChooseExpertise { count: 1 },
+            ],
+        });
+        let base = r#"{
+            "name": "Expertcase",
+            "race": "human",
+            "background": "acolyte",
+            "classes": [{"class": "fighter", "levels": 4, "subclass": "champion"}],
+            "scores": {"str": 15, "dex": 12, "con": 14, "int": 8, "wis": 12, "cha": 8},
+            "choices": {"skills": ["athletics", "perception"],
+                        "equipment": ["chain-mail", "longsword", "crossbow-light", "dungeoneers-pack"]COLS},
+            "progression": {"hp": "fixed", "levels": [{"level": 4, "feat": "skill-expert"}]}
+        }"#;
+        let unnamed = spec(&base.replace("COLS", ""));
+        let errs = crate::build::validate::validate_spec(&corpus, &unnamed);
+        assert!(
+            errs.iter().any(|e| e.contains("feat_skills")),
+            "unmade ChooseSkill must error: {errs:?}"
+        );
+        assert!(
+            errs.iter().any(|e| e.contains("expertise picks")),
+            "unmade ChooseExpertise must error: {errs:?}"
+        );
+        let named = spec(&base.replace(
+            "COLS",
+            r#", "feat_skills": ["survival"], "expertise": ["athletics"]"#,
+        ));
+        let errs = crate::build::validate::validate_spec(&corpus, &named);
+        assert!(
+            errs.iter()
+                .all(|e| !e.contains("feat_skills") && !e.contains("expertise picks")),
+            "named choices must validate clean: {errs:?}"
         );
     }
 
