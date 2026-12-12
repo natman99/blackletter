@@ -380,9 +380,7 @@ impl Character {
 
     pub fn initiative(&self) -> i64 {
         let m = self.modifiers();
-        let dex_delta =
-            self.effective_modifier(Score::Dex, &m) - self.ability_scores.dex.modifier();
-        self.initiative.get(&self.ability_scores) + dex_delta + m.initiative
+        self.initiative.get(&self.effective_scores()) + m.initiative
     }
 
     /// Aggregate every currently-granted effect (features, feats, equipped
@@ -419,15 +417,30 @@ impl Character {
         m
     }
 
+    /// The scores as they actually stand: the written base plus every
+    /// score bonus the grant layer carries (the race row's racial bump,
+    /// feats, items). `ability_scores` alone is what the player wrote
+    /// down; anything that turns a score into a modifier, a heal, or a
+    /// spell's MOD must read this instead (live check 2026-12-12: the
+    /// Skills section read the base and showed a mountain dwarf's
+    /// Athletics +5 where the roll itself returned +6).
+    #[must_use]
+    pub fn effective_scores(&self) -> AbilityScores {
+        let m = self.modifiers();
+        let mut s = self.ability_scores.clone();
+        for score in Score::ALL {
+            let base = s.get(&score).base;
+            let entry = s.get_mut(&score);
+            *entry = AbilityScore::new(base, m.score_bonus(score));
+        }
+        s
+    }
+
     /// Skill check including granted bonuses, proficiencies, and expertise.
     #[must_use]
     pub fn skill_check(&self, skill: &Skill) -> i64 {
         let m = self.modifiers();
-        let score = self.skills.score_for(skill);
-        let score_delta =
-            self.effective_modifier(score, &m) - self.ability_scores.get(&score).modifier();
-        let mut total =
-            self.skills.check(skill, &self.ability_scores) + score_delta + m.skill_bonus(*skill);
+        let mut total = self.skills.check(skill, &self.effective_scores()) + m.skill_bonus(*skill);
         // Granted proficiency/expertise only add what the base sheet lacks.
         if m.has_proficiency(*skill) && !self.skills.proficiencies.contains(*skill) {
             total += self.skills.proficiency_bonus;
@@ -443,11 +456,8 @@ impl Character {
     #[must_use]
     pub fn save_total(&self, score: &Score) -> i64 {
         let m = self.modifiers();
-        let score_delta =
-            self.effective_modifier(*score, &m) - self.ability_scores.get(score).modifier();
         self.saving_throws
-            .check(score, &self.ability_scores, &self.skills)
-            + score_delta
+            .check(score, &self.effective_scores(), &self.skills)
             + m.save_bonus(*score)
     }
 
@@ -1304,8 +1314,9 @@ impl Character {
     /// otherwise take the average. Returns the amount healed.
     pub fn spend_hit_die(&mut self, class_index: usize, roll: bool) -> Option<i64> {
         let before = self.health.current;
+        let scores = self.effective_scores();
         self.classes
-            .heal(class_index, roll, &mut self.health, &self.ability_scores);
+            .heal(class_index, roll, &mut self.health, &scores);
         let healed = self.health.current - before;
         if self.health.current > 0 {
             self.death_saves = Default::default();
@@ -2728,6 +2739,55 @@ mod tests {
             .cloned()
             .collect();
         assert_eq!(names, vec!["Combat Superiority (5 uses)".to_string()]);
+    }
+
+    #[test]
+    fn the_grant_layers_score_bonuses_reach_every_derived_number() {
+        // A mountain dwarf barbarian: STR 16 written on the sheet, the
+        // +2 racial riding the race row (build/mod.rs:220 keeps racial
+        // out of the base). Every derived number must see 18. The Skills
+        // section used to read the base and print +5 while the roll
+        // itself returned +6 (live check 2026-12-12).
+        let mut c = Character::new(
+            "Test".into(),
+            3,
+            HitPoints {
+                current: 35,
+                max: 35,
+                level_bonus: 0,
+                bonus: 0,
+                health_bonus_applied: 0,
+            },
+            ClassType::Barbarian,
+            AbilityScores::default(),
+        );
+        c.ability_scores.str = AbilityScore::new(16, 0);
+        c.ability_scores.con = AbilityScore::new(15, 0);
+        c.skills.proficiency_bonus = 2;
+        c.skills.proficiencies.insert(Skill::Athletics);
+        c.saving_throws.con = true;
+        let mut race = crate::sheet::race::Race::new("Mountain Dwarf");
+        race.ability_bonuses = vec![
+            crate::sheet::feature::AbilityScoreBonus {
+                score: Score::Str,
+                bonus: 2,
+            },
+            crate::sheet::feature::AbilityScoreBonus {
+                score: Score::Con,
+                bonus: 2,
+            },
+        ];
+        c.race = Some(race);
+
+        assert_eq!(c.effective_scores().get(&Score::Str).get(), 18);
+        assert_eq!(c.skill_check(&Skill::Athletics), 6, "STR 18 (+4) + PB 2");
+        assert_eq!(c.save_total(&Score::Con), 5, "CON 17 (+3) + prof 2");
+        assert_eq!(c.passive_senses().perception, 10, "WIS 10, not proficient");
+        // Short-rest hit die: average (12/2+1 = 7) plus the CON 17 mod.
+        c.health.current = 20;
+        c.classes.classes[0].healing_die_remaining = 1;
+        let healed = c.spend_hit_die(0, false).expect("a die");
+        assert_eq!(healed, 10, "7 + CON 17 (+3), not 7 + CON 15 (+2)");
     }
 
     #[test]

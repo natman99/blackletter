@@ -101,7 +101,7 @@ impl LevelUpView {
         class_pos: usize,
     ) -> Option<(LevelUpPlan, i64)> {
         let cl = c.classes.classes.get(class_pos)?;
-        let con_mod = c.ability_scores.con.modifier();
+        let con_mod = c.effective_scores().con.modifier();
         let mut plan = plan_level_up(
             corpus,
             &cl.class,

@@ -61,8 +61,8 @@ pub fn diff_characters(a: &Character, b: &Character) -> Vec<Delta> {
         if pa || pb {
             push!(
                 format!("{skill}"),
-                a.skills.check(&skill, &a.ability_scores),
-                b.skills.check(&skill, &b.ability_scores)
+                a.skill_check(&skill),
+                b.skill_check(&skill)
             );
         }
     }

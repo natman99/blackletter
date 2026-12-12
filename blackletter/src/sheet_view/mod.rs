@@ -1128,7 +1128,7 @@ impl SheetView {
                 anyhow::bail!("{class_index} is already in the class stack");
             }
             // Level-1 HP rule for the new class: full die + CON mod.
-            let hp = i64::from(fresh.hit_dice.max()) + c.ability_scores.con.modifier();
+            let hp = i64::from(fresh.hit_dice.max()) + c.effective_scores().con.modifier();
             c.classes.classes.push(fresh);
             c.health.max += hp;
             c.health.current += hp;
@@ -2999,7 +2999,7 @@ impl SheetView {
             .enumerate()
             .map(|(i, skill)| {
                 let prof = c.skills.proficiencies.contains(*skill);
-                let total = c.skills.check(skill, &c.ability_scores);
+                let total = c.skill_check(skill);
                 self.row_gutter(
                     i,
                     Some((

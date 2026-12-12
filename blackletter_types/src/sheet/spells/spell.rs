@@ -270,7 +270,9 @@ impl Spell {
                 };
 
                 let modifier = sheet.ability_modifier;
-                let modifier = sheet.ability_scores.get(&modifier).get();
+                // The spell's MOD is the score as it actually stands: a
+                // high elf's Int 16 base is an 18 (effective_scores).
+                let modifier = sheet.effective_scores().get(&modifier).get();
                 let heal = heal.replace("MOD", &modifier.to_string());
                 let heal = if let Ok(roll) = Roll::from_str(&heal) {
                     Heal::Roll(roll)
