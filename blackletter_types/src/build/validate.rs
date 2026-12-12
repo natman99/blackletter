@@ -321,6 +321,9 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
     // ---- expertise + feat skill-proficiency picks ----
     validate_skill_choices(corpus, spec, race, &classes, &mut errs);
 
+    // ---- companion choices (TCE primal companion) ----
+    validate_companion_choices(corpus, spec, &classes, &mut errs);
+
     // ---- the ASI cap: no ability score may ride past 20 ----
     validate_score_cap(corpus, spec, race, &mut errs);
 
@@ -799,6 +802,85 @@ fn proficient_skill_indexes(
 /// of your skill proficiencies"; Skill Expert "proficiency in one skill
 /// of your choice"), name real skills, be picked once each, and — for
 /// expertise — already be proficient.
+/// Companion choices the class stack reaches must be named, and every
+/// named pick must belong to a choice the build actually reaches. The
+/// option indexes must exist as definition rows — a pack row pointing at
+/// a companion nobody defined is caught here, not at build time.
+fn validate_companion_choices(
+    corpus: &Corpus,
+    spec: &BuildSpec,
+    classes: &[Option<&crate::database::class::DatabaseClass>],
+    errs: &mut Vec<String>,
+) {
+    let mut reached: Vec<(String, Vec<String>)> = Vec::new();
+    for class in classes.iter().flatten() {
+        let entry = spec.classes.iter().find(|e| {
+            corpus.classes.iter().any(|c| {
+                c.index == class.index
+                    && (c.index == e.class || c.name.eq_ignore_ascii_case(&e.class))
+            })
+        });
+        let Some(entry) = entry else { continue };
+        // Base rows plus THIS build's subclass rows — the same walk the
+        // level-up flow takes. Walking every class row would demand a
+        // primal-companion pick from a drakewarden, who never sees it.
+        let mut rows = corpus.levels_for(&class.index, None);
+        if let Some(sub) = entry.subclass.as_deref() {
+            rows.extend(corpus.levels_for(&class.index, Some(sub)));
+        }
+        let levels = entry.levels as i32;
+        for row in rows.into_iter().filter(|r| r.level <= levels) {
+            for f in &row.features {
+                if reached.iter().any(|(idx, _)| idx == &f.index) {
+                    continue;
+                }
+                let Some(fr) = corpus.features.iter().find(|x| x.index == f.index) else {
+                    continue;
+                };
+                if let Some(options) = fr.effects.iter().find_map(|e| match e {
+                    crate::feature::Effect::CompanionChoice { options } => Some(options.clone()),
+                    _ => None,
+                }) {
+                    for o in &options {
+                        if corpus.companion(o).is_none() {
+                            errs.push(format!(
+                                "feature {:?} offers companion {o:?} but the corpus has no definition row for it",
+                                f.index
+                            ));
+                        }
+                    }
+                    reached.push((f.index.clone(), options));
+                }
+            }
+        }
+    }
+    let resolve = |want: &str, options: &[String]| -> bool {
+        options.iter().any(|o| {
+            o.as_str() == want
+                || corpus
+                    .companion(o)
+                    .is_some_and(|d| crate::database::grants::name_eq(&d.name, want))
+        })
+    };
+    let mut claimed: Vec<String> = Vec::new();
+    for (feature_index, options) in &reached {
+        match spec.choices.companions.iter().find(|w| resolve(w, options)) {
+            Some(w) => claimed.push(w.clone()),
+            None => errs.push(format!(
+                "feature {feature_index:?} grants a companion: choices.companions must name one of [{}]",
+                options.join(", ")
+            )),
+        }
+    }
+    for want in &spec.choices.companions {
+        if !claimed.contains(want) {
+            errs.push(format!(
+                "choices.companions pick {want:?} matches no companion choice this build reaches"
+            ));
+        }
+    }
+}
+
 fn validate_skill_choices(
     corpus: &Corpus,
     spec: &BuildSpec,

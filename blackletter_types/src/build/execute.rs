@@ -1973,6 +1973,10 @@ pub fn execute_build(
             // legacy at 3/5, drow magic at 3/5): re-run the trait grant
             // pass so newly-opened grants land at the right level.
             super::refresh_racial_trait_grants(corpus, &mut c);
+            // A chosen companion (TCE primal companion) resolves from
+            // choices.companions into a concrete grant first, so the
+            // refresh pass below sees a plain `Companion` effect.
+            super::resolve_companion_choices(corpus, &mut c, spec)?;
             // Owner-linked companions (drake companion, steel defender)
             // land with the feature that grants them and go away without
             // it. An unresolvable definition is a pack bug: name it.

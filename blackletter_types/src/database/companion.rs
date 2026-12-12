@@ -229,6 +229,23 @@ pub struct DatabaseCompanion {
     pub ac: StatFormula,
     pub hp: StatFormula,
     pub speed: i64,
+    /// A swim speed the block lists separately (TCE Beast of the Sea:
+    /// 5 ft. walk, 60 ft. swim).
+    #[serde(default)]
+    pub swim: Option<i64>,
+    /// A climb speed the block lists separately (TCE Beast of the Land:
+    /// 40 ft. both).
+    #[serde(default)]
+    pub climb: Option<i64>,
+    /// A flying speed the block lists outright, unlike `fly_at_level`
+    /// (TCE Beast of the Sky: 10 ft. walk, 60 ft. fly from the start).
+    #[serde(default)]
+    pub fly: Option<i64>,
+    /// "You can add your proficiency bonus to any ability check or
+    /// saving throw the creature makes" (TCE primal companion). The
+    /// creature's own block lists no saves; the bond is what adds PB.
+    #[serde(default)]
+    pub primal_bond: bool,
     /// The level the creature gains a flying speed equal to its walk
     /// speed (drake at drakewarden 7).
     pub fly_at_level: Option<i64>,

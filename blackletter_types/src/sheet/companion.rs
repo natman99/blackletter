@@ -78,6 +78,11 @@ pub struct CompanionStats {
     pub hp_current: i64,
     pub speed: i64,
     pub fly: Option<i64>,
+    pub swim: Option<i64>,
+    pub climb: Option<i64>,
+    /// The creature's checks and saves take the owner's PB (primal
+    /// bond) even though its block lists no saves.
+    pub primal_bond: bool,
     pub size: String,
     pub pb: i64,
     /// Definition order (deterministic): `Skill` and `Score` are not
@@ -105,34 +110,34 @@ pub fn actions_available(
     owner: &Character,
 ) -> Vec<crate::database::companion::CompanionAction> {
     use crate::database::companion::{ActionKind, CompanionAction, StatBlock, StatTerm};
-    if let StatBlock::Monster(index) = &def.stat_block {
-        if let Some(m) = corpus.monster(index) {
-            return m
-                .actions
-                .iter()
-                .map(|a| CompanionAction {
-                    name: a.name.clone(),
-                    desc: a.desc.clone(),
-                    kind: ActionKind::Action,
-                    to_hit: a.attack_bonus.map(|b| vec![StatTerm::Flat(b)]),
-                    damage: a
-                        .damage
-                        .iter()
-                        .map(|d| crate::database::companion::CompanionDamage {
-                            dice: d.damage_dice.clone(),
-                            bonus: Vec::new(),
-                            damage_type: d.damage_type.name.parse().ok(),
-                            essence: false,
-                            save: None,
-                            healing: false,
-                            dice_table: Vec::new(),
-                        })
-                        .collect(),
-                    meter: None,
-                    at_level: None,
-                })
-                .collect();
-        }
+    if let StatBlock::Monster(index) = &def.stat_block
+        && let Some(m) = corpus.monster(index)
+    {
+        return m
+            .actions
+            .iter()
+            .map(|a| CompanionAction {
+                name: a.name.clone(),
+                desc: a.desc.clone(),
+                kind: ActionKind::Action,
+                to_hit: a.attack_bonus.map(|b| vec![StatTerm::Flat(b)]),
+                damage: a
+                    .damage
+                    .iter()
+                    .map(|d| crate::database::companion::CompanionDamage {
+                        dice: d.damage_dice.clone(),
+                        bonus: Vec::new(),
+                        damage_type: d.damage_type.name.parse().ok(),
+                        essence: false,
+                        save: None,
+                        healing: false,
+                        dice_table: Vec::new(),
+                    })
+                    .collect(),
+                meter: None,
+                at_level: None,
+            })
+            .collect();
     }
     let level = owner_class_level(owner, &companion.owner_class);
     def.actions
@@ -242,10 +247,10 @@ impl CompanionStats {
         // row still owns the command rule, the meters and the level
         // gates. A missing row falls through to the row's own formulas
         // rather than inventing numbers.
-        if let crate::database::companion::StatBlock::Monster(index) = &def.stat_block {
-            if let Some(m) = corpus.monster(index) {
-                return Self::from_monster(m, c, owner);
-            }
+        if let crate::database::companion::StatBlock::Monster(index) = &def.stat_block
+            && let Some(m) = corpus.monster(index)
+        {
+            return Self::from_monster(m, c, owner);
         }
         let level = owner_class_level(owner, &c.owner_class);
         let pb = owner.skills.proficiency_bonus;
@@ -283,10 +288,14 @@ impl CompanionStats {
             hp_max,
             hp_current: (hp_max - c.damage_taken).max(0),
             speed: def.speed,
-            fly: def
-                .fly_at_level
-                .filter(|&at| level >= at)
-                .map(|_| def.speed),
+            swim: def.swim,
+            climb: def.climb,
+            primal_bond: def.primal_bond,
+            fly: def.fly.or_else(|| {
+                def.fly_at_level
+                    .filter(|&at| level >= at)
+                    .map(|_| def.speed)
+            }),
             size: if def.grows_to_medium_at_level.is_some_and(|at| level >= at) {
                 "Medium".to_string()
             } else {
@@ -351,6 +360,9 @@ impl CompanionStats {
             hp_current: (m.hit_points - c.damage_taken).max(0),
             speed: m.speed.get("walk").and_then(|v| v.as_ft()).unwrap_or(0),
             fly: m.speed.get("fly").and_then(|v| v.as_ft()),
+            swim: m.speed.get("swim").and_then(|v| v.as_ft()),
+            climb: m.speed.get("climb").and_then(|v| v.as_ft()),
+            primal_bond: false,
             size: m.size.clone(),
             pb: owner.skills.proficiency_bonus,
             ability_scores: Score::ALL.iter().map(|s| (*s, score_of(*s))).collect(),

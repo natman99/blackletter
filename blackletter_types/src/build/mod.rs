@@ -785,6 +785,67 @@ pub fn refresh_companions(corpus: &Corpus, c: &mut Character) -> Vec<String> {
     missing
 }
 
+/// Resolve `Effect::CompanionChoice` markers into concrete grants. The
+/// pick comes from `spec.choices.companions` (definition index or
+/// display name) and lands as a named feature carrying a concrete
+/// `Effect::Companion` — the same materialization expertise picks use —
+/// so `companion_grants` provenance and pruning need no special case.
+/// Idempotent: a choice whose options are already on the sheet is done.
+pub fn resolve_companion_choices(
+    corpus: &Corpus,
+    c: &mut Character,
+    spec: &BuildSpec,
+) -> anyhow::Result<()> {
+    use crate::sheet::feature::{Effect, Feature};
+
+    let granted = c.companion_grants();
+    let pending: Vec<(String, Option<crate::sheet::source::Source>, Vec<String>)> = c
+        .features
+        .inner
+        .iter()
+        .filter_map(|f| {
+            f.effects.iter().find_map(|e| match e {
+                Effect::CompanionChoice { options }
+                    if !options.iter().any(|o| granted.contains(o)) =>
+                {
+                    Some((f.name.clone(), f.source.clone(), options.clone()))
+                }
+                _ => None,
+            })
+        })
+        .collect();
+
+    for (feature_name, source, options) in pending {
+        let resolve = |want: &str| -> Option<String> {
+            options
+                .iter()
+                .find(|o| {
+                    o.as_str() == want
+                        || corpus
+                            .companion(o)
+                            .is_some_and(|d| crate::database::grants::name_eq(&d.name, want))
+                })
+                .cloned()
+        };
+        let Some(index) = spec.choices.companions.iter().find_map(|w| resolve(w)) else {
+            anyhow::bail!(
+                "feature {feature_name:?} grants a companion — choices.companions must name one of: {}",
+                options.join(", ")
+            );
+        };
+        let name = corpus
+            .companion(&index)
+            .map(|d| d.name.clone())
+            .unwrap_or_else(|| index.clone());
+        c.add_feature(Feature {
+            name,
+            source,
+            effects: vec![Effect::Companion { index }],
+        });
+    }
+    Ok(())
+}
+
 // Small context helpers (keeps build_character readable without anyhow's
 // Option-ext feature churn).
 trait OptionCtx<T> {
@@ -901,6 +962,12 @@ pub struct Choices {
     /// proficient by another source.
     #[serde(default)]
     pub feat_skills: Vec<String>,
+    /// Companion picks for features whose companion is chosen (the TCE
+    /// primal companion: "beast-of-the-land"). One pick per companion
+    /// choice the class stack reaches; validated against the granting
+    /// feature's option indexes (display names resolve too).
+    #[serde(default)]
+    pub companions: Vec<String>,
 }
 
 /// Starting spells, name-keyed. `known` is the TOTAL known list
@@ -1732,6 +1799,81 @@ mod companion_refresh_tests {
         let mut c = drakewarden(8);
         let missing = refresh_companions(&corpus, &mut c);
         assert_eq!(missing, vec!["drake-companion".to_string()]);
+    }
+
+    #[test]
+    fn a_chosen_companion_resolves_from_choices_companions() {
+        // The TCE primal companion: the feature offers three blocks and
+        // the spec names one. The pick materializes as a concrete grant,
+        // so refresh/prune provenance needs no special case.
+        use crate::sheet::feature::{Effect, Feature};
+        let mut corpus = Corpus::default();
+        for (idx, name) in [
+            ("beast-of-the-land", "Beast of the Land"),
+            ("beast-of-the-sky", "Beast of the Sky"),
+        ] {
+            corpus
+                .companions
+                .push(crate::database::companion::DatabaseCompanion {
+                    index: idx.into(),
+                    name: name.into(),
+                    class: crate::database::reference::Reference {
+                        index: "ranger".into(),
+                        name: "Ranger".into(),
+                        url: "/api/2014/classes/ranger".into(),
+                    },
+                    level: 3,
+                    ac: vec![StatTerm::Flat(13), StatTerm::OwnerProficiency],
+                    hp: vec![StatTerm::Flat(5), StatTerm::OwnerClassLevel { per: 5 }],
+                    ..Default::default()
+                });
+        }
+        corpus.build_indexes();
+
+        let mut c = drakewarden(8);
+        c.features.inner.clear();
+        c.features.inner.push(Feature {
+            name: "Primal Companion".into(),
+            source: None,
+            effects: vec![Effect::CompanionChoice {
+                options: vec!["beast-of-the-land".into(), "beast-of-the-sky".into()],
+            }],
+        });
+
+        // No pick yet: the error names the options.
+        let spec = BuildSpec {
+            name: "Warden".into(),
+            ..Default::default()
+        };
+        let err = resolve_companion_choices(&corpus, &mut c, &spec)
+            .expect_err("an unnamed companion choice must fail");
+        assert!(
+            err.to_string()
+                .contains("beast-of-the-land, beast-of-the-sky"),
+            "{err}"
+        );
+
+        // A display name resolves as well as an index, and only once.
+        let spec = BuildSpec {
+            name: "Warden".into(),
+            choices: Choices {
+                companions: vec!["Beast of the Sky".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        resolve_companion_choices(&corpus, &mut c, &spec).expect("the pick resolves");
+        resolve_companion_choices(&corpus, &mut c, &spec).expect("idempotent");
+        assert_eq!(c.companion_grants(), vec!["beast-of-the-sky".to_string()]);
+        refresh_companions(&corpus, &mut c);
+        let sky = c.companion("beast-of-the-sky").expect("seeded");
+        let stats = CompanionStats::compute(
+            &corpus,
+            corpus.companion("beast-of-the-sky").unwrap(),
+            sky,
+            &c,
+        );
+        assert_eq!((stats.ac, stats.hp_max), (16, 45), "13 + PB, 5 + 5 x 8");
     }
 
     #[test]

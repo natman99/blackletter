@@ -235,8 +235,9 @@ impl Modifiers {
                 // Custom is display-only.
                 Effect::Custom(_) => {}
                 // A companion is an entity, not a modifier: it lands on
-                // the sheet through `build::refresh_companions`.
-                Effect::Companion { .. } => {}
+                // the sheet through `build::refresh_companions`. A choice
+                // resolves to a concrete grant in the build executor.
+                Effect::Companion { .. } | Effect::CompanionChoice { .. } => {}
             }
         }
     }

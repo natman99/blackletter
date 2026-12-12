@@ -251,6 +251,37 @@ pub fn prompts(c: &Corpus, index: &str) -> anyhow::Result<()> {
         for o in &cl.proficiency_choices {
             dump_choice(&mut out, o);
         }
+        // Companion choices (TCE primal companion): the pick names a
+        // definition row and goes in choices.companions.
+        let mut seen: Vec<Vec<String>> = Vec::new();
+        for f in c
+            .features
+            .iter()
+            .filter(|f| f.class.as_ref().is_some_and(|r| r.index == cl.index))
+        {
+            if let Some(options) = f.effects.iter().find_map(|e| match e {
+                blackletter_types::feature::Effect::CompanionChoice { options } => {
+                    Some(options.clone())
+                }
+                _ => None,
+            }) && !seen.contains(&options)
+            {
+                seen.push(options.clone());
+                let opts: Vec<String> = options
+                    .iter()
+                    .map(|o| {
+                        c.companion(o)
+                            .map(|d| format!("{} ({})", d.name, o))
+                            .unwrap_or_else(|| o.clone())
+                    })
+                    .collect();
+                writeln!(
+                    out,
+                    "  companions (choose 1, in choices.companions): {}",
+                    opts.join(", ")
+                )?;
+            }
+        }
     }
     if let Some(r) = c.races.iter().find(|x| hit(&x.index) || hit(&x.name)) {
         found = true;

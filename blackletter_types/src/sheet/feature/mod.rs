@@ -136,6 +136,12 @@ pub enum Effect {
     /// `build::refresh_companions`, which also prunes it when the granting
     /// feature goes away (level-down, revoked feature).
     Companion { index: String },
+    /// The companion is CHOSEN from a set of definition indexes (the TCE
+    /// primal companion picks Beast of the Land, of the Sea or of the
+    /// Sky). The build spec names the pick in `choices.companions`; the
+    /// executor resolves it into a concrete `Companion` feature, the
+    /// same way expertise picks materialize as named features.
+    CompanionChoice { options: Vec<String> },
 }
 
 impl Display for Effect {
@@ -181,6 +187,9 @@ impl Display for Effect {
             }
             Effect::Custom(s) => s.clone(),
             Effect::Companion { index } => format!("Companion {index}"),
+            Effect::CompanionChoice { options } => {
+                format!("Companion choice ({})", options.join(", "))
+            }
         };
         write!(f, "{}", s)
     }
