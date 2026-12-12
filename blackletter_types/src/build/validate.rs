@@ -823,12 +823,21 @@ fn validate_skill_choices(
                 })
                 .map(|e| e.levels as i32)
                 .unwrap_or(0);
+            // Distinct rows only: the SRD dump lists bard-expertise-1 at
+            // both level 1 and 3, and counting it twice demanded Expertise
+            // picks the character never gets (SRD 5.1 puts Expertise at
+            // 3rd and 10th only).
+            let mut seen_rows: Vec<&str> = Vec::new();
             for row in corpus
                 .levels
                 .iter()
                 .filter(|r| r.class.index == class.index && r.level <= levels)
             {
                 for f in &row.features {
+                    if seen_rows.contains(&f.index.as_str()) {
+                        continue;
+                    }
+                    seen_rows.push(f.index.as_str());
                     if let Some(fr) = corpus.features.iter().find(|x| x.index == f.index) {
                         sources += fr.expertise_choices;
                     }
@@ -888,12 +897,14 @@ fn validate_skill_choices(
                 spec.choices.expertise.len()
             ));
         }
-        // The upper bound alone let a spec take Skill Expert and never
-        // name its expertise choice: the sheet silently lost the benefit.
-        if feat_sources > 0 && (spec.choices.expertise.len() as i64) < sources {
+        // Both directions must be exact. An upper bound alone let a spec
+        // take Skill Expert - or a whole bard/rogue level stack - and
+        // never name the choices, so the sheet silently lost doubled
+        // proficiencies the character actually has.
+        if (spec.choices.expertise.len() as i64) < sources {
             errs.push(format!(
                 "expertise picks: {} chosen but the class stack and feats offer {sources} \
-                 ({feat_sources} from feats) — an unmade choice is a feat benefit that never lands",
+                 ({feat_sources} from feats) — an unmade Expertise choice is a benefit that never lands",
                 spec.choices.expertise.len()
             ));
         }

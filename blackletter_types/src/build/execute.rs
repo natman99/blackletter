@@ -2979,6 +2979,45 @@ mod tests {
     }
 
     #[test]
+    fn class_expertise_choices_must_be_named() {
+        // expertise_choices is a pack seam (the vendored SRD dump ships
+        // none), so inject it the way a content pack does. A bard/rogue
+        // stack that names none of its Expertise picks used to validate,
+        // leaving doubled proficiencies off the sheet.
+        let mut corpus = test_corpus().as_ref().clone();
+        let row = corpus
+            .features
+            .iter_mut()
+            .find(|f| f.index == "bard-expertise-1")
+            .expect("test corpus has bard-expertise-1");
+        row.expertise_choices = 2;
+        let unnamed = spec(
+            r#"{
+            "name": "Noexpertise",
+            "race": "half-elf",
+            "background": "acolyte",
+            "classes": [{"class": "bard", "levels": 3, "subclass": "lore"}],
+            "scores": {"str": 8, "dex": 12, "con": 14, "int": 10, "wis": 12, "cha": 15},
+            "choices": {"ability_bonuses": ["dex", "con"],
+                        "skills": ["sleight of hand", "intimidation",
+                                   "deception", "persuasion", "performance"],
+                        "equipment": ["rapier", "diplomats-pack", "lute"],
+                        "tools": ["lute", "lyre", "viol"]},
+            "spells": {"cantrips": ["vicious mockery", "minor illusion"],
+                       "known": ["healing word", "sleep", "charm person",
+                                 "detect magic", "thunderwave", "calm emotions"]},
+            "progression": {"hp": "fixed", "levels": []}
+        }"#,
+        );
+        let errs = crate::build::validate::validate_spec(&corpus, &unnamed);
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("expertise picks") && e.contains("offer 2")),
+            "{errs:?}"
+        );
+    }
+
+    #[test]
     fn starting_equipment_quantities_and_background_kit_land_in_inventory() {
         // The class row's fixed kit carries per-entry quantities
         // (Sorcerer: dagger x2) and the background's fixed kit belongs
