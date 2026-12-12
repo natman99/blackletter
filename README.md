@@ -72,10 +72,14 @@ Headless CLI — the harness for humans and AI agents writing Blackletter types 
 - `mcp [--pack <dir>]... [--sheet <sheet.json>]` — serve the corpus as an MCP
   (Model Context Protocol) stdio server for agents. Tools: `wiki_query`,
   `wiki_show` (full entry + link graph), `lookup`, `spells`, `skills`, plus the
-  decidable-rules slice — `cast_sequence` (turn action-economy legality),
-  `concentration_check`, `slot_table`, and with `--sheet`, `slot_status` +
-  `can_cast` (known/prepared, slots left, concentration conflicts, condition
-  blockers — re-read per call, so GUI autosaves are live). Newline-delimited
+  decidable-rules slice — `cast_sequence` (turn action-economy legality,
+  including a minion command or summon and which action its definition row
+  charges), `concentration_check`, `slot_table`, and with `--sheet`,
+  `slot_status` + `can_cast` + `companion_status` (known/prepared, slots
+  left, concentration conflicts, condition blockers, what the sheet's
+  companions can do — re-read per call, so GUI autosaves are live). With
+  `--sheet`, `wiki_query`'s `owned:` / `eligible:` lenses work headlessly
+  too. Newline-delimited
   JSON-RPC on stdin/stdout; point Hermes/Miko at
   `blackletter_cli mcp --pack <corpus> --sheet <character>` and the agent sees
   the same rules surface, homebrew campaign rows included.
@@ -111,8 +115,10 @@ work on screen.
   `eligible` to what they could take right now (class spell lists — and
   cross-class grants like Magical Secrets, Clockwork Magic, Divine Soul, or
   Eldritch Knight's school-restricted wizard list — at open slot levels, feat
-  prerequisites, class features at reached levels). Same as DSL
-  tokens `owned:yes` / `eligible:me`.
+  prerequisites, class features at reached levels). `owned` also answers
+  for the monster block a companion on the sheet stands inside — a thrall
+  row owns the zombie block. Same as DSL tokens `owned:yes` /
+  `eligible:me`.
 - Class/subclass entries render the full 1–20 progression matrix.
 
 **Dungeon** — headless dungeon model (`blackletter_dungeon`) with a GUI: rooms,
@@ -177,9 +183,11 @@ spells.add(i);
    ability scores, saves, skills, senses, immunities and action list straight
    off that table, so it is required, not optional. Companion *definition*
    rows themselves are pack content (`5e-SRD-Companions.json` in a corpus
-   pack) — non-SRD stat blocks never land in `srd/`. The companion/minion
-   layer is engine- and CLI-level today (build specs, expect pins, `prompts`);
-   the sheet tab for companions is still on the roadmap.
+   pack) — non-SRD stat blocks never land in `srd/`. The layer runs end to
+   end: engine and CLI (build specs, expect pins, `prompts`), a Companions
+   tab on the sheet (wound and heal a minion, cycle its form or essence,
+   summon charges on the row, `w` into its monster block), and
+   `companion_status` over MCP.
 ```bash
 cargo build
 ```

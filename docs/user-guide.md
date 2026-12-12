@@ -191,7 +191,8 @@ Other verbs worth knowing: `ledger` (per-level grant breakdown of a sheet),
 stdio MCP: `wiki_query`, `wiki_show`, `lookup`, `spells`, `skills`, plus
 library write tools. `--vault <dir>` adds the read-only campaign-notes tools
 (`campaign_query`, `campaign_show`); `--sheet <file>` attaches a character
-for the state-shaped tools (`slot_status`, `can_cast`) and is re-read on
-every call, so the app's autosaves show up immediately. That's what gives a
+for the state-shaped tools (`slot_status`, `can_cast`, `companion_status`)
+and for the wiki's `owned:` / `eligible:` lenses, and is re-read on every
+call, so the app's autosaves show up immediately. That's what gives a
 local assistant the same ground truth the app shows — see `docs/library.md`
 for the scraping contract.
