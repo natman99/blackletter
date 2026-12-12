@@ -22,6 +22,25 @@
 
 ---
 
+## Status (2026-12-12)
+
+Phase 0 and Phase 1 are LANDED: engine 57d385e (monsters vendored in 63dbb84),
+corpus repo d3746b0 (pin normalization) + b92a15b (companion rows). Suite
+160/160, coverage gates full, workspace tests green, 13 new engine tests.
+
+One design change from the plan, made while writing the tests: the sheet stores
+`damage_taken`, not `hp_current`. Current hit points are derived as
+`hp_max - damage_taken`, so a level-up grows the pool while a wounded drake
+stays wounded by exactly the same amount — storing current HP would have
+required storing the old maximum too.
+
+Also found while pinning: expect files were not deterministic. `serde_json`'s
+Map sorts keys unless `preserve_order` is enabled, and that feature arrived
+only through schemars, so a CLI build without it rewrote every pin in sorted
+order; and the snapshot iterated `Meters` (a HashMap), so pin key order
+depended on the process hash seed. Both fixed (workspace Cargo.toml pins
+`preserve_order`; the snapshot sorts meter names).
+
 ## Phase 0 — vendor the SRD monster table
 
 ### Task 0.1: copy the file
