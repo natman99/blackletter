@@ -27,6 +27,20 @@ use super::{
     traits::Trait as DatabaseTrait,
 };
 
+/// Expand every equipment_category-backed option set on a class row into
+/// concrete members. Runs at corpus load AND after every pack merge, so a
+/// pack-provided class gets the same treatment as an SRD row.
+fn expand_class_option_sets(classes: &mut [DatabaseClass], categories: &[EquipmentCategory]) {
+    for class in classes {
+        for opt in &mut class.starting_equipment_options {
+            opt.expand_categories(categories);
+        }
+        for opt in &mut class.proficiency_choices {
+            opt.expand_categories(categories);
+        }
+    }
+}
+
 /// The whole SRD, indexed. Immutable after load.
 #[derive(Debug, Clone, Default)]
 pub struct Corpus {
@@ -103,14 +117,7 @@ impl Corpus {
 
         // Expand equipment_category option sets into concrete members so
         // wizard prompts (plan Task 5.1) can list real candidates.
-        for class in &mut c.classes {
-            for opt in &mut class.starting_equipment_options {
-                opt.expand_categories(&c.equipment_categories);
-            }
-            for opt in &mut class.proficiency_choices {
-                opt.expand_categories(&c.equipment_categories);
-            }
-        }
+        expand_class_option_sets(&mut c.classes, &c.equipment_categories);
         read(&dir.join("5e-SRD-Subclasses.json"), &mut c.subclasses)?;
         read(&dir.join("5e-SRD-Backgrounds.json"), &mut c.backgrounds)?;
         read(&dir.join("5e-SRD-Traits.json"), &mut c.traits)?;
@@ -289,6 +296,18 @@ impl Corpus {
             |e| &e.index,
             &mut self.pack_touched,
         )?;
+        merge_by_index(
+            &mut self.equipment_categories,
+            dir,
+            "5e-SRD-Equipment-Categories.json",
+            |e| &e.index,
+            &mut self.pack_touched,
+        )?;
+        // A pack class row's equipment_category prompts must expand too:
+        // load() only ever saw the SRD's class rows, so a pack class
+        // (artificer's artisan's-tools choice) kept an unexpanded set and
+        // its prompt had zero candidates to pick from.
+        expand_class_option_sets(&mut self.classes, &self.equipment_categories);
         self.build_indexes();
         Ok(())
     }
@@ -621,6 +640,35 @@ mod tests {
         assert_eq!(
             c.magic_item("adamantine-armor").unwrap().name,
             "Campaign Adamantine"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn merge_dir_expands_pack_class_option_sets() {
+        // load() only expands the SRD's class rows; a pack class row with
+        // an equipment_category prompt (the artificer's artisan's-tools
+        // choice) must expand too, or its prompt has zero candidates.
+        let dir = std::env::temp_dir().join(format!("bl_class_pack_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("5e-SRD-Classes.json"),
+            r#"[{"index":"pack-tester","name":"Pack Tester","hit_die":8,"proficiency_choices":[
+                {"desc":"One type of artisan's tools of your choice","choose":1,"type":"proficiencies",
+                 "from":{"option_set_type":"equipment_category",
+                         "equipment_category":{"index":"artisans-tools","name":"Artisan's Tools","url":""}}}],
+               "starting_equipment":[],"proficiencies":[],"saving_throws":[],"spellcasting":null,
+               "subclasses":[],"multiclassing":{},"url":""}]"#,
+        )
+        .unwrap();
+        let mut c = corpus();
+        c.merge_dir(&dir).expect("pack merges");
+        let row = c.classes.iter().find(|k| k.index == "pack-tester").unwrap();
+        let cands = row.proficiency_choices[0].candidates();
+        assert!(
+            cands.iter().any(|x| x.index == "smiths-tools"),
+            "artisan's-tools prompt must expand: {:?}",
+            cands.iter().map(|x| &x.index).collect::<Vec<_>>()
         );
         std::fs::remove_dir_all(&dir).ok();
     }
