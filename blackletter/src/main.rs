@@ -66,6 +66,11 @@ fn assets_dir() -> PathBuf {
 }
 
 fn main() {
+    // `blackletter <sheet.json>` opens a sheet at an arbitrary path —
+    // including one outside any campaign's characters/ folder, which the
+    // ctrl-p picker cannot reach.
+    let open_arg: Option<std::path::PathBuf> =
+        std::env::args().nth(1).map(std::path::PathBuf::from);
     let session_path = session::session_path();
     let session = session_path
         .as_ref()
@@ -186,6 +191,9 @@ fn main() {
                     view.ensure_sheet(window, cx);
                     view.ensure_planner(window, cx);
                 }
+            }
+            if let Some(path) = &open_arg {
+                view.open_sheet_path(path, window, cx);
             }
         });
     });

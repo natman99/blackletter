@@ -776,7 +776,22 @@ impl RootView {
             Box::new(move |cx| weak.update(cx, |v, _| v.save_if_dirty()).unwrap_or(false)),
         );
         self.sheet = Some(view.clone());
+        self.remember_open_sheet(&view, cx);
         view
+    }
+
+    /// Record the open sheet in the session (most-recent-first) so the
+    /// next launch re-opens the sheet that was actually on screen rather
+    /// than the campaign's alphabetically-first character.
+    fn remember_open_sheet(&mut self, view: &gpui::Entity<SheetView>, cx: &mut Context<Self>) {
+        if let Some(file) = view.read(cx).doc().file.clone()
+            && self.session.sheets.first() != Some(&file)
+        {
+            self.session.sheets.retain(|p| *p != file);
+            self.session.sheets.insert(0, file);
+            self.session.sheets.truncate(8);
+            self.save_session();
+        }
     }
 
     #[cfg(test)]
@@ -870,6 +885,17 @@ impl RootView {
     }
 
     fn sheet_doc_or_new(&self) -> (SheetDoc, Option<PathBuf>) {
+        // `session.sheets` is the last-open-first stack: startup re-opens
+        // the sheet the app was actually looking at, not the campaign's
+        // alphabetically-first character (live check 2026-12-11: the
+        // field was written but never read, so every launch opened the
+        // wrong sheet).
+        if let Some(last) = self.session.sheets.first()
+            && let Ok(doc) = SheetDoc::load(last)
+        {
+            let dir = last.parent().map(std::path::Path::to_path_buf);
+            return (doc, dir);
+        }
         if let Some(root) = &self.session.campaign {
             let campaign = crate::campaign::Campaign { root: root.clone() };
             let dir = campaign.characters_dir();
@@ -881,6 +907,28 @@ impl RootView {
             return (SheetDoc::new(campaign.meta().name), Some(dir));
         }
         (SheetDoc::new("New Sheet"), None)
+    }
+
+    /// Open a sheet file at an ARBITRARY path — outside the campaign's
+    /// `characters/` folder, which the ctrl-p picker and cycle keys
+    /// cannot reach. Saves land beside the file.
+    pub fn open_sheet_path(
+        &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The CLI arg implies the Sheet tab regardless of the stored mode.
+        self.set_mode(Mode::Sheet, window, cx);
+        match SheetDoc::load(path) {
+            Ok(doc) => {
+                let dir = path.parent().map(std::path::Path::to_path_buf);
+                let view = self.open_doc(doc, dir, cx);
+                window.focus(&view.read(cx).focus_handle(cx), cx);
+                self.set_status(format!("opened sheet {}", path.display()), cx);
+            }
+            Err(e) => self.set_status(format!("could not open {}: {e}", path.display()), cx),
+        }
     }
 
     /// Cycle the open sheet within the campaign's `characters/` folder.
@@ -1030,6 +1078,7 @@ impl RootView {
             Box::new(move |cx| weak.update(cx, |v, _| v.save_if_dirty()).unwrap_or(false)),
         );
         self.sheet = Some(view.clone());
+        self.remember_open_sheet(&view, cx);
         view
     }
 
@@ -1890,6 +1939,99 @@ mod tests {
         let saved = crate::session::load(&path);
         assert_eq!(saved.mode, crate::session::StoredMode::Dungeon);
         assert!(saved.window_size.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Write a minimal sheet JSON into `path`; the name is the marker
+    /// the assertions read back.
+    fn write_sheet(path: &std::path::Path, name: &str) {
+        let character = blackletter_types::Character::new(
+            name.to_string(),
+            1,
+            blackletter_types::HitPoints {
+                current: 8,
+                max: 8,
+                level_bonus: 0,
+                bonus: 0,
+                health_bonus_applied: 0,
+            },
+            blackletter_types::class::ClassType::Fighter,
+            blackletter_types::AbilityScores::default(),
+        );
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_string_pretty(&character).unwrap()).unwrap();
+    }
+
+    #[gpui::test]
+    fn startup_reopens_the_session_sheet_not_the_alphabetical_first(cx: &mut TestAppContext) {
+        // Live-check hole: `session.sheets` was written but never read,
+        // so every launch opened the campaign's first character.
+        let dir = std::env::temp_dir().join(format!("bl_session_sheet_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::campaign::Campaign::create(dir.clone()).unwrap();
+        let chars = crate::campaign::Campaign { root: dir.clone() }.characters_dir();
+        write_sheet(&chars.join("Aldric.json"), "Aldric");
+        write_sheet(&chars.join("Zeda.json"), "Zeda");
+
+        let mut session = Session::default();
+        session.campaign = Some(dir.clone());
+        session.sheets = vec![chars.join("Zeda.json")];
+        cx.update(|cx| {
+            cx.bind_keys(keybindings());
+            crate::autosave::Autosave::init(cx);
+        });
+        let window = cx.add_window(|_, cx| {
+            RootView::new(cx, session, None, None, Library::default(), None, None)
+        });
+        let root = window.root(cx).unwrap();
+        window
+            .update(cx, |view, window, cx| {
+                view.ensure_sheet(window, cx);
+            })
+            .unwrap();
+        let opened = cx.read(|cx| {
+            root.read(cx)
+                .sheet
+                .as_ref()
+                .map(|v| v.read(cx).doc().file.clone())
+        });
+        assert_eq!(
+            opened.flatten().as_deref(),
+            Some(chars.join("Zeda.json").as_path())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn a_sheet_outside_the_campaign_folder_can_be_opened(cx: &mut TestAppContext) {
+        // Live-check hole: ctrl-p and the cycle keys only reach the
+        // campaign's characters/ dir; a stray sheet was unreachable.
+        let dir = std::env::temp_dir().join(format!("bl_loose_sheet_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let loose = dir.join("elsewhere").join("Loose.json");
+        write_sheet(&loose, "Loose");
+        let (window, root) = open(cx);
+        window
+            .update(cx, |view, window, cx| {
+                view.open_sheet_path(&loose, window, cx);
+            })
+            .unwrap();
+        let opened = cx.read(|cx| {
+            root.read(cx).sheet.as_ref().map(|v| {
+                (
+                    v.read(cx).doc().file.clone(),
+                    v.read(cx).doc().character.name.clone(),
+                )
+            })
+        });
+        let (file, name) = opened.expect("sheet view built");
+        assert_eq!(file.as_deref(), Some(loose.as_path()));
+        assert_eq!(name, "Loose");
+        // And it lands in the session stack for the next launch.
+        assert_eq!(
+            cx.read(|cx| root.read(cx).session.sheets.clone()),
+            vec![loose.clone()]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

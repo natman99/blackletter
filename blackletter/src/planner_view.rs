@@ -217,11 +217,15 @@ impl PlannerView {
         self.say("branch discarded", cx);
     }
 
-    /// Nudge the branch's total level. ASI levels and the wizard-style
-    /// spellbook growth are auto-filled deterministically (bumps to the
-    /// highest base; alphabetically-first new spells from the class
-    /// list) so the spec stays VALID against the Levels rows — the
-    /// branch is a theorycraft scaffold, and the user edits the
+    /// Nudge the branch's total level. `+` grows the class entry under
+    /// the rail cursor (entry 0 by default); `-` peels character levels
+    /// off the END of the progression, exactly mirroring how the
+    /// executor sequences them. For stacks with an explicit
+    /// `progression.level_order` the order list is grown/shrunk in
+    /// lockstep — a stale order list is the invalid-branch bug the
+    /// scaffold used to produce (live check 2026-12-11). ASI levels and
+    /// spell growth are auto-filled deterministically by `autofill` so
+    /// the spec stays VALID against the Levels rows; the user edits the
     /// details through the diff, not by fighting validation.
     fn bump_level(&mut self, delta: i64, cx: &mut Context<Self>) {
         let Some(branch) = self.branch.clone() else {
@@ -236,16 +240,49 @@ impl PlannerView {
         }
         let mut branch = branch;
         if delta > 0 {
-            // The first class entry carries the gain (single-class
-            // scaffold; interleaved orders are edited in Phase 2).
-            branch.classes[0].levels += delta;
+            // The rail cursor names the gaining entry when it sits on
+            // one of that entry's rows; otherwise entry 0 (the
+            // single-class scaffold default).
+            let pos = self
+                .cursor_class()
+                .map_or(0, |(pos, _)| pos.min(branch.classes.len() - 1));
+            branch.classes[pos].levels += delta;
+            if let Some(order) = branch.progression.level_order.as_mut() {
+                order.push(branch.classes[pos].class.clone());
+            }
+        } else if let Some(order) = branch.progression.level_order.clone() {
+            // Peel the last entered levels off the order; an entry
+            // entering at class level 1 costs a level with no order
+            // entry of its own (its class entry disappears at 0).
+            let mut remaining = usize::try_from(-delta).unwrap_or(1);
+            let mut levels: Vec<i64> = branch.classes.iter().map(|e| e.levels).collect();
+            let mut order = order;
+            while remaining > 0 {
+                if let Some(name) = order.pop() {
+                    if let Some(p) = branch
+                        .classes
+                        .iter()
+                        .position(|c| c.class.eq_ignore_ascii_case(&name))
+                    {
+                        levels[p] -= 1;
+                    }
+                } else {
+                    match levels.iter().rposition(|&l| l > 0) {
+                        Some(p) => levels[p] -= 1,
+                        None => break,
+                    }
+                }
+                remaining -= 1;
+            }
+            for (e, l) in branch.classes.iter_mut().zip(levels) {
+                e.levels = l;
+            }
+            branch.classes.retain(|e| e.levels > 0);
+            branch.progression.level_order = Some(order);
         } else {
             for e in branch.classes.iter_mut().rev() {
                 let take = e.levels.min(-delta);
                 e.levels -= take;
-                if e.levels == 0 {
-                    // keep the stack well-formed: drop emptied entries
-                }
                 if take >= -delta {
                     break;
                 }
@@ -259,22 +296,61 @@ impl PlannerView {
         self.say(format!("branch level {next} — r re-executes"), cx);
     }
 
-    /// Fill ASI entries and spellbook growth the validation demands.
+    /// Fill what validation demands, per CLASS ENTRY (multiclass-aware):
+    /// ASI entries at the character levels where the sequence enters a
+    /// class whose row grants one (+2 to the highest base,
+    /// deterministic); subclass picks only from options whose archetype
+    /// level is reached AND whose race prerequisite the spec's race
+    /// satisfies (the old first-subclass-always pick handed the
+    /// custom-lineage hexvoker an elf-only bladesinging); spell and
+    /// Mystic Arcanum top-ups from each entry's own class list,
+    /// inserted at the entry's POSITIONAL slice offset (picks are
+    /// positional across the stack — appending broke a warlock entry
+    /// whose slice sits after the wizard's).
     fn autofill(&mut self, branch: &mut BuildSpec) {
-        let class_name = branch.classes[0].class.clone();
-        let class_levels = branch.classes[0].levels;
-        let asi_levels: Vec<i64> = (1..=class_levels)
-            .filter(|l| corpus_asi_at(&self.corpus, &class_name, *l))
-            .collect();
-        branch
-            .progression
-            .levels
-            .retain(|lc| asi_levels.contains(&lc.level));
-        for l in asi_levels {
+        // Walk the level sequence (levels 2..=total) tracking each
+        // entry's running class level.
+        let order: Vec<usize> = match &branch.progression.level_order {
+            Some(names) => names
+                .iter()
+                .filter_map(|n| {
+                    branch
+                        .classes
+                        .iter()
+                        .position(|c| c.class.eq_ignore_ascii_case(n))
+                })
+                .collect(),
+            None => (0..branch.classes.len())
+                .flat_map(|p| {
+                    let n = branch.classes[p].levels - if p == 0 { 1 } else { 0 };
+                    vec![p; n.max(0) as usize]
+                })
+                .collect(),
+        };
+        let mut cur: Vec<i64> = branch.classes.iter().map(|e| e.levels).collect();
+        let mut asi_char_levels: Vec<i64> = Vec::new();
+        for (k, &pos) in order.iter().enumerate() {
+            let char_level = k as i64 + 2;
+            let cl = cur[pos];
+            cur[pos] += 1;
+            if let Some(ct) = branch.classes[pos].class.parse().ok()
+                && let Some(plan) =
+                    blackletter_types::sheet::levelup::plan_level_up(&self.corpus, &ct, cl, None, 0)
+                && plan.asi_points > 0
+            {
+                asi_char_levels.push(char_level);
+            }
+        }
+        // Keep entries at ASI levels plus features-only entries (named
+        // picks ride those); drop feat/ASI entries the new sequence no
+        // longer grants.
+        branch.progression.levels.retain(|lc| {
+            asi_char_levels.contains(&lc.level) || (lc.feat.is_none() && lc.asi.is_empty())
+        });
+        for l in asi_char_levels {
             if branch.progression.levels.iter().any(|lc| lc.level == l) {
                 continue;
             }
-            // +2 to the highest base score, deterministic.
             let best = branch
                 .scores
                 .iter()
@@ -291,44 +367,88 @@ impl PlannerView {
                 });
         }
         branch.progression.levels.sort_by_key(|lc| lc.level);
-        // Subclass: if the branch now crosses the archetype level and
-        // the spec carries no pick, take the class's first corpus
-        // option (deterministic scaffold; the rail shows it and the
-        // user re-picks by editing the spec in Phase 2).
-        if branch.classes[0].subclass.is_none() {
-            let archetype_level = corpus_archetype_level(&self.corpus, class_name.as_str());
-            let pick = archetype_level
-                .filter(|al| branch.classes[0].levels >= *al)
-                .and_then(|_| {
-                    self.corpus
-                        .class(class_name.as_str())
-                        .and_then(|c| c.subclasses.first())
-                        .map(|s| s.index.clone())
-                });
-            if pick.is_some() {
-                branch.classes[0].subclass = pick;
-            }
-        }
-        // Spellbook growth: top up known/cantrips to what the Levels
-        // rows expect, alphabetically from the class list.
-        let expect = |spell_level: i64| -> usize {
-            corpus_spell_count(&self.corpus, &class_name, class_levels, spell_level)
-        };
-        for (picks, level) in [
-            (&mut branch.spells.cantrips, 0i64),
-            (&mut branch.spells.known, 1i64),
-        ] {
-            let want = expect(level);
-            if picks.len() >= want {
+        // Subclass: only options whose archetype level is reached and
+        // whose race prerequisite the spec's race satisfies.
+        let race = branch.race.clone();
+        let subrace = branch.subrace.clone();
+        for entry in &mut branch.classes {
+            if entry.subclass.is_some() {
                 continue;
             }
-            let list = self.corpus.class_spell_list(&class_name, level);
-            for sp in list {
-                if picks.len() >= want {
-                    break;
-                }
-                if !picks.contains(&sp.index) {
-                    picks.push(sp.index.clone());
+            let Some(class) = self.corpus.class(&entry.class) else {
+                continue;
+            };
+            let reached = |s: &&blackletter_types::database::reference::Reference| {
+                subclass_archetype_level(&self.corpus, &s.index).is_some_and(|a| entry.levels >= a)
+            };
+            let eligible = |s: &&blackletter_types::database::reference::Reference| {
+                race_prereq_ok(&self.corpus, &s.index, &race, subrace.as_deref())
+            };
+            // Prefer a prerequisite-clean option; if every reached
+            // option is gated out, take the first reached one anyway so
+            // the validator NAMES the violation on `r` rather than
+            // silently leaving the archetype unpicked.
+            let pick = class
+                .subclasses
+                .iter()
+                .find(|s| reached(s) && eligible(s))
+                .or_else(|| class.subclasses.iter().find(|s| reached(s)))
+                .map(|s| s.index.clone());
+            if pick.is_some() {
+                entry.subclass = pick;
+            }
+        }
+        // Spell growth: per-entry expectations from that entry's Levels
+        // rows, topped up from that entry's class list at the entry's
+        // positional offset.
+        let mut c_off = 0usize;
+        let mut k_off = 0usize;
+        for entry in branch.classes.clone() {
+            let expect = |spell_level: i64| -> usize {
+                corpus_spell_count(&self.corpus, &entry.class, entry.levels, spell_level)
+            };
+            let want_c = expect(0);
+            let list = self.corpus.class_spell_list(&entry.class, 0);
+            spell_fit(&mut branch.spells.cantrips, c_off, c_off + want_c, &list);
+            c_off += want_c;
+            let full_list = matches!(entry.class.as_str(), "cleric" | "druid");
+            if !full_list {
+                let want_k = spell_expect(&self.corpus, &entry.class, entry.levels);
+                let list = self.corpus.class_spell_list_with_expanded(
+                    &entry.class,
+                    entry.subclass.as_deref(),
+                    1,
+                );
+                spell_fit(&mut branch.spells.known, k_off, k_off + want_k, &list);
+                k_off += want_k;
+            }
+        }
+        // Mystic Arcanum: warlock levels 17..20 grant one pick each at
+        // spell levels 6..9.
+        if let Some(war) = branch
+            .classes
+            .iter()
+            .find(|e| e.class.eq_ignore_ascii_case("warlock"))
+        {
+            let want = match war.levels {
+                l if l >= 17 => 4,
+                l if l >= 15 => 3,
+                l if l >= 13 => 2,
+                l if l >= 11 => 1,
+                _ => 0,
+            };
+            if branch.spells.mystic_arcanum.len() < want {
+                for sl in 6..=9 {
+                    if branch.spells.mystic_arcanum.len() >= want {
+                        break;
+                    }
+                    let list = self.corpus.class_spell_list_with_expanded(
+                        "warlock",
+                        war.subclass.as_deref(),
+                        sl,
+                    );
+                    let off = branch.spells.mystic_arcanum.len();
+                    spell_top_up(&mut branch.spells.mystic_arcanum, off, off + 1, &list);
                 }
             }
         }
@@ -568,6 +688,16 @@ impl PlannerView {
         let Some(options) = self.corpus.class(&class_name).map(|c| {
             c.subclasses
                 .iter()
+                .filter(|s| {
+                    // Race-gated subclasses (bladesinging: "Elf or
+                    // Half-Elf") only cycle for eligible races.
+                    race_prereq_ok(
+                        &self.corpus,
+                        &s.index,
+                        &branch.race,
+                        branch.subrace.as_deref(),
+                    )
+                })
                 .map(|s| s.index.clone())
                 .collect::<Vec<_>>()
         }) else {
@@ -655,6 +785,109 @@ impl PlannerView {
 /// True when the class's Levels row grants an ASI at class level `l`.
 /// The SRD's `ability_score_bonuses` is a CUMULATIVE count (wizard: 1
 /// at levels 4..=7), so the ASI lands where the count increments.
+/// First class level at which the subclass's own Levels rows start.
+fn subclass_archetype_level(corpus: &Corpus, subclass_index: &str) -> Option<i64> {
+    corpus
+        .levels
+        .iter()
+        .filter(|l| {
+            l.subclass
+                .as_ref()
+                .is_some_and(|s| s.index == subclass_index)
+        })
+        .map(|l| i64::from(l.level))
+        .min()
+}
+
+/// Does the spec's race (and subrace) satisfy the subclass row's prose
+/// race gate ("Elf or Half-Elf", "Mountain Dwarf")? An empty/absent
+/// gate passes.
+fn race_prereq_ok(
+    corpus: &Corpus,
+    subclass_index: &str,
+    race: &str,
+    subrace: Option<&str>,
+) -> bool {
+    let Some(sub) = corpus.subclasses.iter().find(|s| s.index == subclass_index) else {
+        return true;
+    };
+    let Some(r) = corpus.race(race) else {
+        return true;
+    };
+    let subrace = subrace.and_then(|w| corpus.subrace(w));
+    let names: Vec<&str> = std::iter::once(r.name.as_str())
+        .chain(std::iter::once(r.index.as_str()))
+        .chain(
+            subrace
+                .iter()
+                .flat_map(|s| [s.name.as_str(), s.index.as_str()]),
+        )
+        .collect();
+    blackletter_types::database::grants::race_gate_ok(&sub.prerequisite, &names)
+}
+
+/// Expected known/spellbook count for one class entry (mirrors the
+/// validator: cumulative Levels column, wizard prose spellbook 6+2(L-1)).
+fn spell_expect(corpus: &Corpus, class_index: &str, levels: i64) -> usize {
+    // Wizard mirrors the validator: the spellbook is prose (6 + 2 per
+    // level above 1), and the Levels row's spells_known column is the
+    // stale level-1 constant, not the growth curve.
+    if class_index == "wizard" {
+        6 + 2 * (levels as usize - 1)
+    } else if let Some(n) = corpus
+        .level_row(class_index, levels as i32)
+        .and_then(|r| r.spellcasting.as_ref())
+        .and_then(|sc| sc.spells_known)
+    {
+        usize::try_from(n).unwrap_or(0)
+    } else {
+        0
+    }
+}
+
+/// Grow or shrink `picks` to `want`. Growth inserts at `off` (the
+/// entry's positional slice) so later entries keep their slots; shrink
+/// trims the tail, mirroring how `-` peels levels off the END of the
+/// progression.
+fn spell_fit(
+    picks: &mut Vec<String>,
+    off: usize,
+    want: usize,
+    list: &[&blackletter_types::database::spell::DatabaseSpell],
+) {
+    if picks.len() > want {
+        picks.truncate(want);
+    }
+    spell_top_up(picks, off, want, list)
+}
+
+/// Insert missing spells from `list` into `picks` so its total reaches
+/// `want`; insertion lands at `off` (the entry's positional slice),
+/// never appended past later entries.
+fn spell_top_up(
+    picks: &mut Vec<String>,
+    off: usize,
+    want: usize,
+    list: &[&blackletter_types::database::spell::DatabaseSpell],
+) {
+    let mut at = off.min(picks.len());
+    for sp in list {
+        if picks.len() >= want {
+            break;
+        }
+        // Match tolerantly: sheet-rebuilt branches carry display-name
+        // picks ("Burning Hands") while the corpus list is indexed.
+        let have = picks.iter().any(|q| {
+            blackletter_types::database::grants::name_eq(q, &sp.index)
+                || blackletter_types::database::grants::name_eq(q, &sp.name)
+        });
+        if !have {
+            picks.insert(at, sp.index.clone());
+            at += 1;
+        }
+    }
+}
+
 fn corpus_asi_at(corpus: &Corpus, class_index: &str, level: i64) -> bool {
     let asb = |l: i64| {
         corpus
@@ -662,17 +895,6 @@ fn corpus_asi_at(corpus: &Corpus, class_index: &str, level: i64) -> bool {
             .map_or(0, |r| r.ability_score_bonuses)
     };
     asb(level) > asb(level - 1)
-}
-
-/// The class level where the subclass choice lands (first level the
-/// subclass rows exist for, across the class's options).
-fn corpus_archetype_level(corpus: &Corpus, class_index: &str) -> Option<i64> {
-    let class = corpus.class(class_index)?;
-    let first = class.subclasses.first().and_then(|s| {
-        let rows = corpus.levels_for(class_index, Some(&s.index));
-        rows.first().map(|l| i64::from(l.level))
-    })?;
-    (first > 1).then_some(first)
 }
 
 /// Total cantrips/known the class expects at `levels` — mirroring the
@@ -1031,8 +1253,11 @@ mod tests {
     }
 
     fn planner(cx: &mut TestAppContext) -> gpui::WindowHandle<PlannerView> {
+        planner_with(cx, test_corpus())
+    }
+
+    fn planner_with(cx: &mut TestAppContext, c: Arc<Corpus>) -> gpui::WindowHandle<PlannerView> {
         cx.update(|cx| cx.bind_keys(planner_keys()));
-        let c = test_corpus();
         let window = cx.add_window(|_, cx| {
             PlannerView::new(
                 c.clone(),
@@ -1176,6 +1401,243 @@ mod tests {
         press(&view, "shift-x", cx);
         assert!(!expect_path.exists(), "shift-x cleared the file");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_subrace_level_prerequisite_resolves_against_the_subrace_row() {
+        // SCAG battlerager's gate is "Mountain Dwarf": the parent race
+        // (Dwarf) does NOT satisfy it, the SUBRACE row does. The
+        // vendored SRD only ships hill-dwarf, so the gate is modeled
+        // with that subrace (the pack corpus covers mountain-dwarf in
+        // the CLI suite).
+        let mut corpus = Corpus::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en"),
+            Edition::Y2014,
+        )
+        .expect("vendored corpus loads");
+        if let Some(ev) = corpus
+            .subclasses
+            .iter_mut()
+            .find(|s| s.index == "evocation")
+        {
+            ev.prerequisite = "Hill Dwarf".into();
+        }
+        assert!(race_prereq_ok(
+            &corpus,
+            "evocation",
+            "dwarf",
+            Some("hill-dwarf")
+        ));
+        assert!(!race_prereq_ok(&corpus, "evocation", "dwarf", None));
+        assert!(!race_prereq_ok(
+            &corpus,
+            "evocation",
+            "elf",
+            Some("high-elf")
+        ));
+    }
+
+    #[gpui::test]
+    fn multiclass_level_bumps_keep_level_order_and_stay_buildable(cx: &mut TestAppContext) {
+        // The 2026-12-11 live-check hole: `+` grew classes[0] but left
+        // progression.level_order stale, so every multiclass branch
+        // rebuilt invalid. The order list must move in lockstep.
+        let view = planner(cx);
+        let s = BuildSpec {
+            name: "McTest".into(),
+            race: "human".into(),
+            classes: vec![
+                ClassEntry {
+                    class: "wizard".into(),
+                    levels: 3,
+                    subclass: Some("evocation".into()),
+                },
+                ClassEntry {
+                    class: "fighter".into(),
+                    levels: 1,
+                    subclass: None,
+                },
+            ],
+            background: "acolyte".into(),
+            scores: [
+                ("str", 14),
+                ("dex", 14),
+                ("con", 14),
+                ("int", 15),
+                ("wis", 10),
+                ("cha", 8),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+            choices: blackletter_types::build::Choices {
+                skills: ["arcana", "history"].map(String::from).to_vec(),
+                equipment: ["quarterstaff", "component-pouch", "scholars-pack"]
+                    .map(String::from)
+                    .to_vec(),
+                ..Default::default()
+            },
+            spells: blackletter_types::build::SpellPicks {
+                cantrips: ["fire-bolt", "light", "mage-hand"]
+                    .map(String::from)
+                    .to_vec(),
+                known: [
+                    "magic-missile",
+                    "shield",
+                    "detect-magic",
+                    "burning-hands",
+                    "charm-person",
+                    "feather-fall",
+                    "identify",
+                    "illusory-script",
+                    "jump",
+                    "longstrider",
+                ]
+                .map(String::from)
+                .to_vec(),
+                ..Default::default()
+            },
+            progression: blackletter_types::build::Progression {
+                level_order: Some(["wizard", "wizard", "fighter"].map(String::from).to_vec()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let base = execute_build(&test_corpus(), &s, Some(7)).expect("mc base builds");
+        view.update(cx, |p, _w, cx| p.load(&base, None, cx))
+            .unwrap();
+        press(&view, "f", cx);
+        press(&view, "+", cx);
+        press(&view, "+", cx);
+        view.update(cx, |p, _, _| {
+            let b = p.branch.clone().unwrap();
+            assert_eq!(b.classes[0].levels, 5, "cursor-less + grows entry 0");
+            let order = b.progression.level_order.clone().unwrap();
+            assert_eq!(order.len(), 5, "order grew in lockstep: {order:?}");
+            assert_eq!(order[4], "wizard");
+            assert_eq!(b.classes[0].subclass.as_deref(), Some("evocation"));
+            assert_eq!(b.spells.cantrips.len(), 4);
+            assert_eq!(b.spells.known.len(), 14);
+        })
+        .unwrap();
+        press(&view, "r", cx);
+        view.update(cx, |p, _, _| {
+            assert!(p.branch_char.is_some(), "branch builds: {}", p.status);
+        })
+        .unwrap();
+        // Four peels from level 6: three wizard levels, then the
+        // fighter's only level, which drops the entry and its order
+        // mention outright.
+        for _ in 0..4 {
+            press(&view, "-", cx);
+        }
+        view.update(cx, |p, _, _| {
+            let b = p.branch.clone().unwrap();
+            assert_eq!(b.classes.len(), 1, "fighter entry peeled away");
+            assert_eq!(b.classes[0].levels, 2);
+            assert_eq!(b.progression.level_order.clone().unwrap().len(), 1);
+            assert_eq!(b.spells.cantrips.len(), 3, "spell counts shrink");
+            assert_eq!(b.spells.known.len(), 8);
+        })
+        .unwrap();
+        press(&view, "r", cx);
+        view.update(cx, |p, _, _| {
+            assert!(p.branch_char.is_some(), "peeled stack builds: {}", p.status)
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn subclass_race_prerequisite_gates_autofill_and_cycling(cx: &mut TestAppContext) {
+        // TCE bladesinging's "Prerequisite: Elf or Half-Elf" modeled as
+        // the subclass row's `prerequisite`. A gated race's branch must
+        // (a) never cycle INTO the gated subclass via `s`, and (b) if
+        // the archetype is forced (only option), rebuild with the
+        // validator NAMING the violation.
+        let mut corpus = Corpus::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en"),
+            Edition::Y2014,
+        )
+        .expect("vendored corpus loads");
+        if let Some(ev) = corpus
+            .subclasses
+            .iter_mut()
+            .find(|s| s.index == "evocation")
+        {
+            ev.prerequisite = "Elf or Half-Elf".into();
+        }
+        let corpus = std::sync::Arc::new(corpus);
+        // Base sheet is the (legal) high elf; the DWARF only appears as
+        // a branch race mutation — execute_build enforces the gate, so
+        // a dwarf+evocation base could not be built at all.
+        let mut s = spec();
+        s.classes[0].levels = 2;
+        s.spells.known.extend(
+            ["identify", "illusory-script"]
+                .map(String::from)
+                .into_iter(),
+        );
+        let base = execute_build(&corpus, &s, Some(7)).expect("elf wizard 2 builds");
+        let window = planner_with(cx, corpus.clone());
+        window
+            .update(cx, |p, _w, cx| p.load(&base, None, cx))
+            .unwrap();
+        press(&window, "f", cx);
+        window
+            .update(cx, |p, _, _| {
+                let mut b = p.branch.clone().unwrap();
+                b.race = "dwarf".into();
+                b.subrace = None;
+                b.choices.race_cantrips.clear();
+                b.choices.tools = ["smiths-tools"].map(String::from).to_vec();
+                p.branch = Some(b);
+            })
+            .unwrap();
+        press(&window, "+", cx); // to level 3: archetype prompt at 2
+        window
+            .update(cx, |p, _, _| {
+                let b = p.branch.clone().unwrap();
+                assert_eq!(
+                    b.classes[0].subclass.as_deref(),
+                    Some("evocation"),
+                    "forced pick so validation can name the gate"
+                );
+            })
+            .unwrap();
+        press(&window, "r", cx);
+        window
+            .update(cx, |p, _, _| {
+                assert!(
+                    p.branch_char.is_none() && p.status.contains("requires prerequisite"),
+                    "validator names the gate: {}",
+                    p.status
+                );
+            })
+            .unwrap();
+        // `s` on an ungated race still cycles normally; on the dwarf
+        // the gated option never enters the cycle list.
+        window
+            .update(cx, |p, _, _| {
+                let elf = spec();
+                let dwarf = BuildSpec {
+                    race: "dwarf".into(),
+                    subrace: None,
+                    ..spec()
+                };
+                assert!(race_prereq_ok(
+                    &corpus,
+                    "evocation",
+                    &elf.race,
+                    elf.subrace.as_deref()
+                ));
+                assert!(!race_prereq_ok(
+                    &corpus,
+                    "evocation",
+                    &dwarf.race,
+                    dwarf.subrace.as_deref()
+                ));
+            })
+            .unwrap();
     }
 
     #[gpui::test]
