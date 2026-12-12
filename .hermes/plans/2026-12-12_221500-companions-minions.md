@@ -49,6 +49,21 @@ fifteen SRD forms are monster-backed rows (owl = AC 11 / 1 HP / fly 60
 straight off the table), with `cannot_attack` suppressing the block's
 Bite. Pinned in `web_familiar_spec`.
 
+Familiar form changes and restricted forms are in (engine 84829be, corpus
+418f610): `change_familiar_form` swaps the row in place (one familiar at a
+time; the new block brings a new HP pool, so the old body's wounds go with
+it), and `choose_familiar_type` re-makes the celestial/fey/fiend choice the
+spell asks for each cast — stored like the drake's essence, never a build
+choice. `requires_feature` opens a form (imp/quasit/sprite/pseudodragon need
+Pact of the Chain) and `cast_via` names the features that supply the casting;
+Pact Magic slots count only on the feature route. Expect pins gained
+`creature_type`.
+
+Known gap from this slice: a Pact of the Chain warlock can *cast* find
+familiar (the invocation is the casting route) but the spell still doesn't
+appear in their spellbook — the engine has no feature-grants-a-spell-entry
+primitive, only the availability rule.
+
 Still open in Phase 2: animate dead (the *count* of thralls is a
 slot-spend runtime fact — one row per type would misreport how many the
 character controls) and conjure/summon spells (concentration and
