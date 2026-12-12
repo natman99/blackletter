@@ -106,7 +106,10 @@ fn owned(kind: WikiKind, name: &str, c: &Character) -> bool {
             .unwrap_or(false),
         // The sheet folds subrace/background into grants; rule sections
         // are never "on" a sheet. Campaign kinds only ever ride campaign
-        // rows, which `lens_matches` refuses before reaching here.
+        // rows, which `lens_matches` refuses before reaching here. A
+        // monster row isn't "on" a sheet either: the sheet holds a
+        // companion row whose definition points at a monster, and this
+        // predicate has no corpus to follow that hop with.
         WikiKind::Subrace
         | WikiKind::Background
         | WikiKind::RuleSection

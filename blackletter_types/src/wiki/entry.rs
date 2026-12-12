@@ -10,6 +10,7 @@ use crate::database::{
     feature::DatabaseFeature,
     item::Equipment,
     magic_item::MagicItem,
+    monster::DatabaseMonster,
     race::{DatabaseSubrace, Race},
     rule_section::RuleSection,
     skill::Skill,
@@ -111,7 +112,6 @@ impl WikiKind {
                 | WikiKind::Location
                 | WikiKind::Event
                 | WikiKind::Group
-                | WikiKind::Monster
                 | WikiKind::Lore
                 | WikiKind::Dungeon
         )
@@ -192,6 +192,7 @@ pub enum WikiEntry<'a> {
     Condition(&'a Condition),
     Skill(&'a Skill),
     RuleSection(&'a RuleSection),
+    Monster(&'a DatabaseMonster),
     CustomSpell(&'a crate::sheet::spells::Spell),
     CustomFeat(&'a crate::sheet::feat::Feat),
     CustomFeature(&'a crate::sheet::feature::Feature),
@@ -222,6 +223,7 @@ impl<'a> WikiEntry<'a> {
             WikiEntry::Condition(_) => WikiKind::Condition,
             WikiEntry::Skill(_) => WikiKind::Skill,
             WikiEntry::RuleSection(_) => WikiKind::RuleSection,
+            WikiEntry::Monster(_) => WikiKind::Monster,
             WikiEntry::Campaign(_, k) => *k,
         }
     }
@@ -243,6 +245,7 @@ impl<'a> WikiEntry<'a> {
             WikiEntry::Condition(c) => &c.index,
             WikiEntry::Skill(s) => &s.index,
             WikiEntry::RuleSection(r) => &r.index,
+            WikiEntry::Monster(m) => &m.index,
             // Library rows are keyed by name; the `custom:` prefix routes
             // lookups exactly like the picker's (corpus indexes never
             // contain a colon).
@@ -276,6 +279,7 @@ impl<'a> WikiEntry<'a> {
             WikiEntry::Condition(c) => &c.name,
             WikiEntry::Skill(s) => &s.name,
             WikiEntry::RuleSection(r) => &r.name,
+            WikiEntry::Monster(m) => &m.name,
             WikiEntry::CustomSpell(s) => &s.name,
             WikiEntry::CustomFeat(s) => &s.name,
             WikiEntry::CustomFeature(s) => &s.name,
@@ -405,6 +409,14 @@ impl<'a> WikiEntry<'a> {
             WikiEntry::Condition(_) => "condition".to_string(),
             WikiEntry::Skill(s) => format!("{} check", s.ability_score.name),
             WikiEntry::RuleSection(_) => "rules".to_string(),
+            WikiEntry::Monster(m) => format!(
+                "{} {} · AC {} · {} hp · CR {}",
+                m.size,
+                m.r#type,
+                monster_ac(m),
+                m.hit_points,
+                monster_cr(m)
+            ),
             WikiEntry::Campaign(n, _) => {
                 if n.tags.is_empty() {
                     "campaign note".to_string()
@@ -528,6 +540,7 @@ impl<'a> WikiEntry<'a> {
             }
             WikiEntry::Condition(c) => c.desc.clone(),
             WikiEntry::Skill(s) => s.desc.clone(),
+            WikiEntry::Monster(m) => monster_detail(m),
             WikiEntry::RuleSection(r) => r
                 .desc
                 .split("\n\n")
@@ -540,6 +553,217 @@ impl<'a> WikiEntry<'a> {
             WikiEntry::Campaign(..) => Vec::new(),
         }
     }
+}
+
+/// Armor class as printed at the head of a stat block: the highest
+/// entry with its source in parentheses.
+fn monster_ac(m: &DatabaseMonster) -> String {
+    if m.armor_class.is_empty() {
+        return "\u{2014}".to_string();
+    }
+    m.armor_class
+        .iter()
+        .map(|a| {
+            // The book prints a Dex-based block as a bare number and
+            // annotates the rest ("13 (natural armor)"); the row's own
+            // `desc` is the annotation when it has one.
+            let kind = a.r#type.trim().to_ascii_lowercase();
+            let note = if kind == "dex" {
+                ""
+            } else if !a.desc.trim().is_empty() {
+                a.desc.trim()
+            } else {
+                a.r#type.trim()
+            };
+            if note.is_empty() {
+                a.value.to_string()
+            } else {
+                format!("{} ({})", a.value, note.to_lowercase())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
+/// Challenge rating as the book prints it: fractions for the low end,
+/// integers above.
+fn monster_cr(m: &DatabaseMonster) -> String {
+    let cr = m.challenge_rating;
+    for (v, s) in [
+        (0.125, "1/8"),
+        (0.25, "1/4"),
+        (1.0 / 3.0, "1/3"),
+        (0.5, "1/2"),
+        (0.75, "3/4"),
+    ] {
+        if (cr - v).abs() < 0.01 {
+            return s.to_string();
+        }
+    }
+    if cr.fract() == 0.0 {
+        format!("{}", cr as i64)
+    } else {
+        format!("{cr}")
+    }
+}
+
+fn monster_detail(m: &DatabaseMonster) -> Vec<String> {
+    let mut out = Vec::new();
+    let kind = if m.subtype.trim().is_empty() {
+        format!("{} {}", m.size, m.r#type)
+    } else {
+        format!("{} {} ({})", m.size, m.r#type, m.subtype)
+    };
+    let alignment = if m.alignment.trim().is_empty() {
+        "unaligned"
+    } else {
+        m.alignment.trim()
+    };
+    out.push(format!("{kind} · {alignment}"));
+
+    // The SRD stores speeds as "20 ft." already; print the row's own
+    // text rather than re-suffixing it. A walking-only block prints
+    // the book's bare "Speed 20 ft."; extra modes name themselves.
+    let modes: Vec<(&String, &str)> = m
+        .speed
+        .iter()
+        .filter(|(_, v)| v.0.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .map(|(mode, v)| (mode, v.0.as_str()))
+        .collect();
+    let speed = match modes.as_slice() {
+        [(_, value)] => value.to_string(),
+        modes => modes
+            .iter()
+            .map(|(mode, value)| format!("{mode} {value}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
+    out.push(format!(
+        "AC {} \u{b7} {} hp{} \u{b7} Speed {}",
+        monster_ac(m),
+        m.hit_points,
+        if m.hit_points_roll.trim().is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", m.hit_points_roll)
+        },
+        if speed.is_empty() { "\u{2014}" } else { &speed }
+    ));
+
+    let score = |label: &str, s: i64| format!("{label} {} ({:+})", s, (s - 10).div_euclid(2));
+    out.push(
+        [
+            score("STR", m.strength),
+            score("DEX", m.dexterity),
+            score("CON", m.constitution),
+            score("INT", m.intelligence),
+            score("WIS", m.wisdom),
+            score("CHA", m.charisma),
+        ]
+        .join(" \u{b7} "),
+    );
+
+    // The 5e-database proficiency rows read "Saving Throw: Strength"
+    // and "Skill: Perception"; the value is the printed bonus.
+    let mut saves: Vec<String> = Vec::new();
+    let mut skills: Vec<String> = Vec::new();
+    let mut perception = 0i64;
+    for p in &m.proficiencies {
+        let label = p
+            .proficiency
+            .name
+            .rsplit(": ")
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if p.proficiency.name.starts_with("Saving Throw") {
+            saves.push(format!("{label} {:+}", p.value));
+        } else if p.proficiency.name.starts_with("Skill") {
+            skills.push(format!("{label} {:+}", p.value));
+            if label.eq_ignore_ascii_case("perception") {
+                perception = perception.max(p.value);
+            }
+        }
+    }
+    if !saves.is_empty() {
+        out.push(format!("Saves {}", saves.join(", ")));
+    }
+    if !skills.is_empty() {
+        out.push(format!("Skills {}", skills.join(", ")));
+    }
+    if !m.damage_vulnerabilities.is_empty() {
+        out.push(format!(
+            "Vulnerable {}",
+            m.damage_vulnerabilities.join(", ")
+        ));
+    }
+    if !m.damage_resistances.is_empty() {
+        out.push(format!("Resistant {}", m.damage_resistances.join(", ")));
+    }
+    if !m.damage_immunities.is_empty() {
+        out.push(format!("Immune {}", m.damage_immunities.join(", ")));
+    }
+    let cond: Vec<&str> = m
+        .condition_immunities
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
+    if !cond.is_empty() {
+        out.push(format!("Condition immune {}", cond.join(", ")));
+    }
+    let mut senses: Vec<String> = Vec::new();
+    let mut printed_pp: Option<String> = None;
+    for (k, v) in &m.senses {
+        if k.to_ascii_lowercase().contains("passive") {
+            printed_pp = Some(v.0.trim().to_string());
+        } else {
+            senses.push(format!("{k} {}", v.0));
+        }
+    }
+    // The row usually prints its passive; fall back to the formula
+    // (10 + WIS mod + the row's own Perception bonus) when it doesn't.
+    let pp =
+        printed_pp.unwrap_or_else(|| (10 + (m.wisdom - 10).div_euclid(2) + perception).to_string());
+    senses.push(format!("passive Perception {pp}"));
+    out.push(format!("Senses {}", senses.join(", ")));
+    if !m.languages.trim().is_empty() {
+        out.push(format!("Languages {}", m.languages.trim()));
+    }
+    out.push(format!(
+        "Challenge {} ({} XP) \u{b7} PB +{}",
+        monster_cr(m),
+        m.xp,
+        m.proficiency_bonus
+    ));
+
+    for (heading, list) in [
+        ("Special abilities", &m.special_abilities),
+        ("Actions", &m.actions),
+        ("Reactions", &m.reactions),
+        ("Legendary actions", &m.legendary_actions),
+    ] {
+        if list.is_empty() {
+            continue;
+        }
+        let body = list
+            .iter()
+            .map(|a| {
+                let desc = a.desc.replace("**", "").replace('\n', " ");
+                if a.name.trim().is_empty() {
+                    desc
+                } else {
+                    format!("{} \u{2014} {}", a.name, desc)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        out.push(format!("{heading}:\n{body}"));
+    }
+    if !m.desc.trim().is_empty() {
+        out.push(m.desc.trim().to_string());
+    }
+    out
 }
 
 fn spell_summary(

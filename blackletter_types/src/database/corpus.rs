@@ -346,7 +346,11 @@ impl Corpus {
         Ok(())
     }
 
-    pub(crate) fn build_indexes(&mut self) {
+    /// Rebuild every lookup map from the row tables. A caller that
+    /// appends rows to a loaded corpus (a pack merge, a test fixture)
+    /// must call this, or the new rows stay invisible to every
+    /// index-backed lookup (`spell`, `monster`, `companion`, ...).
+    pub fn build_indexes(&mut self) {
         let mut by_index = HashMap::new();
         macro_rules! index {
             ($field:ident) => {

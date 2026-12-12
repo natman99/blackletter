@@ -378,6 +378,20 @@ impl<'a> WikiIndex<'a> {
                 Vec::new()
             );
         }
+        // Monster rows are corpus content the moment the SRD (or a
+        // pack) carries them, so they ride the same layer logic as
+        // items: the kind is shared with campaign `#monster` notes and
+        // the layer says which one this row came from.
+        for m in &corpus.monsters {
+            push!(
+                WikiEntry::Monster(m),
+                WikiKind::Monster,
+                m.index,
+                layer_of(&m.index),
+                FacetBag::default(),
+                Vec::new()
+            );
+        }
         for s in &corpus.skills {
             push!(
                 WikiEntry::Skill(s),
@@ -767,6 +781,11 @@ pub fn find_entry<'a>(
             .iter()
             .find(|c| c.index == index)
             .map(WikiEntry::Condition),
+        WikiKind::Monster => corpus
+            .monsters
+            .iter()
+            .find(|m| m.index == index)
+            .map(WikiEntry::Monster),
         WikiKind::Skill => corpus
             .skills
             .iter()
@@ -777,15 +796,17 @@ pub fn find_entry<'a>(
             .iter()
             .find(|r| r.index == index)
             .map(WikiEntry::RuleSection),
-        // Campaign kinds live only in the campaign layer, which
-        // find_entry (corpus + library) cannot reach: the GUI routes
-        // campaign rows through CampaignIndex for the detail pane.
+        // These live only in the campaign layer, which find_entry
+        // (corpus + library) cannot reach: the GUI routes campaign
+        // rows through CampaignIndex for the detail pane. Monster is
+        // NOT in this group — a `#monster` note keeps that routing
+        // (its note path matches no monster row), while SRD and pack
+        // monster rows resolve above.
         WikiKind::Npc
         | WikiKind::Character
         | WikiKind::Location
         | WikiKind::Event
         | WikiKind::Group
-        | WikiKind::Monster
         | WikiKind::Lore
         | WikiKind::Dungeon => None,
     }
@@ -980,6 +1001,65 @@ mod tests {
         assert_eq!(counts[&WikiKind::Feature], 407);
         assert!(ix.find(WikiKind::Spell, "fireball").is_some());
         assert!(ix.find(WikiKind::MagicItem, "adamantine-armor").is_some());
+    }
+
+    /// Monster rows are wiki entries the moment the corpus carries
+    /// them, so a companion on the sheet can point at its block.
+    #[test]
+    fn monster_rows_are_wiki_entries() {
+        let (c, l) = fixture();
+        let ix = WikiIndex::build(&c, &l, None);
+        let ri = ix
+            .find(WikiKind::Monster, "zombie")
+            .expect("zombie indexed");
+        let row = ix.row(ri);
+        assert_eq!(row.entry.name(), "Zombie");
+        // Pins read off the SRD row, not from memory: a Dex-based block
+        // prints bare, the passive is the row's own printed value, and
+        // CR 0.25 prints as the book's 1/4.
+        let detail = row.entry.detail().join("\n");
+        for pin in [
+            "Medium undead \u{b7} neutral evil",
+            "AC 8 \u{b7} 22 hp (3d8+9)",
+            "Speed 20 ft.",
+            "Immune poison",
+            "Condition immune Poisoned",
+            "darkvision 60 ft.",
+            "passive Perception 8",
+            "Challenge 1/4 (50 XP)",
+            "Undead Fortitude",
+            "Slam",
+        ] {
+            assert!(detail.contains(pin), "missing {pin:?} in:\n{detail}");
+        }
+        assert_eq!(
+            row.entry.summary(),
+            "Medium undead \u{b7} AC 8 \u{b7} 22 hp \u{b7} CR 1/4"
+        );
+        assert!(matches!(
+            find_entry(&c, &l, WikiKind::Monster, "zombie"),
+            Some(WikiEntry::Monster(_))
+        ));
+
+        // A multi-mode flyer names its modes, and a Dex-based block
+        // still prints bare: the SRD imp is AC 13, walk 20 / fly 40.
+        let imp = ix.row(ix.find(WikiKind::Monster, "imp").expect("imp indexed"));
+        let imp_detail = imp.entry.detail().join("\n");
+        for pin in [
+            "Tiny fiend (devil) · lawful evil",
+            "AC 13 · 10 hp (3d4+3)",
+            // BTreeMap order: the row's modes print sorted.
+            "fly 40 ft., walk 20 ft.",
+            "Immune fire, poison",
+            "darkvision 120 ft.",
+            "Languages Infernal, Common",
+            "Challenge 1 (200 XP)",
+        ] {
+            assert!(
+                imp_detail.contains(pin),
+                "missing {pin:?} in:\n{imp_detail}"
+            );
+        }
     }
 
     #[test]
