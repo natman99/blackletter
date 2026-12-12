@@ -33,6 +33,12 @@ pub struct Companion {
     /// formula reads through this, so a ranger 6/wizard 4 drake scales off
     /// 6, matching the SRD's per-class phrasing.
     pub owner_class: String,
+    /// Set when a SPELL keeps this minion in service (`find-familiar`):
+    /// the companion exists because the owner can cast that spell and the
+    /// build named this form. Pruned when the spell stops being castable.
+    /// `None` means a class feature grants it (drake, steel defender).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub spell: Option<String>,
     /// The drake's Draconic Essence, chosen at summon; drives its damage
     /// immunity and its essence dice.
     pub essence: Option<DamageType>,
@@ -110,6 +116,11 @@ pub fn actions_available(
     owner: &Character,
 ) -> Vec<crate::database::companion::CompanionAction> {
     use crate::database::companion::{ActionKind, CompanionAction, StatBlock, StatTerm};
+    // A familiar can't attack — the bat's Bite stays off the sheet even
+    // though the monster row lists it.
+    if def.cannot_attack {
+        return Vec::new();
+    }
     if let StatBlock::Monster(index) = &def.stat_block
         && let Some(m) = corpus.monster(index)
     {

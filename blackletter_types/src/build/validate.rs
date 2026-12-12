@@ -872,6 +872,34 @@ fn validate_companion_choices(
             )),
         }
     }
+
+    // Spell-granted minions (find familiar) form choice sets too, but
+    // they never DEMAND a pick: a wizard who has never cast the ritual
+    // has no familiar. A pick still has to belong to a spell this build
+    // can actually cast, which is the same test the executor applies.
+    let mut spell_groups: Vec<(String, Vec<String>)> = Vec::new();
+    for def in &corpus.companions {
+        if let Some(s) = &def.spell {
+            match spell_groups.iter_mut().find(|(idx, _)| idx == s) {
+                Some((_, options)) => options.push(def.index.clone()),
+                None => spell_groups.push((s.clone(), vec![def.index.clone()])),
+            }
+        }
+    }
+    for (spell, options) in &spell_groups {
+        for o in options {
+            if corpus.companion(o).is_none() {
+                errs.push(format!(
+                    "companion {o:?} claims to come from spell {spell:?} but has no definition row"
+                ));
+            }
+        }
+        if spec_castable(corpus, spec, spell)
+            && let Some(w) = spec.choices.companions.iter().find(|w| resolve(w, options))
+        {
+            claimed.push(w.clone());
+        }
+    }
     for want in &spec.choices.companions {
         if !claimed.contains(want) {
             errs.push(format!(
@@ -879,6 +907,36 @@ fn validate_companion_choices(
             ));
         }
     }
+}
+
+/// The spec-level twin of `build::spell_castable` (validation runs before
+/// any sheet exists): the spell must sit on one of the build's class
+/// lists, and that class must reach a slot of the spell's level — using
+/// the engine's own slot tables rather than a second copy of the rule.
+fn spec_castable(corpus: &Corpus, spec: &BuildSpec, spell: &str) -> bool {
+    use crate::spell_slots::CasterProgression::*;
+    use std::str::FromStr;
+    let Some(sp) = corpus.spell(spell) else {
+        return false;
+    };
+    spec.classes.iter().any(|e| {
+        sp.classes
+            .iter()
+            .any(|r| r.index == e.class || r.name.eq_ignore_ascii_case(&e.class))
+            && match crate::sheet::class::ClassType::from_str(&e.class) {
+                Ok(ct) => {
+                    let levels = e.levels;
+                    let slots = match ct.caster_progression() {
+                        Full => crate::spell_slots::full_caster_slots(levels),
+                        Half => crate::spell_slots::full_caster_slots((levels + 1) / 2),
+                        Third => crate::spell_slots::artificer_slots(levels),
+                        Pact | None => Default::default(),
+                    };
+                    slots.get(&sp.level).is_some_and(|&n| n > 0)
+                }
+                Err(_) => false,
+            }
+    })
 }
 
 fn validate_skill_choices(

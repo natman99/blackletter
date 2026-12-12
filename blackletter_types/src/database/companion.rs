@@ -221,6 +221,14 @@ pub struct DatabaseCompanion {
     pub level: i64,
     /// Citation: `tce:p19`, `fiz:p16`.
     pub url: String,
+    /// The spell that creates this minion (`find-familiar`). Every row
+    /// sharing a spell index forms that spell's FORM CHOICE: a familiar
+    /// is one of the bats/cats/owls, not all of them. Spell-granted
+    /// minions are opt-in — a wizard who has never cast the ritual has
+    /// no familiar — unlike a feature-granted companion, which arrives
+    /// with the feature.
+    #[serde(default)]
+    pub spell: Option<String>,
     pub size: String,
     pub creature_type: String,
     /// Own formulas (the default) or a monster-table row to read.
@@ -241,6 +249,11 @@ pub struct DatabaseCompanion {
     /// (TCE Beast of the Sky: 10 ft. walk, 60 ft. fly from the start).
     #[serde(default)]
     pub fly: Option<i64>,
+    /// A familiar "can't attack, but it can take other actions as
+    /// normal": the action list is suppressed even though the underlying
+    /// monster block has Bite and Claw.
+    #[serde(default)]
+    pub cannot_attack: bool,
     /// "You can add your proficiency bonus to any ability check or
     /// saving throw the creature makes" (TCE primal companion). The
     /// creature's own block lists no saves; the bond is what adds PB.

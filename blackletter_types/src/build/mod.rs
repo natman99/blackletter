@@ -699,12 +699,24 @@ pub fn refresh_racial_trait_grants(corpus: &Corpus, c: &mut Character) {
 /// turns those into a hard error, because a feature that grants a
 /// companion nobody defined is a pack bug, not a suggestion.
 pub fn refresh_companions(corpus: &Corpus, c: &mut Character) -> Vec<String> {
-    use crate::sheet::companion::Companion;
-
+    // Provenance decides the prune rule. A feature-granted companion goes
+    // when the feature does; a spell-granted one (a familiar) goes when
+    // its spell stops being castable.
     let granted: std::collections::BTreeSet<String> = c.companion_grants().into_iter().collect();
-    c.companions
+    let castable: Vec<(String, bool)> = c
         .companions
-        .retain(|x| granted.contains(&x.index));
+        .companions
+        .iter()
+        .filter_map(|x| {
+            x.spell
+                .clone()
+                .map(|s| (x.index.clone(), spell_castable(corpus, c, &s)))
+        })
+        .collect();
+    c.companions.companions.retain(|x| match &x.spell {
+        Some(_) => castable.iter().any(|(idx, ok)| idx == &x.index && *ok),
+        None => granted.contains(&x.index),
+    });
 
     let mut missing = Vec::new();
     for index in granted {
@@ -715,36 +727,7 @@ pub fn refresh_companions(corpus: &Corpus, c: &mut Character) -> Vec<String> {
             missing.push(index);
             continue;
         };
-        // Seed only the meters the companion can use at this level: a
-        // meter named by an action the owner hasn't reached yet (Drake's
-        // Breath at drakewarden 11) stays off the sheet until that action
-        // lands. A meter no action names (the drake's free summon) always
-        // seeds.
-        let level = crate::sheet::companion::owner_class_level(c, &def.class.index);
-        let companion = Companion {
-            index: index.clone(),
-            name: def.name.clone(),
-            owner_class: def.class.index.clone(),
-            essence: None,
-            damage_taken: 0,
-            // A companion with no summon rule, or one recreated at the
-            // end of a long rest (steel defender), is simply present; a
-            // summon-gated one (the drake) starts off the field.
-            summoned: def.summon.as_ref().is_none_or(|s| s.recreate_on_long_rest),
-            meters: crate::sheet::meter::Meters {
-                meters: def
-                    .meters
-                    .iter()
-                    .filter(
-                        |m| match crate::sheet::companion::meter_gate(def, &m.name) {
-                            Some(at) => level >= at,
-                            None => true,
-                        },
-                    )
-                    .map(|m| (m.name.clone(), m.clone()))
-                    .collect(),
-            },
-        };
+        let companion = seed_companion(def, c, None);
         c.companions.companions.push(companion);
     }
 
@@ -815,19 +798,25 @@ pub fn resolve_companion_choices(
         })
         .collect();
 
+    let resolve = |want: &str, options: &[String]| -> Option<String> {
+        options
+            .iter()
+            .find(|o| {
+                o.as_str() == want
+                    || corpus
+                        .companion(o)
+                        .is_some_and(|d| crate::database::grants::name_eq(&d.name, want))
+            })
+            .cloned()
+    };
+
     for (feature_name, source, options) in pending {
-        let resolve = |want: &str| -> Option<String> {
-            options
-                .iter()
-                .find(|o| {
-                    o.as_str() == want
-                        || corpus
-                            .companion(o)
-                            .is_some_and(|d| crate::database::grants::name_eq(&d.name, want))
-                })
-                .cloned()
-        };
-        let Some(index) = spec.choices.companions.iter().find_map(|w| resolve(w)) else {
+        let Some(index) = spec
+            .choices
+            .companions
+            .iter()
+            .find_map(|w| resolve(w, &options))
+        else {
             anyhow::bail!(
                 "feature {feature_name:?} grants a companion — choices.companions must name one of: {}",
                 options.join(", ")
@@ -843,7 +832,95 @@ pub fn resolve_companion_choices(
             effects: vec![Effect::Companion { index }],
         });
     }
+
+    // Spell-granted minions (find familiar) are OPT-IN: the spec names a
+    // form and the sheet must be able to cast the spell. No pick means no
+    // familiar — a wizard who has never sat through the ritual simply has
+    // no familiar, and demanding one would be inventing a rule.
+    let mut groups: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for def in &corpus.companions {
+        if let Some(s) = &def.spell
+            && spell_castable(corpus, c, s)
+        {
+            groups.entry(s.clone()).or_default().push(def.index.clone());
+        }
+    }
+    for (spell, options) in groups {
+        if c.companions
+            .companions
+            .iter()
+            .any(|x| x.spell.as_deref() == Some(spell.as_str()))
+        {
+            continue;
+        }
+        let Some(index) = spec
+            .choices
+            .companions
+            .iter()
+            .find_map(|w| resolve(w, &options))
+        else {
+            continue;
+        };
+        if let Some(def) = corpus.companion(&index) {
+            let companion = seed_companion(def, c, Some(spell.clone()));
+            c.companions.companions.push(companion);
+        }
+    }
     Ok(())
+}
+
+/// Can this sheet cast `spell` right now? It must sit on one of the
+/// owner's class spell lists AND the owner must hold a slot of that
+/// spell's level — the SRD multiclass slot table the sheet already
+/// computes, not a second copy of it.
+pub fn spell_castable(corpus: &Corpus, c: &Character, spell: &str) -> bool {
+    let Some(sp) = corpus.spell(spell) else {
+        return false;
+    };
+    c.spell_slots().get(&sp.level).is_some_and(|&n| n > 0)
+        && c.classes.classes.iter().any(|cl| {
+            sp.classes
+                .iter()
+                .any(|r| cl.class.to_string().eq_ignore_ascii_case(&r.index))
+        })
+}
+
+/// Seed a companion's STORED state from its definition row: no wounds,
+/// only the meters its actions have unlocked at this level (a meter
+/// named by an action the owner hasn't reached — Drake's Breath at
+/// drakewarden 11 — stays off the sheet until that action lands), and on
+/// the field unless bringing it out costs a charge. The drake's summon
+/// spends its 1/long-rest charge, so it starts off the field; the steel
+/// defender reforms and a familiar reappears for free, so they start
+/// present.
+fn seed_companion(
+    def: &crate::database::companion::DatabaseCompanion,
+    c: &Character,
+    spell: Option<String>,
+) -> crate::sheet::companion::Companion {
+    let level = crate::sheet::companion::owner_class_level(c, &def.class.index);
+    crate::sheet::companion::Companion {
+        index: def.index.clone(),
+        name: def.name.clone(),
+        owner_class: def.class.index.clone(),
+        spell,
+        essence: None,
+        damage_taken: 0,
+        summoned: def.summon.as_ref().is_none_or(|s| s.meter.is_none()),
+        meters: crate::sheet::meter::Meters {
+            meters: def
+                .meters
+                .iter()
+                .filter(
+                    |m| match crate::sheet::companion::meter_gate(def, &m.name) {
+                        Some(at) => level >= at,
+                        None => true,
+                    },
+                )
+                .map(|m| (m.name.clone(), m.clone()))
+                .collect(),
+        },
+    }
 }
 
 // Small context helpers (keeps build_character readable without anyhow's
@@ -1874,6 +1951,164 @@ mod companion_refresh_tests {
             &c,
         );
         assert_eq!((stats.ac, stats.hp_max), (16, 45), "13 + PB, 5 + 5 x 8");
+    }
+
+    /// A wizard sheet at `level`, no features.
+    fn wizard(level: i64) -> Character {
+        let mut c = Character::new(
+            "Wizard".into(),
+            level,
+            HitPoints {
+                current: 9,
+                max: 9,
+                level_bonus: 0,
+                bonus: 0,
+                health_bonus_applied: 0,
+            },
+            ClassType::Wizard,
+            AbilityScores::default(),
+        );
+        c.classes.classes[0].set_class("wizard");
+        c.classes.classes[0].level = crate::sheet::class::Level(level);
+        c.sync_proficiency_bonus();
+        c
+    }
+
+    /// A spell-granted familiar (owl block) and a 3rd-level spell's thrall
+    /// (zombie block), each backed by a monster row.
+    fn spell_corpus() -> Corpus {
+        let mut corpus = Corpus::default();
+        let wizard_ref = crate::database::reference::Reference {
+            index: "wizard".into(),
+            name: "Wizard".into(),
+            url: "/api/2014/classes/wizard".into(),
+        };
+        for (index, level) in [("find-familiar", 1), ("raise-dead", 3)] {
+            corpus.spells.push(crate::database::spell::DatabaseSpell {
+                index: index.into(),
+                name: index.into(),
+                level,
+                classes: vec![crate::database::spell::Class {
+                    index: "wizard".into(),
+                    name: "Wizard".into(),
+                    url: "/api/2014/classes/wizard".into(),
+                }],
+                ..Default::default()
+            });
+        }
+        for (index, ac, hp, fly) in [("owl", 11, 1, Some("60 ft.")), ("zombie", 8, 22, None)] {
+            let mut speed = std::collections::BTreeMap::new();
+            speed.insert(
+                "walk".into(),
+                crate::database::monster::RawScalar("20 ft.".into()),
+            );
+            if let Some(f) = fly {
+                speed.insert("fly".into(), crate::database::monster::RawScalar(f.into()));
+            }
+            corpus
+                .monsters
+                .push(crate::database::monster::DatabaseMonster {
+                    index: index.into(),
+                    name: index.into(),
+                    size: "Tiny".into(),
+                    r#type: "beast".into(),
+                    armor_class: vec![crate::database::monster::MonsterArmorClass {
+                        r#type: "natural".into(),
+                        value: ac,
+                        ..Default::default()
+                    }],
+                    hit_points: hp,
+                    speed,
+                    ..Default::default()
+                });
+        }
+        for (index, spell, monster, at) in [
+            ("familiar-owl", "find-familiar", "owl", 1),
+            ("thrall-zombie", "raise-dead", "zombie", 5),
+        ] {
+            corpus
+                .companions
+                .push(crate::database::companion::DatabaseCompanion {
+                    index: index.into(),
+                    name: index.into(),
+                    class: wizard_ref.clone(),
+                    level: at,
+                    spell: Some(spell.into()),
+                    stat_block: crate::database::companion::StatBlock::Monster(monster.into()),
+                    cannot_attack: spell == "find-familiar",
+                    summon: Some(crate::database::companion::SummonRule {
+                        action: crate::database::companion::ActionKind::Action,
+                        range_ft: 30,
+                        meter: None,
+                        slot_override: None,
+                        recreate_on_long_rest: false,
+                    }),
+                    ..Default::default()
+                });
+        }
+        corpus.build_indexes();
+        corpus
+    }
+
+    fn pick(names: &[&str]) -> BuildSpec {
+        BuildSpec {
+            name: "W".into(),
+            choices: Choices {
+                companions: names.iter().map(|s| s.to_string()).collect(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_familiar_arrives_only_when_the_build_names_it() {
+        // Spell-granted minions are opt-in: find familiar is on every
+        // wizard's list, but a wizard who has never cast the ritual has
+        // no familiar, and the engine must not invent one.
+        let corpus = spell_corpus();
+        let mut c = wizard(1);
+        resolve_companion_choices(&corpus, &mut c, &pick(&[]))
+            .expect("no pick is not an error for a spell-granted minion");
+        assert!(
+            c.companions.companions.is_empty(),
+            "no ritual cast, no familiar"
+        );
+
+        resolve_companion_choices(&corpus, &mut c, &pick(&["familiar-owl"]))
+            .expect("the pick seeds");
+        refresh_companions(&corpus, &mut c);
+        let owl = c.companion("familiar-owl").expect("seeded");
+        assert_eq!(owl.spell.as_deref(), Some("find-familiar"));
+        assert!(owl.summoned, "a dismissed familiar reappears for free");
+
+        let def = corpus.companion("familiar-owl").unwrap();
+        let stats = CompanionStats::compute(&corpus, def, owl, &c);
+        assert_eq!(
+            (stats.ac, stats.hp_max, stats.fly),
+            (11, 1, Some(60)),
+            "the owl's block, not an invented familiar"
+        );
+        assert!(
+            crate::sheet::companion::actions_available(&corpus, def, owl, &c).is_empty(),
+            "a familiar can't attack, so the owl's Bite stays off the sheet"
+        );
+    }
+
+    #[test]
+    fn a_spell_granted_companion_is_pruned_when_its_spell_goes_out_of_reach() {
+        let corpus = spell_corpus();
+        let mut c = wizard(5);
+        resolve_companion_choices(&corpus, &mut c, &pick(&["thrall-zombie"]))
+            .expect("a 3rd-level spell is castable at wizard 5");
+        assert!(c.companion("thrall-zombie").is_some());
+
+        // Level down past the slot and the thrall is gone: the spell, not
+        // a class feature, is what keeps it in service.
+        c.classes.classes[0].level = crate::sheet::class::Level(3);
+        c.sync_proficiency_bonus();
+        refresh_companions(&corpus, &mut c);
+        assert!(c.companion("thrall-zombie").is_none(), "no 3rd-level slot");
     }
 
     #[test]

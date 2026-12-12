@@ -170,7 +170,14 @@ spells.add(i);
   - Probably works, but untested
 
 ## Building
-1. Clone this repo. The SRD is vendored under `srd/` — no external data clone needed.
+1. Clone this repo. The SRD is vendored under `srd/` — no external data clone
+   needed. That includes `srd/2014/en/5e-SRD-Monsters.json` (334 rows, CC-BY),
+   which the companion/minion layer resolves against: a monster-backed
+   companion (`stat_block: Monster(index)`) reads its AC, hit points, speeds,
+   ability scores, saves, skills, senses, immunities and action list straight
+   off that table, so it is required, not optional. Companion *definition*
+   rows themselves are pack content (`5e-SRD-Companions.json` in a corpus
+   pack) — non-SRD stat blocks never land in `srd/`.
 ```bash
 cargo build
 ```

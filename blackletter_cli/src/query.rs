@@ -282,6 +282,28 @@ pub fn prompts(c: &Corpus, index: &str) -> anyhow::Result<()> {
                 )?;
             }
         }
+        // Spell-granted minions (find familiar): OPT-IN — naming one puts
+        // the creature on the sheet, leaving it out means the character
+        // never cast the ritual.
+        let mut spells: Vec<(String, Vec<String>)> = Vec::new();
+        for d in &c.companions {
+            if let Some(s) = &d.spell
+                && c.spell(s)
+                    .is_some_and(|sp| sp.classes.iter().any(|r| r.index == cl.index))
+            {
+                match spells.iter_mut().find(|(idx, _)| idx == s) {
+                    Some((_, opts)) => opts.push(format!("{} ({})", d.name, d.index)),
+                    None => spells.push((s.clone(), vec![format!("{} ({})", d.name, d.index)])),
+                }
+            }
+        }
+        for (spell, opts) in spells {
+            writeln!(
+                out,
+                "  companions from {spell} (optional, in choices.companions): {}",
+                opts.join(", ")
+            )?;
+        }
     }
     if let Some(r) = c.races.iter().find(|x| hit(&x.index) || hit(&x.name)) {
         found = true;

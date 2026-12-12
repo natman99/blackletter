@@ -15,12 +15,14 @@ use anyhow::{Context as _, bail};
 use blackletter_types::database::{
     background::Background,
     class::DatabaseClass,
+    companion::DatabaseCompanion,
     condition::Condition,
     corpus::Corpus,
     feat::DatabaseFeat,
     feature::DatabaseFeature,
     item::Equipment,
     level::DatabaseLevel,
+    monster::DatabaseMonster,
     race::{DatabaseSubrace, Race},
     spell::DatabaseSpell,
     subclass::DatabaseSubclass,
@@ -125,6 +127,8 @@ fn pack_files() -> Vec<(&'static str, fn(&Path) -> anyhow::Result<()>)> {
         ("5e-SRD-Backgrounds.json", parse_rows::<Background>),
         ("5e-SRD-Traits.json", parse_rows::<DatabaseTrait>),
         ("5e-SRD-Conditions.json", parse_rows::<Condition>),
+        ("5e-SRD-Monsters.json", parse_rows::<DatabaseMonster>),
+        ("5e-SRD-Companions.json", parse_rows::<DatabaseCompanion>),
     ]
 }
 
