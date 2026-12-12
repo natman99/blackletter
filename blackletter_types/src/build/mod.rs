@@ -708,9 +708,9 @@ pub fn refresh_companions(corpus: &Corpus, c: &mut Character) -> Vec<String> {
         .companions
         .iter()
         .filter_map(|x| {
-            x.spell
-                .clone()
-                .map(|s| (x.index.clone(), spell_castable(corpus, c, &s)))
+            corpus
+                .companion(&x.index)
+                .map(|d| (x.index.clone(), companion_available(corpus, c, d)))
         })
         .collect();
     c.companions.companions.retain(|x| match &x.spell {
@@ -840,7 +840,7 @@ pub fn resolve_companion_choices(
     let mut groups: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     for def in &corpus.companions {
         if let Some(s) = &def.spell
-            && spell_castable(corpus, c, s)
+            && companion_available(corpus, c, def)
         {
             groups.entry(s.clone()).or_default().push(def.index.clone());
         }
@@ -885,6 +885,138 @@ pub fn spell_castable(corpus: &Corpus, c: &Character, spell: &str) -> bool {
         })
 }
 
+/// Can this sheet put this minion in service? Three routes have to line
+/// up. The spell must be reachable: on one of the owner's class spell
+/// lists, or granted by a feature that says you cast it (`cast_via`:
+/// Pact of the Chain). A RESTRICTED form (`requires_feature`) is open
+/// only to a character holding that feature — the imp/quasit/sprite/
+/// pseudodragon forms belong to a warlock with Pact of the Chain, and a
+/// wizard never sees them. And the owner must hold a slot of the spell's
+/// level: Pact Magic counts only when the feature is what grants the
+/// casting, because the invocation says you cast it with your warlock
+/// slots and a wizard's prepared spell cannot ride a pact slot.
+pub fn companion_available(
+    corpus: &Corpus,
+    c: &Character,
+    def: &crate::database::companion::DatabaseCompanion,
+) -> bool {
+    let Some(spell_index) = &def.spell else {
+        // Feature-granted companions (drake, steel defender) are gated by
+        // the feature pipeline, not by a spell.
+        return true;
+    };
+    let Some(sp) = corpus.spell(spell_index) else {
+        return false;
+    };
+    if let Some(gate) = &def.requires_feature
+        && !has_feature_named(c, gate)
+    {
+        return false;
+    }
+    let on_list = c.classes.classes.iter().any(|cl| {
+        sp.classes
+            .iter()
+            .any(|r| cl.class.to_string().eq_ignore_ascii_case(&r.index))
+    });
+    let via_feature = def.cast_via.iter().any(|f| has_feature_named(c, f));
+    if !on_list && !via_feature {
+        return false;
+    }
+    let spellcasting_slot = c.spell_slots().get(&sp.level).is_some_and(|&n| n > 0);
+    let pact_slot = via_feature && c.pact_slots().is_some_and(|(_, level)| level >= sp.level);
+    spellcasting_slot || pact_slot
+}
+
+/// Does the sheet carry this feature? A subfeature lands named after its
+/// parent ("Pact Boon: Pact of the Chain"), so the last segment counts as
+/// well as the whole name.
+fn has_feature_named(c: &Character, name: &str) -> bool {
+    c.features.inner.iter().any(|f| {
+        crate::database::grants::name_eq(&f.name, name)
+            || f.name
+                .rsplit(':')
+                .next()
+                .is_some_and(|tail| crate::database::grants::name_eq(tail.trim(), name))
+    })
+}
+
+/// Recasting find familiar while a familiar already serves: "you instead
+/// cause it to adopt a new form". One familiar at a time, so the row
+/// swaps in place — and because the new form brings a different block,
+/// the hit-point pool is the new form's and the old body's wounds go with
+/// it. The spirit type the caster chose carries over; re-casting lets them
+/// choose again (`choose_familiar_type`).
+pub fn change_familiar_form(corpus: &Corpus, c: &mut Character, index: &str) -> anyhow::Result<()> {
+    let def = corpus
+        .companion(index)
+        .ok_or_else(|| anyhow::anyhow!("corpus has no companion definition {index:?}"))?;
+    let Some(spell) = def.spell.clone() else {
+        anyhow::bail!(
+            "{index:?} is not a spell-granted minion; its form is fixed by the feature that grants it"
+        );
+    };
+    if !companion_available(corpus, c, def) {
+        let options: Vec<String> = corpus
+            .companions
+            .iter()
+            .filter(|d| d.spell.as_deref() == Some(spell.as_str()))
+            .filter(|d| companion_available(corpus, c, d))
+            .map(|d| format!("{} ({})", d.name, d.index))
+            .collect();
+        anyhow::bail!(
+            "{index:?} is not an available form for this character; available: {}",
+            options.join(", ")
+        );
+    }
+    let Some(existing) = c
+        .companions
+        .companions
+        .iter_mut()
+        .find(|x| x.spell.as_deref() == Some(spell.as_str()))
+    else {
+        anyhow::bail!(
+            "this character has no {spell} minion to reshape; name one in choices.companions first"
+        );
+    };
+    existing.index = def.index.clone();
+    existing.name = def.name.clone();
+    existing.owner_class = def.class.index.clone();
+    existing.damage_taken = 0;
+    existing.meters = Default::default();
+    Ok(())
+}
+
+/// The celestial/fey/fiend choice, remade each time the spell is cast.
+/// `None` returns the row to its default (celestial).
+pub fn choose_familiar_type(
+    corpus: &Corpus,
+    c: &mut Character,
+    index: &str,
+    kind: Option<&str>,
+) -> anyhow::Result<()> {
+    const KINDS: [&str; 3] = ["Celestial", "Fey", "Fiend"];
+    let companion = c
+        .companions
+        .companions
+        .iter_mut()
+        .find(|x| x.index == index)
+        .ok_or_else(|| anyhow::anyhow!("no companion {index:?} on this sheet"))?;
+    let def = corpus
+        .companion(index)
+        .ok_or_else(|| anyhow::anyhow!("corpus has no companion definition {index:?}"))?;
+    if !def.spirit_choice {
+        anyhow::bail!("{index:?} is not a spirit whose type the caster chooses");
+    }
+    match kind {
+        None => companion.spirit_type = None,
+        Some(k) => match KINDS.iter().find(|s| s.eq_ignore_ascii_case(k)) {
+            Some(k) => companion.spirit_type = Some((*k).to_string()),
+            None => anyhow::bail!("a familiar's type is Celestial, Fey, or Fiend, not {k:?}"),
+        },
+    }
+    Ok(())
+}
+
 /// Seed a companion's STORED state from its definition row: no wounds,
 /// only the meters its actions have unlocked at this level (a meter
 /// named by an action the owner hasn't reached — Drake's Breath at
@@ -907,6 +1039,7 @@ fn seed_companion(
         essence: None,
         damage_taken: 0,
         summoned: def.summon.as_ref().is_none_or(|s| s.meter.is_none()),
+        spirit_type: None,
         meters: crate::sheet::meter::Meters {
             meters: def
                 .meters
@@ -2059,6 +2192,174 @@ mod companion_refresh_tests {
             },
             ..Default::default()
         }
+    }
+
+    /// The restricted Pact of the Chain form, and the wizard's own form,
+    /// both spell-granted by find familiar.
+    fn pact_corpus() -> Corpus {
+        let mut corpus = spell_corpus();
+        let wizard_ref = crate::database::reference::Reference {
+            index: "wizard".into(),
+            name: "Wizard".into(),
+            url: "/api/2014/classes/wizard".into(),
+        };
+        for (index, ac, hp, fly) in [("imp", 13, 10, Some("40 ft.")), ("cat", 12, 2, None)] {
+            let mut speed = std::collections::BTreeMap::new();
+            speed.insert(
+                "walk".to_string(),
+                crate::database::monster::RawScalar("20 ft.".into()),
+            );
+            if let Some(f) = fly {
+                speed.insert(
+                    "fly".to_string(),
+                    crate::database::monster::RawScalar(f.into()),
+                );
+            }
+            corpus
+                .monsters
+                .push(crate::database::monster::DatabaseMonster {
+                    index: index.into(),
+                    name: index.into(),
+                    size: "Tiny".into(),
+                    r#type: if index == "imp" { "fiend" } else { "beast" }.into(),
+                    armor_class: vec![crate::database::monster::MonsterArmorClass {
+                        r#type: "natural".into(),
+                        value: ac,
+                        ..Default::default()
+                    }],
+                    hit_points: hp,
+                    speed,
+                    ..Default::default()
+                });
+        }
+        for (index, monster, gate) in [
+            ("familiar-imp", "imp", Some("Pact of the Chain")),
+            ("familiar-cat", "cat", None),
+        ] {
+            corpus
+                .companions
+                .push(crate::database::companion::DatabaseCompanion {
+                    index: index.into(),
+                    name: index.into(),
+                    class: wizard_ref.clone(),
+                    level: 1,
+                    spell: Some("find-familiar".into()),
+                    stat_block: crate::database::companion::StatBlock::Monster(monster.into()),
+                    cast_via: vec!["Pact of the Chain".into()],
+                    requires_feature: gate.map(str::to_string),
+                    spirit_choice: true,
+                    cannot_attack: true,
+                    ..Default::default()
+                });
+        }
+        if let Some(owl) = corpus
+            .companions
+            .iter_mut()
+            .find(|d| d.index == "familiar-owl")
+        {
+            owl.spirit_choice = true;
+            owl.cast_via = vec!["Pact of the Chain".into()];
+        }
+        corpus.build_indexes();
+        corpus
+    }
+
+    /// Warlock at `level` holding Pact of the Chain (a named feature pick
+    /// at 3rd level in the build flow).
+    fn chain_warlock(level: i64) -> Character {
+        let mut c = Character::new(
+            "Warlock".into(),
+            level,
+            HitPoints {
+                current: 18,
+                max: 18,
+                level_bonus: 0,
+                bonus: 0,
+                health_bonus_applied: 0,
+            },
+            ClassType::Warlock,
+            AbilityScores::default(),
+        );
+        c.classes.classes[0].set_class("warlock");
+        c.classes.classes[0].level = crate::sheet::class::Level(level);
+        c.sync_proficiency_bonus();
+        c.features.inner.push(Feature {
+            name: "Pact of the Chain".into(),
+            source: None,
+            effects: vec![],
+        });
+        c
+    }
+
+    #[test]
+    fn a_restricted_familiar_form_is_closed_to_everyone_else() {
+        let corpus = pact_corpus();
+
+        // A wizard can cast the ritual but never sees the imp.
+        let wiz = wizard(1);
+        let imp = corpus.companion("familiar-imp").unwrap();
+        assert!(
+            !companion_available(&corpus, &wiz, imp),
+            "the imp form belongs to a warlock with Pact of the Chain"
+        );
+        assert!(companion_available(
+            &corpus,
+            &wiz,
+            corpus.companion("familiar-owl").unwrap()
+        ));
+
+        // The warlock has no spellcasting list, but the invocation is the
+        // casting route and Pact Magic supplies the slot.
+        let war = chain_warlock(3);
+        assert!(
+            companion_available(&corpus, &war, imp),
+            "Pact of the Chain grants both the casting and the form"
+        );
+        let mut war = war;
+        resolve_companion_choices(&corpus, &mut war, &pick(&["familiar-imp"]))
+            .expect("the pick seeds");
+        refresh_companions(&corpus, &mut war);
+        let imp_c = war.companion("familiar-imp").expect("seeded");
+        let stats = CompanionStats::compute(&corpus, imp, imp_c, &war);
+        assert_eq!((stats.ac, stats.hp_max, stats.fly), (13, 10, Some(40)));
+        // The block says fiend, and no spirit choice is recorded yet, so
+        // the printed type stands.
+        assert_eq!(stats.creature_type, "fiend");
+    }
+
+    #[test]
+    fn a_familiar_can_adopt_a_new_form_and_a_new_spirit_type() {
+        let corpus = pact_corpus();
+        let mut c = wizard(2);
+        resolve_companion_choices(&corpus, &mut c, &pick(&["familiar-owl"])).expect("seeded");
+        refresh_companions(&corpus, &mut c);
+
+        // Recasting with a different form: one familiar at a time, the
+        // block swaps, and the old body's wounds go with it.
+        c.companions
+            .companions
+            .iter_mut()
+            .find(|x| x.index == "familiar-owl")
+            .expect("seeded")
+            .damage_taken = 1;
+        change_familiar_form(&corpus, &mut c, "familiar-imp")
+            .expect_err("a wizard never gains the imp form");
+        change_familiar_form(&corpus, &mut c, "familiar-cat").expect("the cat is a normal form");
+        assert!(
+            c.companion("familiar-owl").is_none(),
+            "one familiar at a time"
+        );
+        // The type is the caster's choice each time the spell is cast.
+        choose_familiar_type(&corpus, &mut c, "familiar-cat", Some("fiend"))
+            .expect("fiend is one of the three");
+        let cat = c.companion("familiar-cat").expect("reshaped");
+        assert_eq!(cat.damage_taken, 0, "a new body, a new pool");
+        let def = corpus.companion("familiar-cat").unwrap();
+        let stats = CompanionStats::compute(&corpus, def, cat, &c);
+        assert_eq!(stats.creature_type, "Fiend");
+        assert_eq!(stats.size, "Tiny");
+        choose_familiar_type(&corpus, &mut c, "familiar-cat", Some("aberration"))
+            .expect_err("the spell offers celestial, fey, or fiend");
     }
 
     #[test]

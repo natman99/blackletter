@@ -813,6 +813,7 @@ fn validate_companion_choices(
     errs: &mut Vec<String>,
 ) {
     let mut reached: Vec<(String, Vec<String>)> = Vec::new();
+    let mut reached_features: Vec<String> = Vec::new();
     for class in classes.iter().flatten() {
         let entry = spec.classes.iter().find(|e| {
             corpus.classes.iter().any(|c| {
@@ -831,6 +832,13 @@ fn validate_companion_choices(
         let levels = entry.levels as i32;
         for row in rows.into_iter().filter(|r| r.level <= levels) {
             for f in &row.features {
+                // Every feature this build's rows grant, index and name:
+                // a spell-granted minion's `cast_via` / `requires_feature`
+                // are matched against exactly this set.
+                if !reached_features.iter().any(|x| x == &f.index) {
+                    reached_features.push(f.index.clone());
+                    reached_features.push(f.name.clone());
+                }
                 if reached.iter().any(|(idx, _)| idx == &f.index) {
                     continue;
                 }
@@ -851,6 +859,16 @@ fn validate_companion_choices(
                     }
                     reached.push((f.index.clone(), options));
                 }
+            }
+        }
+    }
+    // The spec's own named feature picks count too: Pact Boon's boon is a
+    // subfeature option the player names, so it lives in the progression,
+    // not in the class row's feature list.
+    for lc in &spec.progression.levels {
+        for f in lc.features.iter().chain(lc.replace_features.iter()) {
+            if !reached_features.iter().any(|x| x == f) {
+                reached_features.push(f.clone());
             }
         }
     }
@@ -894,10 +912,33 @@ fn validate_companion_choices(
                 ));
             }
         }
-        if spec_castable(corpus, spec, spell)
-            && let Some(w) = spec.choices.companions.iter().find(|w| resolve(w, options))
-        {
-            claimed.push(w.clone());
+        for w in &spec.choices.companions {
+            let Some(index) = options
+                .iter()
+                .find(|o| resolve(w, std::slice::from_ref(o)))
+                .cloned()
+            else {
+                continue;
+            };
+            let Some(def) = corpus.companion(&index) else {
+                continue;
+            };
+            if spec_def_available(corpus, spec, def, &reached_features) {
+                claimed.push(w.clone());
+            } else {
+                // Name the reason, and don't also print the generic
+                // "matches no choice this build reaches" for the same pick.
+                claimed.push(w.clone());
+                if let Some(gate) = &def.requires_feature {
+                    errs.push(format!(
+                        "choices.companions pick {index:?} requires {gate:?}, which this build never gains"
+                    ));
+                } else {
+                    errs.push(format!(
+                        "choices.companions pick {index:?} comes from spell {spell:?}, which this build cannot cast"
+                    ));
+                }
+            }
         }
     }
     for want in &spec.choices.companions {
@@ -909,34 +950,72 @@ fn validate_companion_choices(
     }
 }
 
-/// The spec-level twin of `build::spell_castable` (validation runs before
-/// any sheet exists): the spell must sit on one of the build's class
-/// lists, and that class must reach a slot of the spell's level — using
-/// the engine's own slot tables rather than a second copy of the rule.
-fn spec_castable(corpus: &Corpus, spec: &BuildSpec, spell: &str) -> bool {
+/// Spell slots one class entry reaches on its own progression (Pact Magic
+/// is NOT included — see `spec_def_available`, which adds it only where a
+/// feature is the casting route).
+fn entry_slots(entry: &crate::build::ClassEntry) -> std::collections::BTreeMap<i64, i64> {
     use crate::spell_slots::CasterProgression::*;
     use std::str::FromStr;
-    let Some(sp) = corpus.spell(spell) else {
+    match crate::sheet::class::ClassType::from_str(&entry.class) {
+        Ok(ct) => match ct.caster_progression() {
+            Full => crate::spell_slots::full_caster_slots(entry.levels),
+            Half => crate::spell_slots::full_caster_slots((entry.levels + 1) / 2),
+            Third => crate::spell_slots::artificer_slots(entry.levels),
+            Pact | None => Default::default(),
+        },
+        Err(_) => Default::default(),
+    }
+}
+
+/// The spec-level twin of `build::companion_available` (validation runs
+/// before any sheet exists): the spell must be reachable by class list or
+/// by a feature the build's rows grant, a restricted form needs its
+/// unlocking feature, and the build must reach a slot of the spell's
+/// level — spellcasting progression, or Pact Magic when a feature is the
+/// casting route.
+fn spec_def_available(
+    corpus: &Corpus,
+    spec: &BuildSpec,
+    def: &crate::database::companion::DatabaseCompanion,
+    reached_features: &[String],
+) -> bool {
+    let Some(spell_index) = &def.spell else {
         return false;
     };
-    spec.classes.iter().any(|e| {
+    let Some(sp) = corpus.spell(spell_index) else {
+        return false;
+    };
+    let has = |name: &str| {
+        reached_features.iter().any(|f| {
+            crate::database::grants::name_eq(f, name)
+                || f.rsplit(':')
+                    .next()
+                    .is_some_and(|tail| crate::database::grants::name_eq(tail.trim(), name))
+        })
+    };
+    if let Some(gate) = &def.requires_feature
+        && !has(gate)
+    {
+        return false;
+    }
+    let on_list = spec.classes.iter().any(|e| {
         sp.classes
             .iter()
             .any(|r| r.index == e.class || r.name.eq_ignore_ascii_case(&e.class))
-            && match crate::sheet::class::ClassType::from_str(&e.class) {
-                Ok(ct) => {
-                    let levels = e.levels;
-                    let slots = match ct.caster_progression() {
-                        Full => crate::spell_slots::full_caster_slots(levels),
-                        Half => crate::spell_slots::full_caster_slots((levels + 1) / 2),
-                        Third => crate::spell_slots::artificer_slots(levels),
-                        Pact | None => Default::default(),
-                    };
-                    slots.get(&sp.level).is_some_and(|&n| n > 0)
-                }
-                Err(_) => false,
-            }
-    })
+    });
+    let via_feature = def.cast_via.iter().any(|f| has(f));
+    if !on_list && !via_feature {
+        return false;
+    }
+    let spellcasting = spec
+        .classes
+        .iter()
+        .any(|e| entry_slots(e).get(&sp.level).is_some_and(|&n| n > 0));
+    let pact = via_feature
+        && spec.classes.iter().any(|e| {
+            crate::spell_slots::pact_magic(e.levels).is_some_and(|(_, level)| level >= sp.level)
+        });
+    spellcasting || pact
 }
 
 fn validate_skill_choices(

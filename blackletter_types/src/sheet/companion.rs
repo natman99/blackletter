@@ -50,6 +50,11 @@ pub struct Companion {
     pub damage_taken: i64,
     /// False while a summon-gated companion is off the field.
     pub summoned: bool,
+    /// A familiar's spirit type — celestial, fey, or fiend — chosen each
+    /// time find familiar is cast. Runtime choice like the drake's
+    /// essence, not a build choice; `None` means the default (celestial).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub spirit_type: Option<String>,
     /// Companion-scoped resources (Repair 3/day, Summon 1/long rest).
     pub meters: Meters,
 }
@@ -90,6 +95,10 @@ pub struct CompanionStats {
     /// bond) even though its block lists no saves.
     pub primal_bond: bool,
     pub size: String,
+    /// What the creature IS right now: the monster row's type, the row's
+    /// own type, or the familiar's chosen spirit type when the row says
+    /// the type is the caster's choice.
+    pub creature_type: String,
     pub pb: i64,
     /// Definition order (deterministic): `Skill` and `Score` are not
     /// `Ord`, so these stay vectors rather than maps.
@@ -102,6 +111,34 @@ pub struct CompanionStats {
     pub damage_immunities: Vec<DamageType>,
     pub condition_immunities: Vec<crate::sheet::condition::ConditionKind>,
     pub darkvision_ft: i64,
+}
+
+/// A familiar is a spirit wearing an animal shape: the caster chooses
+/// celestial, fey, or fiend each time the spell is cast, and that choice
+/// replaces the block's type. Rows that don't offer the choice keep the
+/// type printed on their block.
+fn spirit_type(
+    def: &crate::database::companion::DatabaseCompanion,
+    c: &Companion,
+    printed: &str,
+) -> String {
+    if !def.spirit_choice {
+        return printed.to_string();
+    }
+    if let Some(chosen) = &c.spirit_type {
+        return chosen.clone();
+    }
+    // No choice recorded yet: an imp's block already says fiend, so keep
+    // it; a beast block (owl, cat) can't stand, and the spirit's neutral
+    // default is celestial.
+    if ["celestial", "fey", "fiend"]
+        .iter()
+        .any(|k| k.eq_ignore_ascii_case(printed))
+    {
+        printed.to_string()
+    } else {
+        "Celestial".to_string()
+    }
 }
 
 /// The actions this companion has at its owner's current level (the
@@ -261,7 +298,12 @@ impl CompanionStats {
         if let crate::database::companion::StatBlock::Monster(index) = &def.stat_block
             && let Some(m) = corpus.monster(index)
         {
-            return Self::from_monster(m, c, owner);
+            let mut stats = Self::from_monster(m, c, owner);
+            // The caster's spirit-type choice overrides the block's type;
+            // the block still supplies everything else.
+            let printed = stats.creature_type.clone();
+            stats.creature_type = spirit_type(def, c, &printed);
+            return stats;
         }
         let level = owner_class_level(owner, &c.owner_class);
         let pb = owner.skills.proficiency_bonus;
@@ -312,6 +354,7 @@ impl CompanionStats {
             } else {
                 def.size.clone()
             },
+            creature_type: spirit_type(def, c, &def.creature_type),
             pb,
             ability_scores,
             saves,
@@ -375,6 +418,7 @@ impl CompanionStats {
             climb: m.speed.get("climb").and_then(|v| v.as_ft()),
             primal_bond: false,
             size: m.size.clone(),
+            creature_type: m.r#type.clone(),
             pb: owner.skills.proficiency_bonus,
             ability_scores: Score::ALL.iter().map(|s| (*s, score_of(*s))).collect(),
             saves,

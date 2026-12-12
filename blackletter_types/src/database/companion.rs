@@ -229,6 +229,23 @@ pub struct DatabaseCompanion {
     /// with the feature.
     #[serde(default)]
     pub spell: Option<String>,
+    /// Features that also let the owner cast the granting spell, in this
+    /// form (Pact of the Chain: "You cast find familiar..."). A row with
+    /// only this route is available to a character who has the feature
+    /// even when the spell isn't on any of their class lists.
+    #[serde(default)]
+    pub cast_via: Vec<String>,
+    /// A RESTRICTED form: only this feature opens it. The imp, quasit,
+    /// sprite and pseudodragon familiar forms belong to a warlock with
+    /// Pact of the Chain; a wizard never sees them.
+    #[serde(default)]
+    pub requires_feature: Option<String>,
+    /// The creature's type is the caster's choice of celestial, fey, or
+    /// fiend each time the spell is cast (a familiar is a spirit wearing
+    /// an animal shape), so the stored `spirit_type` overrides the block's
+    /// beast type.
+    #[serde(default)]
+    pub spirit_choice: bool,
     pub size: String,
     pub creature_type: String,
     /// Own formulas (the default) or a monster-table row to read.

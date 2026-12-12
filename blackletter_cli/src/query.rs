@@ -286,14 +286,35 @@ pub fn prompts(c: &Corpus, index: &str) -> anyhow::Result<()> {
         // the creature on the sheet, leaving it out means the character
         // never cast the ritual.
         let mut spells: Vec<(String, Vec<String>)> = Vec::new();
+        // Same two routes the engine checks: the spell sits on this
+        // class's list, or one of this class's features says you cast it
+        // (Pact of the Chain).
+        let feature_of_class = |name: &str| {
+            c.features.iter().any(|f| {
+                f.class.as_ref().is_some_and(|r| r.index == cl.index)
+                    && (f.name.eq_ignore_ascii_case(name)
+                        || f.name
+                            .rsplit(':')
+                            .next()
+                            .is_some_and(|tail| tail.trim().eq_ignore_ascii_case(name)))
+            })
+        };
         for d in &c.companions {
             if let Some(s) = &d.spell
-                && c.spell(s)
+                && (c
+                    .spell(s)
                     .is_some_and(|sp| sp.classes.iter().any(|r| r.index == cl.index))
+                    || d.cast_via.iter().any(|f| feature_of_class(f)))
             {
+                // A restricted form says what unlocks it, so a wizard
+                // reading the prompt doesn't reach for the imp.
+                let label = match &d.requires_feature {
+                    Some(gate) => format!("{} ({}) [requires {}]", d.name, d.index, gate),
+                    None => format!("{} ({})", d.name, d.index),
+                };
                 match spells.iter_mut().find(|(idx, _)| idx == s) {
-                    Some((_, opts)) => opts.push(format!("{} ({})", d.name, d.index)),
-                    None => spells.push((s.clone(), vec![format!("{} ({})", d.name, d.index)])),
+                    Some((_, opts)) => opts.push(label),
+                    None => spells.push((s.clone(), vec![label])),
                 }
             }
         }

@@ -73,6 +73,11 @@ pub struct CompanionExpect {
     pub ac: Option<i64>,
     #[serde(default)]
     pub hp_max: Option<i64>,
+    /// What the creature is right now — the monster row's type, or the
+    /// familiar's chosen spirit type (find familiar makes it a celestial,
+    /// fey, or fiend instead of the animal's beast type).
+    #[serde(default)]
+    pub creature_type: Option<String>,
     #[serde(default)]
     pub meters: BTreeMap<String, u32>,
 }
@@ -271,6 +276,15 @@ pub fn diff(corpus: &crate::database::corpus::Corpus, c: &Character, e: &Expect)
                 got = stats.hp_max
             ));
         }
+        if let Some(kind) = &want.creature_type
+            && stats.creature_type != *kind
+        {
+            bad.push(format!(
+                "companion {}: creature_type {got:?}, expect {kind:?}",
+                companion.name,
+                got = stats.creature_type
+            ));
+        }
         for (meter, count) in &want.meters {
             match companion.meters.meters.get(meter) {
                 None => bad.push(format!(
@@ -452,6 +466,7 @@ pub fn snapshot(corpus: &crate::database::corpus::Corpus, c: &Character) -> serd
                     json!({
                         "ac": stats.ac,
                         "hp_max": stats.hp_max,
+                        "creature_type": stats.creature_type.clone(),
                         "summoned": companion.summoned,
                         "meters": Value::Object(meters),
                     }),
