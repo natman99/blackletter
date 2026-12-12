@@ -811,7 +811,7 @@ impl PlannerView {
             return;
         };
         if let Ok(e) = blackletter_types::build::expect::parse_expect(&text) {
-            self.assert_broken = blackletter_types::build::expect::diff(base, &e);
+            self.assert_broken = blackletter_types::build::expect::diff(&self.corpus, base, &e);
         }
     }
 
@@ -826,8 +826,11 @@ impl PlannerView {
             self.say("no sheet loaded", cx);
             return;
         };
-        let json = serde_json::to_string_pretty(&blackletter_types::build::expect::snapshot(&base))
-            .expect("snapshot serializes");
+        let json = serde_json::to_string_pretty(&blackletter_types::build::expect::snapshot(
+            &self.corpus,
+            &base,
+        ))
+        .expect("snapshot serializes");
         match std::fs::write(&path, json) {
             Ok(()) => {
                 self.recheck_assertions();

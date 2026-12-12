@@ -11,6 +11,7 @@ use strum::EnumString;
 pub mod ability_score;
 pub mod background;
 pub mod class;
+pub mod companion;
 mod hit_points;
 mod item;
 pub mod roll;
@@ -145,6 +146,12 @@ pub struct Character {
     /// table grant silently resurrects the swapped-out spell.
     #[cfg_attr(feature = "serde", serde(default))]
     pub expanded_swaps: Vec<ExpandedSwap>,
+    /// Owner-linked creatures granted by features (drake companion, steel
+    /// defender). Only identity, HP, summon state and the companion's own
+    /// meters are stored; its numbers are formulas over this sheet and are
+    /// recomputed by `companion::CompanionStats::compute`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub companions: companion::Companions,
     /// The build spec this character was created from, when it was built
     /// by the wizard or the CLI (workshop plan): the reproducible
     /// recipe the Planner branches from. Sheets predating it, or edited
@@ -221,6 +228,7 @@ impl Character {
             concentrating: None,
             level_grants: Vec::new(),
             expanded_swaps: Vec::new(),
+            companions: Default::default(),
             #[cfg(feature = "serde")]
             spec: None,
             background: None,
@@ -1457,6 +1465,7 @@ impl Default for Character {
             concentrating: None,
             level_grants: Vec::new(),
             expanded_swaps: Vec::new(),
+            companions: Default::default(),
             #[cfg(feature = "serde")]
             spec: None,
             background: None,

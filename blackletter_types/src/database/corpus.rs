@@ -12,6 +12,7 @@ use anyhow::{Context, Result};
 use super::{
     background::Background,
     class::DatabaseClass,
+    companion::DatabaseCompanion,
     condition::Condition,
     feat::DatabaseFeat,
     feature::DatabaseFeature,
@@ -68,6 +69,9 @@ pub struct Corpus {
     /// companion layer points at them for monster-backed minions
     /// (familiars, beast companions, thralls) and the wiki browses them.
     pub monsters: Vec<DatabaseMonster>,
+    /// Owner-linked creature definitions (`5e-SRD-Companions.json`):
+    /// stat FORMULAS over the owner, granted by `Effect::Companion`.
+    pub companions: Vec<DatabaseCompanion>,
     /// Indexes of rows a merged content pack ADDED or REPLACED (system
     /// and campaign layers). SRD-only corpora leave this empty; the
     /// wiki stamps rows `Pack` from it. Indexes are globally unique
@@ -101,6 +105,10 @@ struct CorpusIndexes {
     /// vs item `pony`), and `by_index` must stay globally unique for
     /// cross-table reference resolution.
     monster_by_index: HashMap<String, usize>,
+    /// Companion definitions likewise keep their own index space: a
+    /// companion named `drake-companion` sits beside the FEATURE of the
+    /// same name that grants it.
+    companion_by_index: HashMap<String, usize>,
 }
 
 impl Corpus {
@@ -136,6 +144,7 @@ impl Corpus {
         read(&dir.join("5e-SRD-Skills.json"), &mut c.skills)?;
         read(&dir.join("5e-SRD-Rule-Sections.json"), &mut c.rule_sections)?;
         read(&dir.join("5e-SRD-Monsters.json"), &mut c.monsters)?;
+        read(&dir.join("5e-SRD-Companions.json"), &mut c.companions)?;
         c.build_indexes();
         Ok(c)
     }
@@ -321,6 +330,13 @@ impl Corpus {
             |e| &e.index,
             &mut self.pack_touched,
         )?;
+        merge_by_index(
+            &mut self.companions,
+            dir,
+            "5e-SRD-Companions.json",
+            |e| &e.index,
+            &mut self.pack_touched,
+        )?;
         // A pack class row's equipment_category prompts must expand too:
         // load() only ever saw the SRD's class rows, so a pack class
         // (artificer's artisan's-tools choice) kept an unexpanded set and
@@ -356,6 +372,10 @@ impl Corpus {
         let mut monster_by_index = HashMap::new();
         for (i, m) in self.monsters.iter().enumerate() {
             monster_by_index.insert(m.index.clone(), i);
+        }
+        let mut companion_by_index = HashMap::new();
+        for (i, c) in self.companions.iter().enumerate() {
+            companion_by_index.insert(c.index.clone(), i);
         }
         // Link every subclass into its class's subclass list (the
         // level-up picker reads the class row, not the subclass table):
@@ -394,6 +414,7 @@ impl Corpus {
             by_index,
             class_levels,
             monster_by_index,
+            companion_by_index,
         };
     }
 
@@ -453,6 +474,13 @@ impl Corpus {
             .monster_by_index
             .get(index)
             .map(|&i| &self.monsters[i])
+    }
+
+    pub fn companion(&self, index: &str) -> Option<&DatabaseCompanion> {
+        self.indexes
+            .companion_by_index
+            .get(index)
+            .map(|&i| &self.companions[i])
     }
 
     /// The features a class grants at a level (the class's own level row,

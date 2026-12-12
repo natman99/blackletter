@@ -1973,6 +1973,16 @@ pub fn execute_build(
             // legacy at 3/5, drow magic at 3/5): re-run the trait grant
             // pass so newly-opened grants land at the right level.
             super::refresh_racial_trait_grants(corpus, &mut c);
+            // Owner-linked companions (drake companion, steel defender)
+            // land with the feature that grants them and go away without
+            // it. An unresolvable definition is a pack bug: name it.
+            let missing = super::refresh_companions(corpus, &mut c);
+            if !missing.is_empty() {
+                bail!(
+                    "features grant companion(s) {} but the corpus has no definition row for them",
+                    missing.join(", ")
+                );
+            }
             // Named feature picks at this level (invocations, pact boon,
             // Metamagic): the class Levels row grants the generic parent;
             // these name the specific options. `replace_features` drops a

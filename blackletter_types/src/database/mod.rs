@@ -3,6 +3,8 @@
 pub mod background;
 #[cfg(feature = "serde")]
 pub mod class;
+#[cfg(feature = "serde")]
+pub mod companion;
 pub mod condition;
 #[cfg(feature = "serde")]
 pub mod corpus;

@@ -50,7 +50,7 @@ pub fn run(spec_path: &Path, flags: &BuildFlags<'_>) -> anyhow::Result<()> {
         eprintln!("wrote {out_path:?}");
         println!(
             "{}",
-            serde_json::to_string_pretty(&ledger::snapshot(&character))?
+            serde_json::to_string_pretty(&ledger::snapshot(&corpus, &character))?
         );
     } else {
         println!("wrote {out_path:?}\n");
@@ -64,14 +64,14 @@ pub fn run(spec_path: &Path, flags: &BuildFlags<'_>) -> anyhow::Result<()> {
         let p = spec_path.with_file_name(format!("{stem}-expect.json"));
         fs::write(
             &p,
-            serde_json::to_string_pretty(&ledger::snapshot(&character))?,
+            serde_json::to_string_pretty(&ledger::snapshot(&corpus, &character))?,
         )
         .with_context(|| format!("writing {p:?}"))?;
         eprintln!("wrote expect snapshot {p:?}");
     }
     if let Some(e) = expect {
         let text = fs::read_to_string(e).with_context(|| format!("reading {e:?}"))?;
-        if let Err(err) = ledger::verify(&character, &ledger::parse_expect(&text)?) {
+        if let Err(err) = ledger::verify(&corpus, &character, &ledger::parse_expect(&text)?) {
             ledger::dump(&character);
             return Err(err);
         }

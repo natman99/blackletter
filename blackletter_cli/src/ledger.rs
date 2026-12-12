@@ -73,8 +73,12 @@ fn score_name(s: Score) -> &'static str {
 pub use blackletter_types::build::expect::{Expect, diff, parse_expect, snapshot};
 
 /// Run the diff and bail with the mismatch list when non-empty.
-pub fn verify(c: &Character, e: &Expect) -> anyhow::Result<()> {
-    let bad = diff(c, e);
+pub fn verify(
+    corpus: &blackletter_types::database::corpus::Corpus,
+    c: &Character,
+    e: &Expect,
+) -> anyhow::Result<()> {
+    let bad = diff(corpus, c, e);
     if bad.is_empty() {
         println!("expectations: all checks pass");
         Ok(())

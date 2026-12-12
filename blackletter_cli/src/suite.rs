@@ -130,11 +130,14 @@ pub fn run(
                 // every expect from the current engine+pack state, in
                 // one corpus load instead of N spec invocations.
                 let p = spec_path.with_file_name(format!("{stem}-expect.json"));
-                fs::write(&p, serde_json::to_string_pretty(&ledger::snapshot(&sheet))?)
-                    .with_context(|| format!("writing {p:?}"))?;
+                fs::write(
+                    &p,
+                    serde_json::to_string_pretty(&ledger::snapshot(&corpus, &sheet))?,
+                )
+                .with_context(|| format!("writing {p:?}"))?;
             } else if expect_path.is_file() {
                 let text = fs::read_to_string(&expect_path)?;
-                if let Err(e) = ledger::verify(&sheet, &ledger::parse_expect(&text)?) {
+                if let Err(e) = ledger::verify(&corpus, &sheet, &ledger::parse_expect(&text)?) {
                     // Save the separate `ledger` run: show WHY the
                     // pins missed right here.
                     ledger::dump(&sheet);

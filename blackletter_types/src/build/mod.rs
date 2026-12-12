@@ -681,6 +681,110 @@ pub fn refresh_racial_trait_grants(corpus: &Corpus, c: &mut Character) {
     }
 }
 
+/// Re-run companion grants after a level change: the drake lands when the
+/// drakewarden feature lands, the steel defender when the battle smith's
+/// does, and a level-down (or a revoked feature) drops them again — the
+/// same provenance discipline `prune_grant_meters` uses for meters.
+/// Idempotent, like `refresh_racial_trait_grants`.
+///
+/// Only identity, HP, summon state and the companion's own meters are
+/// stored; its numbers come from the definition's formulas at query time,
+/// so a level-up that moves PB or the artificer's Intelligence needs no
+/// bookkeeping beyond seeding a fresh companion and clamping an existing
+/// one to its new maximum. The drake's Draconic Essence is a RUNTIME choice
+/// made at summon, so it starts `None` and the summon flow (Phase 3) sets
+/// it — it is never a build-spec pick.
+///
+/// Returns granted indexes the corpus has no definition for: the executor
+/// turns those into a hard error, because a feature that grants a
+/// companion nobody defined is a pack bug, not a suggestion.
+pub fn refresh_companions(corpus: &Corpus, c: &mut Character) -> Vec<String> {
+    use crate::sheet::companion::Companion;
+
+    let granted: std::collections::BTreeSet<String> = c.companion_grants().into_iter().collect();
+    c.companions
+        .companions
+        .retain(|x| granted.contains(&x.index));
+
+    let mut missing = Vec::new();
+    for index in granted {
+        if c.companions.get(&index).is_some() {
+            continue;
+        }
+        let Some(def) = corpus.companion(&index) else {
+            missing.push(index);
+            continue;
+        };
+        // Seed only the meters the companion can use at this level: a
+        // meter named by an action the owner hasn't reached yet (Drake's
+        // Breath at drakewarden 11) stays off the sheet until that action
+        // lands. A meter no action names (the drake's free summon) always
+        // seeds.
+        let level = crate::sheet::companion::owner_class_level(c, &def.class.index);
+        let companion = Companion {
+            index: index.clone(),
+            name: def.name.clone(),
+            owner_class: def.class.index.clone(),
+            essence: None,
+            damage_taken: 0,
+            // A companion with no summon rule, or one recreated at the
+            // end of a long rest (steel defender), is simply present; a
+            // summon-gated one (the drake) starts off the field.
+            summoned: def.summon.as_ref().is_none_or(|s| s.recreate_on_long_rest),
+            meters: crate::sheet::meter::Meters {
+                meters: def
+                    .meters
+                    .iter()
+                    .filter(
+                        |m| match crate::sheet::companion::meter_gate(def, &m.name) {
+                            Some(at) => level >= at,
+                            None => true,
+                        },
+                    )
+                    .map(|m| (m.name.clone(), m.clone()))
+                    .collect(),
+            },
+        };
+        c.companions.companions.push(companion);
+    }
+
+    // A level-up can unlock a gated meter mid-adventure (the drake
+    // reaching drakewarden 11 gains its breath charge). Existing charges
+    // are left alone; only missing meters are added. Hit points need no
+    // touch-up: the pool is derived, so it moves with the owner on its
+    // own and `damage_taken` keeps meaning the same thing.
+    let updates: Vec<(String, Vec<crate::sheet::meter::Meter>)> = c
+        .companions
+        .companions
+        .iter()
+        .filter_map(|companion| {
+            let def = corpus.companion(&companion.index)?;
+            let level = crate::sheet::companion::owner_class_level(c, &companion.owner_class);
+            let unlocked = def
+                .meters
+                .iter()
+                .filter(|m| {
+                    let open = match crate::sheet::companion::meter_gate(def, &m.name) {
+                        Some(at) => level >= at,
+                        None => true,
+                    };
+                    open && !companion.meters.meters.contains_key(&m.name)
+                })
+                .cloned()
+                .collect();
+            Some((companion.index.clone(), unlocked))
+        })
+        .collect();
+    for companion in &mut c.companions.companions {
+        if let Some((_, unlocked)) = updates.iter().find(|(i, _)| i == &companion.index) {
+            for m in unlocked {
+                companion.meters.meters.insert(m.name.clone(), m.clone());
+            }
+        }
+    }
+    missing
+}
+
 // Small context helpers (keeps build_character readable without anyhow's
 // Option-ext feature churn).
 trait OptionCtx<T> {
@@ -1467,5 +1571,186 @@ pub(crate) mod tests {
         );
         assert!(bad.iter().any(|b| b.contains("listed twice")), "{bad:?}");
         assert!(bad.iter().any(|b| b.contains("sum to 1")), "{bad:?}");
+    }
+}
+
+#[cfg(all(test, feature = "serde"))]
+mod companion_refresh_tests {
+    use super::*;
+    use crate::database::companion::{ActionKind, DatabaseCompanion, StatTerm, SummonRule};
+    use crate::database::reference::Reference;
+    use crate::sheet::class::ClassType;
+    use crate::sheet::companion::CompanionStats;
+    use crate::sheet::feature::{Effect, Feature};
+    use crate::sheet::{AbilityScores, HitPoints};
+
+    fn drake_corpus() -> Corpus {
+        let mut corpus = Corpus::default();
+        corpus.companions.push(DatabaseCompanion {
+            index: "drake-companion".into(),
+            name: "Drake Companion".into(),
+            class: Reference {
+                index: "ranger".into(),
+                name: "Ranger".into(),
+                url: "/api/2014/classes/ranger".into(),
+            },
+            level: 3,
+            ac: vec![StatTerm::Flat(14), StatTerm::OwnerProficiency],
+            hp: vec![StatTerm::Flat(5), StatTerm::OwnerClassLevel { per: 5 }],
+            actions: vec![crate::database::companion::CompanionAction {
+                name: "Drake's Breath".into(),
+                desc: String::new(),
+                meter: Some("Drake's Breath".into()),
+                at_level: Some(11),
+                ..Default::default()
+            }],
+            summon: Some(SummonRule {
+                action: ActionKind::Action,
+                range_ft: 30,
+                meter: Some("Summon Drake".into()),
+                slot_override: Some(1),
+                recreate_on_long_rest: false,
+            }),
+            meters: vec![
+                crate::sheet::meter::Meter::new("Summon Drake".into(), 1, Default::default()),
+                crate::sheet::meter::Meter::new("Drake's Breath".into(), 1, Default::default()),
+            ],
+            ..Default::default()
+        });
+        corpus.build_indexes();
+        corpus
+    }
+
+    fn drakewarden(level: i64) -> Character {
+        let mut c = Character::new(
+            "Warden".into(),
+            level,
+            HitPoints {
+                current: 60,
+                max: 60,
+                level_bonus: 0,
+                bonus: 0,
+                health_bonus_applied: 0,
+            },
+            ClassType::Ranger,
+            AbilityScores::default(),
+        );
+        c.classes.classes[0].set_class("ranger");
+        c.classes.classes[0].level = crate::sheet::class::Level(level);
+        c.sync_proficiency_bonus();
+        c.features.inner.push(Feature {
+            name: "Drake Companion".into(),
+            source: None,
+            effects: vec![Effect::Companion {
+                index: "drake-companion".into(),
+            }],
+        });
+        c
+    }
+
+    #[test]
+    fn granting_the_feature_seeds_the_companion_with_open_meters_only() {
+        let corpus = drake_corpus();
+        let mut c = drakewarden(8);
+        assert!(refresh_companions(&corpus, &mut c).is_empty());
+        let drake = c.companion("drake-companion").expect("seeded");
+        assert_eq!(drake.damage_taken, 0, "a fresh companion is unwounded");
+        let stats =
+            CompanionStats::compute(corpus.companion("drake-companion").unwrap(), drake, &c);
+        assert_eq!((stats.hp_max, stats.hp_current), (45, 45));
+        assert!(
+            !drake.summoned,
+            "summon-gated: off the field until summoned"
+        );
+        assert!(drake.meters.meters.contains_key("Summon Drake"));
+        assert!(
+            !drake.meters.meters.contains_key("Drake's Breath"),
+            "the breath meter belongs to drakewarden 11"
+        );
+        refresh_companions(&corpus, &mut c);
+        assert_eq!(c.companions.companions.len(), 1, "refresh is idempotent");
+    }
+
+    #[test]
+    fn leveling_up_grows_the_pool_and_unlocks_the_gated_meter() {
+        let corpus = drake_corpus();
+        let mut c = drakewarden(8);
+        refresh_companions(&corpus, &mut c);
+        c.classes.classes[0].level = crate::sheet::class::Level(11);
+        c.sync_proficiency_bonus();
+        refresh_companions(&corpus, &mut c);
+        let drake = c.companion("drake-companion").expect("still there");
+        let stats =
+            CompanionStats::compute(corpus.companion("drake-companion").unwrap(), drake, &c);
+        assert_eq!((stats.hp_max, stats.hp_current), (60, 60), "5 + 5 x 11");
+        assert!(drake.meters.meters.contains_key("Drake's Breath"));
+    }
+
+    #[test]
+    fn leveling_down_shrinks_the_derived_pool() {
+        let corpus = drake_corpus();
+        let mut c = drakewarden(11);
+        refresh_companions(&corpus, &mut c);
+        c.classes.classes[0].level = crate::sheet::class::Level(8);
+        c.sync_proficiency_bonus();
+        refresh_companions(&corpus, &mut c);
+        let drake = c.companion("drake-companion").unwrap();
+        let stats =
+            CompanionStats::compute(corpus.companion("drake-companion").unwrap(), drake, &c);
+        assert_eq!(
+            (stats.hp_max, stats.hp_current),
+            (45, 45),
+            "the pool follows the owner down"
+        );
+    }
+
+    #[test]
+    fn revoking_the_grant_prunes_the_companion() {
+        let corpus = drake_corpus();
+        let mut c = drakewarden(8);
+        refresh_companions(&corpus, &mut c);
+        c.features.inner.clear();
+        refresh_companions(&corpus, &mut c);
+        assert!(c.companions.companions.is_empty());
+    }
+
+    #[test]
+    fn a_grant_with_no_definition_row_is_reported() {
+        let corpus = Corpus::default();
+        let mut c = drakewarden(8);
+        let missing = refresh_companions(&corpus, &mut c);
+        assert_eq!(missing, vec!["drake-companion".to_string()]);
+    }
+
+    #[test]
+    fn a_wounded_companion_stays_wounded_by_the_same_amount() {
+        // Storing damage rather than current hit points is what makes a
+        // level-up safe: the pool grows, the wound stays the same size.
+        let corpus = drake_corpus();
+        let mut c = drakewarden(8);
+        refresh_companions(&corpus, &mut c);
+        c.companions
+            .get_mut("drake-companion")
+            .expect("seeded")
+            .damage_taken = 10;
+        c.classes.classes[0].level = crate::sheet::class::Level(11);
+        c.sync_proficiency_bonus();
+        refresh_companions(&corpus, &mut c);
+        let drake = c.companion("drake-companion").unwrap();
+        let stats =
+            CompanionStats::compute(corpus.companion("drake-companion").unwrap(), drake, &c);
+        assert_eq!((stats.hp_max, stats.hp_current), (60, 50));
+    }
+
+    #[test]
+    fn stored_state_keeps_hp_and_meters_but_no_derived_numbers() {
+        let corpus = drake_corpus();
+        let mut c = drakewarden(8);
+        refresh_companions(&corpus, &mut c);
+        let json = serde_json::to_string(&c).expect("sheet serializes");
+        assert!(json.contains("\"damage_taken\":0"), "{json}");
+        assert!(!json.contains("\"ac\":"), "AC is derived, never stored");
+        let back: Character = serde_json::from_str(&json).expect("round trip");
+        assert_eq!(back.companions, c.companions);
     }
 }

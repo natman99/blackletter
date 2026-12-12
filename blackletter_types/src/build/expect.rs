@@ -52,9 +52,29 @@ pub struct Expect {
     /// their scaling against regression.
     #[serde(default)]
     pub meters: BTreeMap<String, u32>,
+    /// Companion name (or index) -> pinned DERIVED numbers: the AC and
+    /// max HP its formulas must produce for this owner, plus its own
+    /// meter counts. Subset-checked, like `meters`: only the listed
+    /// companions and the listed fields are verified. This is the pin
+    /// that catches a companion formula drifting (a drake whose HP
+    /// stopped scaling with ranger level).
+    #[serde(default)]
+    pub companions: BTreeMap<String, CompanionExpect>,
     /// Per-level expectations, keyed by class level.
     #[serde(default)]
     pub levels: BTreeMap<i64, LevelExpect>,
+}
+
+/// One companion's pinned numbers. Every field is optional so a pin can
+/// assert just the scaling that matters for the build under test.
+#[derive(Debug, Default, Deserialize)]
+pub struct CompanionExpect {
+    #[serde(default)]
+    pub ac: Option<i64>,
+    #[serde(default)]
+    pub hp_max: Option<i64>,
+    #[serde(default)]
+    pub meters: BTreeMap<String, u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -96,7 +116,11 @@ fn has_name(list: &[String], want: &str) -> bool {
 }
 
 /// Diff the sheet against expectations; returns human-readable mismatches.
-pub fn diff(c: &Character, e: &Expect) -> Vec<String> {
+///
+/// Takes the corpus because companion numbers are DERIVED: checking them
+/// means re-evaluating the definition row's formulas against this sheet,
+/// never reading a stored value.
+pub fn diff(corpus: &crate::database::corpus::Corpus, c: &Character, e: &Expect) -> Vec<String> {
     let mut bad = Vec::new();
     if let Some(hp) = e.hp_total
         && c.health.max != hp
@@ -204,6 +228,64 @@ pub fn diff(c: &Character, e: &Expect) -> Vec<String> {
             Some(_) => {}
         }
     }
+    for (name, want) in &e.companions {
+        let Some(companion) = c
+            .companions
+            .companions
+            .iter()
+            .find(|x| x.index == *name || x.name.eq_ignore_ascii_case(name))
+        else {
+            bad.push(format!(
+                "companions: {name:?} missing (sheet has {:?})",
+                c.companions
+                    .companions
+                    .iter()
+                    .map(|x| x.name.as_str())
+                    .collect::<Vec<_>>()
+            ));
+            continue;
+        };
+        let Some(def) = corpus.companion(&companion.index) else {
+            bad.push(format!(
+                "companions: no definition row for {}",
+                companion.index
+            ));
+            continue;
+        };
+        let stats = crate::sheet::companion::CompanionStats::compute(def, companion, c);
+        if let Some(ac) = want.ac
+            && stats.ac != ac
+        {
+            bad.push(format!(
+                "companion {}: ac {got}, expect {ac}",
+                companion.name,
+                got = stats.ac
+            ));
+        }
+        if let Some(hp) = want.hp_max
+            && stats.hp_max != hp
+        {
+            bad.push(format!(
+                "companion {}: hp_max {got}, expect {hp}",
+                companion.name,
+                got = stats.hp_max
+            ));
+        }
+        for (meter, count) in &want.meters {
+            match companion.meters.meters.get(meter) {
+                None => bad.push(format!(
+                    "companion {} meters: {meter:?} missing (has {:?})",
+                    companion.name,
+                    companion.meters.meters.keys().collect::<Vec<_>>()
+                )),
+                Some(m) if m.slot_number != *count => bad.push(format!(
+                    "companion {} meter {meter}: sheet {}, expect {count}",
+                    companion.name, m.slot_number
+                )),
+                Some(_) => {}
+            }
+        }
+    }
     for (level, le) in &e.levels {
         let Some(g) = c
             .level_grants
@@ -276,7 +358,7 @@ pub fn parse_expect(text: &str) -> anyhow::Result<Expect> {
 /// `build --json-summary` (machine-readable build outcome), and the
 /// Workshop's assertion pins.
 #[must_use]
-pub fn snapshot(c: &Character) -> serde_json::Value {
+pub fn snapshot(corpus: &crate::database::corpus::Corpus, c: &Character) -> serde_json::Value {
     use serde_json::{Map, Value, json};
     let mods = c.modifiers();
     let scores: Map<String, Value> = Score::ALL
@@ -288,11 +370,13 @@ pub fn snapshot(c: &Character) -> serde_json::Value {
             )
         })
         .collect();
-    let meters: Map<String, Value> = c
-        .meters
-        .meters
-        .iter()
-        .map(|(k, m)| (k.clone(), json!(m.slot_number)))
+    // `Meters` is a HashMap: sort the keys, or the pin's key order (and
+    // therefore every expect file) changes with each process's hash seed.
+    let mut meter_names: Vec<&String> = c.meters.meters.keys().collect();
+    meter_names.sort();
+    let meters: Map<String, Value> = meter_names
+        .into_iter()
+        .map(|k| (k.clone(), json!(c.meters.meters[k].slot_number)))
         .collect();
     let mut spells: Vec<String> = c.spells.spells.keys().cloned().collect();
     spells.sort();
@@ -344,6 +428,37 @@ pub fn snapshot(c: &Character) -> serde_json::Value {
         json!(c.proficiencies.specific.iter().collect::<Vec<_>>()),
     );
     obj.insert("meters".into(), Value::Object(meters));
+    // Companion pins are DERIVED, so the snapshot re-evaluates the
+    // definition's formulas rather than reading stored numbers. Omitted
+    // entirely when the sheet has no companions, so the other expects
+    // don't churn.
+    if !c.companions.companions.is_empty() {
+        let companions: Map<String, Value> = c
+            .companions
+            .companions
+            .iter()
+            .filter_map(|companion| {
+                let def = corpus.companion(&companion.index)?;
+                let stats = crate::sheet::companion::CompanionStats::compute(def, companion, c);
+                let mut names: Vec<&String> = companion.meters.meters.keys().collect();
+                names.sort();
+                let meters: Map<String, Value> = names
+                    .into_iter()
+                    .map(|k| (k.clone(), json!(companion.meters.meters[k].slot_number)))
+                    .collect();
+                Some((
+                    companion.name.clone(),
+                    json!({
+                        "ac": stats.ac,
+                        "hp_max": stats.hp_max,
+                        "summoned": companion.summoned,
+                        "meters": Value::Object(meters),
+                    }),
+                ))
+            })
+            .collect();
+        obj.insert("companions".into(), Value::Object(companions));
+    }
     if levels_unique {
         let levels: Map<String, Value> = c
             .level_grants
@@ -450,16 +565,20 @@ mod tests {
             ..Default::default()
         };
         let sheet = execute_build(&c, &spec, Some(7)).expect("builds");
-        let text = serde_json::to_string(&snapshot(&sheet)).unwrap();
+        let text = serde_json::to_string(&snapshot(&c, &sheet)).unwrap();
         let e = parse_expect(&text).unwrap();
         assert_eq!(
-            diff(&sheet, &e),
+            diff(&c, &sheet, &e),
             Vec::<String>::new(),
             "snapshot round-trips"
         );
         // And a broken pin is caught.
         let broken = text.replace("\"hp_total\":", "\"hp_total\": 999, \"hp_total_x\":");
         let e2 = parse_expect(&broken).unwrap();
-        assert!(diff(&sheet, &e2).iter().any(|m| m.starts_with("hp_total")));
+        assert!(
+            diff(&c, &sheet, &e2)
+                .iter()
+                .any(|m| m.starts_with("hp_total"))
+        );
     }
 }

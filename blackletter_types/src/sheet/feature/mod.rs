@@ -131,6 +131,11 @@ pub enum Effect {
     AbilityAcBonus(Score),
     /// Homebrew effect with no mechanical interpretation; shown, not computed.
     Custom(String),
+    /// Grant an owner-linked companion (`5e-SRD-Companions.json` row).
+    /// Not a modifier: the creature lands on the sheet as an entity via
+    /// `build::refresh_companions`, which also prunes it when the granting
+    /// feature goes away (level-down, revoked feature).
+    Companion { index: String },
 }
 
 impl Display for Effect {
@@ -175,6 +180,7 @@ impl Display for Effect {
                 format!("AC includes {score} modifier")
             }
             Effect::Custom(s) => s.clone(),
+            Effect::Companion { index } => format!("Companion {index}"),
         };
         write!(f, "{}", s)
     }

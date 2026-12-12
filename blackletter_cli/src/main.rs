@@ -93,6 +93,14 @@ enum Command {
         /// Expectations JSON to diff against; exits nonzero on mismatch.
         #[arg(long)]
         expect: Option<PathBuf>,
+        /// Extra corpus pack dirs, merged over the SRD in order. Companion
+        /// pins are DERIVED, so checking them needs the pack that defines
+        /// the companion.
+        #[arg(long)]
+        pack: Vec<PathBuf>,
+        /// House-rules JSON files, applied over the packs in order.
+        #[arg(long)]
+        overrides: Vec<PathBuf>,
     },
     /// Compare two character sheets field-by-field.
     Diff { a: PathBuf, b: PathBuf },
@@ -283,12 +291,18 @@ fn main() -> anyhow::Result<()> {
                 )
             }
         }
-        Command::Ledger { sheet, expect } => {
+        Command::Ledger {
+            sheet,
+            expect,
+            pack,
+            overrides,
+        } => {
             let c = read_sheet(&sheet)?;
             ledger::dump(&c);
             if let Some(e) = expect {
+                let corpus = suite::load_corpus(&pack, &overrides)?;
                 let text = std::fs::read_to_string(&e).with_context(|| format!("reading {e:?}"))?;
-                ledger::verify(&c, &ledger::parse_expect(&text)?)?;
+                ledger::verify(&corpus, &c, &ledger::parse_expect(&text)?)?;
             }
             Ok(())
         }

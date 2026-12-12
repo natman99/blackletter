@@ -20,5 +20,10 @@ clap = { version = "4.6.1", features = ["derive"] }
 rhai = { version = "1.25.1" }
 rand = "0.10.0"
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.151"
+# preserve_order: expect pins and sheet dumps must keep the order the
+# code inserts keys in. Without it, serde_json's Map is a BTreeMap and
+# the emitted order silently flips with feature unification (schemars
+# enables this feature; a CLI build without it rewrites every pin file
+# in sorted order).
+serde_json = { version = "1.0.151", features = ["preserve_order"] }
 thiserror = "2.0.18"

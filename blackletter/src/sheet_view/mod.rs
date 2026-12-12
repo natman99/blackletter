@@ -995,6 +995,10 @@ impl SheetView {
             // re-runs this pass per level; the interactive path must
             // too, or tieflings never learn hellish rebuke.
             blackletter_types::build::refresh_racial_trait_grants(&corpus, c);
+            // Companions ride the same per-level refresh as trait grants
+            // (the batch executor hard-errors on an unresolvable
+            // definition row; the pack check validates the GUI's layers).
+            let _ = blackletter_types::build::refresh_companions(&corpus, c);
             c.sync_proficiency_bonus();
             c.sync_spell_slots();
             c.sync_health_bonuses();

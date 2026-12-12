@@ -133,6 +133,7 @@ impl Interface {
             needs_spell_prep,
             concentrating,
             background,
+            companions: _,
         } = Character::default();
 
         let armor_class = armor_class.flat;
@@ -240,6 +241,7 @@ impl Interface {
             needs_spell_prep,
             concentrating,
             background,
+            companions: _,
         } = character;
 
         let armor_class = armor_class.flat;
@@ -366,6 +368,7 @@ impl Interface {
 
         Ok(Character {
             background,
+            companions: Default::default(),
             concentrating,
             needs_spell_prep,
             name,
