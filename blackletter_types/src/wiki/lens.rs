@@ -8,7 +8,7 @@ use super::{
     entry::{SourceLayer, WikiId, WikiKind},
     facets::{FacetBag, SpellFacets},
 };
-use std::str::FromStr;
+use std::{collections::BTreeSet, str::FromStr};
 
 use crate::database::grants::{SPELL_LIST_GRANTS, name_eq};
 use crate::sheet::{Character, condition::ConditionKind, skills::Skill};
@@ -25,7 +25,13 @@ pub enum Lens {
 }
 
 #[must_use]
-pub fn lens_matches(id: &WikiId, name: &str, facets: &FacetBag, lens: Lens, c: &Character) -> bool {
+pub fn lens_matches(
+    id: &WikiId,
+    name: &str,
+    facets: &FacetBag,
+    lens: Lens,
+    sheet: &SheetContext<'_>,
+) -> bool {
     // Campaign rows are vault notes, not sheet objects: never owned,
     // never eligible — even a campaign `#item` note that shares an
     // inventory item's name.
@@ -33,8 +39,15 @@ pub fn lens_matches(id: &WikiId, name: &str, facets: &FacetBag, lens: Lens, c: &
         return false;
     }
     match lens {
-        Lens::Owned => owned(id.kind, name, c),
-        Lens::Eligible => eligible(id.kind, name, facets, c),
+        Lens::Owned => {
+            // A monster row is owned when a companion on the sheet stands
+            // inside it — the hop the sheet alone cannot make.
+            if id.kind == WikiKind::Monster {
+                return sheet.lens.owned_monsters.contains(&id.index);
+            }
+            owned(id.kind, name, sheet.c)
+        }
+        Lens::Eligible => eligible(id.kind, name, facets, sheet.c),
     }
 }
 
@@ -73,6 +86,24 @@ fn granted_spell_access(c: &Character, name: &str, s: &SpellFacets) -> bool {
     })
 }
 
+/// What a sheet holds that the sheet itself cannot answer. A companion
+/// row on a sheet is a *definition* row; the stat block it stands inside
+/// is a separate monster row, and only a corpus can make that hop. The
+/// lens module has no corpus (it stays feature-free), so the caller that
+/// has one fills this in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SheetLens {
+    /// Monster indexes the sheet's companions stand inside.
+    pub owned_monsters: BTreeSet<String>,
+}
+
+/// The open sheet at query time, plus the corpus-resolved facts about it.
+#[derive(Debug, Clone)]
+pub struct SheetContext<'a> {
+    pub c: &'a Character,
+    pub lens: SheetLens,
+}
+
 fn owned(kind: WikiKind, name: &str, c: &Character) -> bool {
     match kind {
         WikiKind::Spell => c.spells.spells.contains_key(name),
@@ -107,9 +138,9 @@ fn owned(kind: WikiKind, name: &str, c: &Character) -> bool {
         // The sheet folds subrace/background into grants; rule sections
         // are never "on" a sheet. Campaign kinds only ever ride campaign
         // rows, which `lens_matches` refuses before reaching here. A
-        // monster row isn't "on" a sheet either: the sheet holds a
-        // companion row whose definition points at a monster, and this
-        // predicate has no corpus to follow that hop with.
+        // monster row is owned by INDEX, not name, and answered in
+        // `lens_matches` from the corpus-resolved `SheetLens` — this
+        // predicate has no corpus to make that hop.
         WikiKind::Subrace
         | WikiKind::Background
         | WikiKind::RuleSection
@@ -531,6 +562,54 @@ mod tests {
         assert!(!f(Some("fighter"), 7), "not yet at 7th");
         assert!(!f(Some("rogue"), 1), "not that class");
         assert!(!f(None, 1), "classless feature row is not eligible-able");
+    }
+
+    #[test]
+    fn a_monster_is_owned_when_a_companion_stands_inside_it() {
+        // The lens cannot make the companion-definition -> monster hop on
+        // its own; the caller with a corpus fills it in, and this is what
+        // it answers.
+        let c = wizard(3);
+        let ctx = SheetContext {
+            c: &c,
+            lens: SheetLens {
+                owned_monsters: ["zombie".to_string()].into_iter().collect(),
+            },
+        };
+        let monster = |index: &str| WikiId {
+            layer: SourceLayer::Srd,
+            kind: WikiKind::Monster,
+            index: index.into(),
+        };
+        assert!(lens_matches(
+            &monster("zombie"),
+            "Animated Zombie",
+            &FacetBag::default(),
+            Lens::Owned,
+            &ctx
+        ));
+        assert!(
+            !lens_matches(
+                &monster("skeleton"),
+                "Animated Skeleton",
+                &FacetBag::default(),
+                Lens::Owned,
+                &ctx
+            ),
+            "a monster the sheet holds no companion for is not owned"
+        );
+        // Eligibility has no notion for a monster row: the sheet cannot
+        // "take" a stat block.
+        assert!(
+            !lens_matches(
+                &monster("zombie"),
+                "Animated Zombie",
+                &FacetBag::default(),
+                Lens::Eligible,
+                &ctx
+            ),
+            "monsters are never eligible"
+        );
     }
 
     #[test]

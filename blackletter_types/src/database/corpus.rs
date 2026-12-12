@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use super::{
     background::Background,
     class::DatabaseClass,
-    companion::DatabaseCompanion,
+    companion::{DatabaseCompanion, StatBlock},
     condition::Condition,
     feat::DatabaseFeat,
     feature::DatabaseFeature,
@@ -487,6 +487,28 @@ impl Corpus {
             .map(|&i| &self.companions[i])
     }
 
+    /// Monster indexes the sheet's companions stand inside. A companion
+    /// row on a sheet names a *definition*; the stat block it points at
+    /// is a separate monster row, and only a corpus can make that hop —
+    /// the wiki's `owned:` lens takes the result as
+    /// `SheetLens::owned_monsters`. Formula-backed companions (a drake, a
+    /// steel defender) own no monster row and contribute nothing.
+    #[must_use]
+    pub fn owned_monsters(
+        &self,
+        c: &crate::sheet::Character,
+    ) -> std::collections::BTreeSet<String> {
+        c.companions
+            .companions
+            .iter()
+            .filter_map(|comp| self.companion(&comp.index))
+            .filter_map(|def| match &def.stat_block {
+                StatBlock::Monster(mi) => Some(mi.clone()),
+                StatBlock::Own => None,
+            })
+            .collect()
+    }
+
     /// The features a class grants at a level (the class's own level row,
     /// subclass rows excluded — those come via `levels_for` once chosen).
     /// The creation wizard and level-up flow both drive grants from this
@@ -660,6 +682,36 @@ mod tests {
         assert!(c.classes.iter().any(|k| k.index == "sorcerer"));
         assert!(c.item("club").is_some());
         assert!(c.spell("fireball").is_some());
+    }
+
+    #[test]
+    fn owned_monsters_hops_a_sheet_companion_to_its_stat_block() {
+        use crate::sheet::{Character, companion::Companion};
+        let mut c = corpus();
+        // The vendored SRD has no companion layer (the rows live in the
+        // private pack), so the test carries its own.
+        for row in [
+            r#"{"index":"gym-zombie","name":"Gym Zombie","stat_block":{"Monster":"zombie"}}"#,
+            r#"{"index":"gym-drake","name":"Gym Drake","stat_block":"Own"}"#,
+        ] {
+            c.companions.push(serde_json::from_str(row).unwrap());
+        }
+        // Rows appended after load need the maps rebuilt or every lookup
+        // below silently misses them.
+        c.build_indexes();
+        let mut sheet = Character::default();
+        for index in ["gym-zombie", "gym-drake", "not-a-row"] {
+            sheet.companions.companions.push(Companion {
+                index: index.into(),
+                ..Default::default()
+            });
+        }
+        // The thrall's block is owned; the formula-backed drake owns no
+        // monster row, and an unknown definition contributes nothing.
+        assert_eq!(
+            c.owned_monsters(&sheet),
+            ["zombie".to_string()].into_iter().collect()
+        );
     }
 
     #[test]

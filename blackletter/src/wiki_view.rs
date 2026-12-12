@@ -25,8 +25,8 @@ use blackletter_types::wiki::facets::{
     AttackFilter, CastingBucket, DurationBucket, RangeBucket, Tri,
 };
 use blackletter_types::wiki::{
-    Lens, OwnedIndex, SourceLayer, WikiFilter, WikiIndex, WikiKind, WikiRef, apply_owned,
-    find_entry, parse_dsl, print_filter,
+    Lens, OwnedIndex, SheetContext, SheetLens, SourceLayer, WikiFilter, WikiIndex, WikiKind,
+    WikiRef, apply_owned, find_entry, parse_dsl, print_filter,
 };
 
 use crate::design;
@@ -509,7 +509,15 @@ impl WikiView {
         if self.filter.lens.is_some() && sheet_char.is_none() {
             self.status = Some("owned:/eligible: needs an open character sheet".into());
         }
-        self.hits = apply_owned(&self.index, &self.filter, sheet_char.as_ref());
+        // The hop the lens cannot make from the sheet alone: which
+        // monster rows the sheet's companions stand inside.
+        let ctx = sheet_char.as_ref().map(|c| SheetContext {
+            c,
+            lens: SheetLens {
+                owned_monsters: self.corpus.owned_monsters(c),
+            },
+        });
+        self.hits = apply_owned(&self.index, &self.filter, ctx);
         self.sel = self.sel.min(self.hits.len().saturating_sub(1));
         // The chip panel only repaints when its inputs actually change:
         // ~50 chips cost ~14ms per frame in debug, and typing must not

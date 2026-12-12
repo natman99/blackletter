@@ -26,6 +26,7 @@ use blackletter_types::{
     build::BuildSpec,
     build::execute::{edit_distance, execute_build, spec_from_sheet},
     campaign::CampaignIndex,
+    database::companion::{ActionKind, CommandRule, DatabaseCompanion},
     database::corpus::Corpus,
     database::grants::name_eq,
     database::spell::DatabaseSpell,
@@ -42,7 +43,10 @@ use blackletter_types::{
     },
     spell_slots::{CasterProgression, full_caster_slots, pact_magic},
     wiki::facets::{CastingBucket, casting_bucket},
-    wiki::{OwnedIndex, WikiIndex, WikiKind, apply_owned, find_entry, parse_dsl},
+    wiki::{
+        OwnedIndex, SheetContext, SheetLens, WikiIndex, WikiKind, apply_owned, find_entry,
+        parse_dsl,
+    },
 };
 
 use crate::{query, suite};
@@ -115,6 +119,21 @@ pub struct ConcentrationRequest {
 pub struct CastSequenceRequest {
     #[schemars(description = "the spells cast this turn, in cast order")]
     pub casts: Vec<String>,
+    /// Minions the owner commands this turn (companion index or name).
+    /// A command is an ACTION like any other, and the books disagree on
+    /// which one — the definition row's `command` rule decides.
+    #[serde(default)]
+    #[schemars(
+        description = "minions commanded this turn (companion index or name), e.g. animate-dead-zombie"
+    )]
+    pub commands: Vec<String>,
+    /// Minions brought onto the field this turn: the summon's action
+    /// cost comes from the definition row's `summon.action`.
+    #[serde(default)]
+    #[schemars(
+        description = "minions summoned this turn (companion index or name), e.g. drake-companion"
+    )]
+    pub summons: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -591,7 +610,7 @@ impl RulesTools {
     }
 
     #[tool(
-        description = "Search the D&D 5e rules corpus (SRD + campaign packs) with the wiki filter DSL. Bare words substring-match name/index/description; combine with key: filters. Returns ranked rows {kind, index, name, summary} plus the total match count — feed an index into wiki_show for the full entry."
+        description = "Search the D&D 5e rules corpus (SRD + campaign packs) with the wiki filter DSL. Bare words substring-match name/index/description; combine with key: filters. owned:yes / eligible:yes read the sheet attached with --sheet — including the monsters the sheet's companions stand inside (a thrall row owns the zombie block). Returns ranked rows {kind, index, name, summary} plus the total match count — feed an index into wiki_show for the full entry."
     )]
     fn wiki_query(&self, Parameters(req): Parameters<WikiQueryRequest>) -> CallToolResult {
         match self.wiki_query_value(&req.query, req.limit) {
@@ -688,10 +707,10 @@ impl RulesTools {
     }
 
     #[tool(
-        description = "Check a turn's worth of spell casts for legality (in cast order): one action / one bonus action / one reaction per turn, the bonus-action-spell cantrip rule, long casting times can't share a turn, and which concentration ends up active. Returns legal + problems + notes."
+        description = "Check a turn for legality (in order): one action / one bonus action / one reaction per turn, the bonus-action-spell cantrip rule, long casting times can't share a turn, and which concentration ends up active. Also takes the turn's minion actions — `commands` (companion index/name) and `summons` — and charges each to the action its definition row says (animate dead's command is a bonus action; a drake summon is an action; a familiar needs no action to keep it leashed). A command is not a casting, so it never trips the bonus-action spell rule. Returns legal + problems + notes."
     )]
     fn cast_sequence(&self, Parameters(req): Parameters<CastSequenceRequest>) -> CallToolResult {
-        match self.cast_sequence_value(&req.casts) {
+        match self.cast_sequence_value(&req.casts, &req.commands, &req.summons) {
             Ok(v) => tool_json(v),
             Err(e) => tool_error(e),
         }
@@ -818,13 +837,22 @@ impl RulesTools {
     fn wiki_query_value(&self, text: &str, limit: Option<usize>) -> Result<Value, String> {
         self.refresh_library();
         let filter = parse_dsl(text).map_err(|e| e.message)?;
-        if filter.lens.is_some() {
-            return Err(
-                "owned:/eligible: need an open character sheet — GUI-only lens".to_string(),
-            );
-        }
+        // `owned:` / `eligible:` read the attached sheet. The monster
+        // hop needs the corpus: a companion row on the sheet points at a
+        // monster row, and only the corpus can follow it.
+        let sheet_char = if filter.lens.is_some() {
+            Some(self.sheet()?)
+        } else {
+            None
+        };
+        let ctx = sheet_char.as_ref().map(|c| SheetContext {
+            c,
+            lens: SheetLens {
+                owned_monsters: self.corpus.owned_monsters(c),
+            },
+        });
         let index = self.index.lock().expect("index lock");
-        let hits = apply_owned(&index, &filter, None);
+        let hits = apply_owned(&index, &filter, ctx);
         let cap = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
         let rows: Vec<Value> = hits
             .iter()
@@ -1032,6 +1060,46 @@ impl RulesTools {
         let list: Vec<&str> = near.into_iter().map(|(_, i)| i).collect();
         Err(format!(
             "no spell {want:?}; close candidates: {}",
+            list.join(", ")
+        ))
+    }
+
+    /// Companion definition by index or display name, same resolution
+    /// ladder as `find_spell` (exact index, exact name, one substring,
+    /// then edit-distance candidates).
+    fn find_companion(&self, want: &str) -> Result<&DatabaseCompanion, String> {
+        let lower = want.to_lowercase();
+        if let Some(d) = self.corpus.companions.iter().find(|d| d.index == lower) {
+            return Ok(d);
+        }
+        if let Some(d) = self
+            .corpus
+            .companions
+            .iter()
+            .find(|d| name_eq(&d.name, want))
+        {
+            return Ok(d);
+        }
+        let subs: Vec<&DatabaseCompanion> = self
+            .corpus
+            .companions
+            .iter()
+            .filter(|d| d.index.contains(&lower) || d.name.to_lowercase().contains(&lower))
+            .collect();
+        if subs.len() == 1 {
+            return Ok(subs[0]);
+        }
+        let mut near: Vec<(usize, &str)> = self
+            .corpus
+            .companions
+            .iter()
+            .map(|d| (edit_distance(&lower, &d.index), d.index.as_str()))
+            .collect();
+        near.sort();
+        near.truncate(5);
+        let list: Vec<&str> = near.into_iter().map(|(_, i)| i).collect();
+        Err(format!(
+            "no companion {want:?}; close candidates: {}",
             list.join(", ")
         ))
     }
@@ -1298,9 +1366,14 @@ impl RulesTools {
         }))
     }
 
-    fn cast_sequence_value(&self, casts: &[String]) -> Result<Value, String> {
-        if casts.is_empty() {
-            return Err("casts must list at least one spell".to_string());
+    fn cast_sequence_value(
+        &self,
+        casts: &[String],
+        commands: &[String],
+        summons: &[String],
+    ) -> Result<Value, String> {
+        if casts.is_empty() && commands.is_empty() && summons.is_empty() {
+            return Err("name at least one cast, command, or summon for the turn".to_string());
         }
         let spells: Vec<&DatabaseSpell> = casts
             .iter()
@@ -1326,14 +1399,76 @@ impl RulesTools {
         let bonus = idx(BonusAction);
         let reactions = idx(Reaction);
 
-        if actions.len() >= 2 {
+        // Minion actions ride the same economy: a command or a summon is
+        // an action like any other, and WHICH one is the definition row's
+        // rule (`command` / `summon.action`), never a guess.
+        let commanded: Vec<&DatabaseCompanion> = commands
+            .iter()
+            .map(|c| self.find_companion(c))
+            .collect::<Result<_, _>>()?;
+        let summoned: Vec<&DatabaseCompanion> = summons
+            .iter()
+            .map(|s| self.find_companion(s))
+            .collect::<Result<_, _>>()?;
+        let mut bonus_demands: Vec<String> = bonus
+            .iter()
+            .map(|&i| format!("{} (spell)", spells[i].name))
+            .collect();
+        let mut action_demands: Vec<String> =
+            actions.iter().map(|&i| spells[i].name.clone()).collect();
+        for d in &commanded {
+            match &d.command {
+                CommandRule::BonusActionCommand { range_ft } => bonus_demands.push(format!(
+                    "command {} (one bonus action covers any or all of them within {range_ft} ft.)",
+                    d.name
+                )),
+                CommandRule::LeashAfterOwner => {
+                    bonus_demands.push(format!("direct {} beyond Dodge", d.name));
+                }
+                CommandRule::OwnInitiative => notes.push(format!(
+                    "{} acts on its own initiative — commanding it costs the owner nothing",
+                    d.name
+                )),
+            }
+        }
+        for d in &summoned {
+            let Some(rule) = &d.summon else {
+                notes.push(format!(
+                    "{} has no summon action; it is simply in service",
+                    d.name
+                ));
+                continue;
+            };
+            match rule.action {
+                ActionKind::Action => action_demands.push(format!("summon {}", d.name)),
+                ActionKind::Bonus => bonus_demands.push(format!("summon {}", d.name)),
+                ActionKind::Reaction => {
+                    notes.push(format!("summoning {} needs its trigger (reaction)", d.name))
+                }
+                ActionKind::Special => {
+                    notes.push(format!("summoning {} has a special action cost", d.name))
+                }
+            }
+            if let Some(m) = &rule.meter {
+                notes.push(format!(
+                    "the free summon of {} is gated by the {m} charge",
+                    d.name
+                ));
+            }
+        }
+        if action_demands.len() >= 2 {
             problems.push(format!(
-                "{} one-action casts — one action per turn (barring Action Surge)",
-                actions.len()
+                "{} action-cost demands this turn — one action per turn (barring Action Surge): {}",
+                action_demands.len(),
+                action_demands.join("; ")
             ));
         }
-        if bonus.len() >= 2 {
-            problems.push("two bonus-action casts — one bonus action per turn".to_string());
+        if bonus_demands.len() >= 2 {
+            problems.push(format!(
+                "{} bonus-action demands this turn — one bonus action per turn: {}",
+                bonus_demands.len(),
+                bonus_demands.join("; ")
+            ));
         }
         if bonus.len() == 1 {
             for (i, s) in spells.iter().enumerate() {
@@ -1348,6 +1483,17 @@ impl RulesTools {
                     ));
                 }
             }
+        }
+        // Worth saying out loud, because the shape is easy to get wrong:
+        // the bonus-action SPELL rule restricts spells after a bonus-action
+        // SPELL. A command is not a casting, so commanding a minion next to
+        // a leveled spell is legal — the cost is the bonus action, not a
+        // spell restriction.
+        if !commanded.is_empty() && spells.iter().any(|s| s.level > 0) {
+            notes.push(
+                "a minion command is not a casting, so it never trips the bonus-action spell rule"
+                    .to_string(),
+            );
         }
         if reactions.len() >= 2 {
             problems.push(
@@ -1385,6 +1531,8 @@ impl RulesTools {
         Ok(json!({
             "legal": problems.is_empty(),
             "casts": spells.iter().map(|s| json!({"name": s.name, "casting_time": s.casting_time, "level": s.level})).collect::<Vec<_>>(),
+            "commands": commanded.iter().map(|d| json!({"name": d.name, "command_rule": format!("{:?}", d.command)})).collect::<Vec<_>>(),
+            "summons": summoned.iter().map(|d| json!({"name": d.name, "summon_action": d.summon.as_ref().map(|s| format!("{:?}", s.action))})).collect::<Vec<_>>(),
             "problems": problems,
             "notes": notes,
             "concentration_after": active,
@@ -1502,7 +1650,8 @@ fn tool_error(msg: impl Into<String>) -> CallToolResult {
                     (indexes are canonical slugs like 'fire-bolt'; display names have spaces). \
                     lookup finds fuzzy names across all tables; spells lists a class's spell \
                     list; skills lists a class's proficiency prompts. The decidable-rules tools: \
-                    cast_sequence checks a turn's cast order for legality, concentration_check \
+                    cast_sequence checks a turn's cast order for legality (spells plus any minion \
+                    command or summon), concentration_check \
                     answers whether a cast breaks concentration, slot_table gives a class's slots \
                     at a level, and slot_status/can_cast/companion_status answer about the attached \
                     sheet (server started with --sheet). house_rules lists campaign \
@@ -1720,10 +1869,13 @@ mod tests {
     }
 
     #[test]
-    fn wiki_query_rejects_sheet_lenses() {
+    fn wiki_query_needs_an_attached_sheet_for_its_lenses() {
+        // The lens is no longer GUI-only: with `--sheet` attached,
+        // `owned:yes` answers headlessly. With no sheet, it says which
+        // flag to pass rather than guessing.
         let t = tools();
         let e = t.wiki_query_value("owned:yes", None).unwrap_err();
-        assert!(e.contains("GUI-only"), "{e}");
+        assert!(e.contains("--sheet"), "{e}");
     }
 
     #[test]
@@ -1763,17 +1915,17 @@ mod tests {
         let t = tools();
         // Bonus-action spell + leveled spell: the classic illegal pair.
         let v = t
-            .cast_sequence_value(&["healing word".into(), "fireball".into()])
+            .cast_sequence_value(&["healing word".into(), "fireball".into()], &[], &[])
             .unwrap();
         assert_eq!(v["legal"], false, "{v}");
         // Bonus-action spell + cantrip: legal.
         let v = t
-            .cast_sequence_value(&["healing word".into(), "fire bolt".into()])
+            .cast_sequence_value(&["healing word".into(), "fire bolt".into()], &[], &[])
             .unwrap();
         assert_eq!(v["legal"], true, "{v}");
         // Reaction + action: legal, with the trigger note.
         let v = t
-            .cast_sequence_value(&["shield".into(), "fireball".into()])
+            .cast_sequence_value(&["shield".into(), "fireball".into()], &[], &[])
             .unwrap();
         assert_eq!(v["legal"], true, "{v}");
         assert!(
@@ -1791,7 +1943,7 @@ mod tests {
             ["fireball".to_string(), "fireball".to_string()],
             ["identify".to_string(), "fire bolt".to_string()],
         ] {
-            let v = t.cast_sequence_value(&pair).unwrap();
+            let v = t.cast_sequence_value(&pair, &[], &[]).unwrap();
             assert_eq!(v["legal"], false, "{pair:?} -> {v}");
         }
     }
@@ -1800,7 +1952,7 @@ mod tests {
     fn cast_sequence_tracks_the_concentration_chain() {
         let t = tools();
         let v = t
-            .cast_sequence_value(&["hypnotic pattern".into(), "web".into()])
+            .cast_sequence_value(&["hypnotic pattern".into(), "web".into()], &[], &[])
             .unwrap();
         assert_eq!(v["concentration_after"], "Web");
         assert!(
@@ -1812,9 +1964,136 @@ mod tests {
         );
         // A non-concentration cast never ends the chain.
         let v = t
-            .cast_sequence_value(&["hypnotic pattern".into(), "shield".into()])
+            .cast_sequence_value(&["hypnotic pattern".into(), "shield".into()], &[], &[])
             .unwrap();
         assert_eq!(v["concentration_after"], "Hypnotic Pattern");
+    }
+
+    /// Minion rows for the turn-legality tests: three command economies in
+    /// one corpus — a thrall whose command is a bonus action, a drake
+    /// summoned with an action, and a familiar that needs no action to keep
+    /// leashed. The pack's real rows carry the same rules; these are the
+    /// minimal shape so the test doesn't depend on a pack.
+    fn with_minion_rows(t: &mut RulesTools) {
+        let mut corpus = (*t.corpus).clone();
+        for row in [
+            r#"{"index":"gym-zombie","name":"Gym Zombie","spell":"animate-dead","max_count":4,"command":{"BonusActionCommand":{"range_ft":60}}}"#,
+            r#"{"index":"gym-drake","name":"Gym Drake","command":"LeashAfterOwner","summon":{"action":"Action","range_ft":30,"meter":"Summon Drake"}}"#,
+            r#"{"index":"gym-im","name":"Gym Imp","command":"OwnInitiative","cannot_attack":true}"#,
+        ] {
+            corpus.companions.push(serde_json::from_str(row).unwrap());
+        }
+        // Rows appended after load stay invisible to every index-backed
+        // lookup until the maps are rebuilt.
+        corpus.build_indexes();
+        t.corpus = Arc::new(corpus);
+    }
+
+    #[test]
+    fn a_minion_command_costs_the_bonus_action() {
+        let mut t = tools();
+        with_minion_rows(&mut t);
+        // Animate dead's command is a bonus action, so it collides with a
+        // bonus-action spell.
+        let v = t
+            .cast_sequence_value(&["healing word".into()], &["gym-zombie".into()], &[])
+            .unwrap();
+        assert_eq!(v["legal"], false, "{v}");
+        assert!(
+            v["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p.as_str().unwrap().contains("bonus-action demands")),
+            "{v}"
+        );
+        // One bonus action commands a whole horde, but two DIFFERENT
+        // minions each demanding one is two bonus actions.
+        let v = t
+            .cast_sequence_value(&[], &["gym-zombie".into(), "gym-drake".into()], &[])
+            .unwrap();
+        assert_eq!(v["legal"], false, "{v}");
+    }
+
+    #[test]
+    fn a_command_is_not_a_casting() {
+        let mut t = tools();
+        with_minion_rows(&mut t);
+        // The bonus-action SPELL rule restricts spells after a bonus-action
+        // SPELL. A command is not a casting, so a leveled spell plus a
+        // thrall command is a legal turn.
+        let v = t
+            .cast_sequence_value(&["fireball".into()], &["gym-zombie".into()], &[])
+            .unwrap();
+        assert_eq!(v["legal"], true, "{v}");
+        assert!(
+            v["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n.as_str().unwrap().contains("not a casting")),
+            "{v}"
+        );
+    }
+
+    #[test]
+    fn summoning_a_minion_costs_the_action_its_row_says() {
+        let mut t = tools();
+        with_minion_rows(&mut t);
+        // The drake's summon is an action, so it competes with an action spell.
+        let v = t
+            .cast_sequence_value(&["fireball".into()], &[], &["gym-drake".into()])
+            .unwrap();
+        assert_eq!(v["legal"], false, "{v}");
+        // Alone it is legal, and the free summon rides the meter.
+        let v = t
+            .cast_sequence_value(&[], &[], &["gym-drake".into()])
+            .unwrap();
+        assert_eq!(v["legal"], true, "{v}");
+        assert!(
+            v["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n.as_str().unwrap().contains("Summon Drake")),
+            "{v}"
+        );
+    }
+
+    #[test]
+    fn a_minion_on_its_own_initiative_costs_the_owner_nothing() {
+        let mut t = tools();
+        with_minion_rows(&mut t);
+        let v = t
+            .cast_sequence_value(&["fireball".into()], &["gym-im".into()], &[])
+            .unwrap();
+        assert_eq!(v["legal"], true, "{v}");
+        assert!(
+            v["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n.as_str().unwrap().contains("own initiative")),
+            "{v}"
+        );
+    }
+
+    #[test]
+    fn a_minion_name_resolves_fuzzily_and_says_so_when_it_cannot() {
+        let mut t = tools();
+        with_minion_rows(&mut t);
+        // The same resolution ladder as spells: a partial name is enough
+        // when only one row contains it.
+        let v = t
+            .cast_sequence_value(&[], &["gym-zombi".into()], &[])
+            .unwrap();
+        assert_eq!(v["commands"][0]["name"], "Gym Zombie", "{v}");
+        // And a name that matches nothing names the near misses rather
+        // than silently picking one.
+        let e = t
+            .cast_sequence_value(&[], &["gym-golem".into()], &[])
+            .unwrap_err();
+        assert!(e.contains("gym-zombie") && e.contains("gym-drake"), "{e}");
     }
 
     #[test]
@@ -2015,7 +2294,7 @@ mod tests {
         // bonus-action-spell rule bites: shield is no longer a cantrip.
         let t = tools();
         let base = t
-            .cast_sequence_value(&["fireball".into(), "shield".into()])
+            .cast_sequence_value(&["fireball".into(), "shield".into()], &[], &[])
             .unwrap();
         assert_eq!(base["legal"], true, "{base}");
         let f = override_file(
@@ -2024,7 +2303,7 @@ mod tests {
         );
         let t = RulesTools::new(&[], &[f], None, None, None).unwrap();
         let v = t
-            .cast_sequence_value(&["fireball".into(), "shield".into()])
+            .cast_sequence_value(&["fireball".into(), "shield".into()], &[], &[])
             .unwrap();
         assert_eq!(v["legal"], false, "{v}");
         assert!(

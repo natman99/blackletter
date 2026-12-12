@@ -958,7 +958,10 @@ mod campaign_rows {
                     lens: Some(Lens::Owned),
                     ..Default::default()
                 },
-                Some(&sheet),
+                Some(super::super::lens::SheetContext {
+                    c: &sheet,
+                    lens: super::super::lens::SheetLens::default(),
+                }),
             )
             .iter()
             .any(|&i| ix.row(i).id.layer == SourceLayer::Campaign)
@@ -968,7 +971,10 @@ mod campaign_rows {
             wash.entry.name(),
             &wash.facets,
             Lens::Eligible,
-            &sheet,
+            &super::super::lens::SheetContext {
+                c: &sheet,
+                lens: super::super::lens::SheetLens::default(),
+            },
         ));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1148,10 +1154,17 @@ mod tests {
             lens: Some(super::super::lens::Lens::Eligible),
             ..Default::default()
         };
-        let hits: Vec<String> = apply(&ix, &f, Some(&wiz))
-            .iter()
-            .map(|&i| name_of(i))
-            .collect();
+        let hits: Vec<String> = apply(
+            &ix,
+            &f,
+            Some(super::super::lens::SheetContext {
+                c: &wiz,
+                lens: super::super::lens::SheetLens::default(),
+            }),
+        )
+        .iter()
+        .map(|&i| name_of(i))
+        .collect();
         assert!(
             hits.contains(&"Fireball".to_string()),
             "3rd-level wizard spell"
@@ -1159,10 +1172,17 @@ mod tests {
         assert!(!hits.contains(&"Cure Wounds".to_string()), "cleric list");
         assert!(!hits.contains(&"Wish".to_string()), "9th level, no slots");
         f.lens = Some(super::super::lens::Lens::Owned);
-        let hits: Vec<String> = apply(&ix, &f, Some(&wiz))
-            .iter()
-            .map(|&i| name_of(i))
-            .collect();
+        let hits: Vec<String> = apply(
+            &ix,
+            &f,
+            Some(super::super::lens::SheetContext {
+                c: &wiz,
+                lens: super::super::lens::SheetLens::default(),
+            }),
+        )
+        .iter()
+        .map(|&i| name_of(i))
+        .collect();
         assert_eq!(hits, vec!["Acid Arrow".to_string()]);
         // A lens with no character in hand matches nothing (the caller
         // explains why; the filter never guesses).

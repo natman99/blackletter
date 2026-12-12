@@ -15,4 +15,4 @@ pub use entry::{SourceLayer, WikiEntry, WikiId, WikiKind, WikiRef};
 pub use facets::FacetBag;
 pub use filter::{FacetQuery, WikiFilter, apply, apply_owned};
 pub use index::{OwnedIndex, OwnedRow, WikiIndex, WikiRow, find_entry};
-pub use lens::Lens;
+pub use lens::{Lens, SheetContext, SheetLens};

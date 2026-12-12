@@ -11,7 +11,6 @@ use super::{
     index::{OwnedIndex, WikiIndex},
     lens::Lens,
 };
-use crate::sheet::Character;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FacetQuery {
@@ -79,17 +78,21 @@ impl WikiFilter {
 /// Rows matching `f`, best-rank first (stable within rank). `sheet`
 /// answers the sheet-aware lenses; a lens with no sheet = no hits.
 #[must_use]
-pub fn apply(index: &WikiIndex<'_>, f: &WikiFilter, sheet: Option<&Character>) -> Vec<usize> {
+pub fn apply(
+    index: &WikiIndex<'_>,
+    f: &WikiFilter,
+    sheet: Option<super::lens::SheetContext<'_>>,
+) -> Vec<usize> {
     let mut hits: Vec<usize> = Vec::new();
     for (i, row) in index.rows().iter().enumerate() {
         if !matches_parts(row.id.kind, &row.hay, &row.facets, f) {
             continue;
         }
         if let Some(lens) = f.lens {
-            let Some(c) = sheet else {
+            let Some(ctx) = &sheet else {
                 return Vec::new();
             };
-            if !super::lens::lens_matches(&row.id, row.entry.name(), &row.facets, lens, c) {
+            if !super::lens::lens_matches(&row.id, row.entry.name(), &row.facets, lens, ctx) {
                 continue;
             }
         }
@@ -104,17 +107,21 @@ pub fn apply(index: &WikiIndex<'_>, f: &WikiFilter, sheet: Option<&Character>) -
 
 /// [`apply`] over the owned index (the GUI's copy).
 #[must_use]
-pub fn apply_owned(index: &OwnedIndex, f: &WikiFilter, sheet: Option<&Character>) -> Vec<usize> {
+pub fn apply_owned(
+    index: &OwnedIndex,
+    f: &WikiFilter,
+    sheet: Option<super::lens::SheetContext<'_>>,
+) -> Vec<usize> {
     let mut hits: Vec<usize> = Vec::new();
     for (i, row) in index.rows().iter().enumerate() {
         if !matches_parts(row.id.kind, &row.hay, &row.facets, f) {
             continue;
         }
         if let Some(lens) = f.lens {
-            let Some(c) = sheet else {
+            let Some(ctx) = &sheet else {
                 return Vec::new();
             };
-            if !super::lens::lens_matches(&row.id, &row.name, &row.facets, lens, c) {
+            if !super::lens::lens_matches(&row.id, &row.name, &row.facets, lens, ctx) {
                 continue;
             }
         }
