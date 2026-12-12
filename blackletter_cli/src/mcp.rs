@@ -654,6 +654,16 @@ impl RulesTools {
     }
 
     #[tool(
+        description = "Every companion/minion on the attached sheet with its DERIVED numbers recomputed from the corpus: AC, current/max hit points, speeds (walk/fly/swim/climb), size, creature type (a familiar is a celestial/fey/fiend, not a beast), saves, skills, passive Perception, damage and condition immunities, darkvision, what grants it (class feature or spell), whether it is on the field, its command rule (whose initiative, whether a bonus action is needed), its companion-scoped meters, and the actions it has at the owner's current level (a familiar has none — it can't attack; a monster-backed minion plays its monster block). Requires --sheet."
+    )]
+    fn companion_status(&self) -> CallToolResult {
+        match self.companion_status_value() {
+            Ok(v) => tool_json(v),
+            Err(e) => tool_error(e),
+        }
+    }
+
+    #[tool(
         description = "Decide whether the attached sheet can cast a spell RIGHT NOW: known/prepared, slot availability at each castable level, concentration conflict with whatever is active, condition blockers, material cost. Answers with reasons, not vibes. Requires --sheet."
     )]
     fn can_cast(&self, Parameters(req): Parameters<SpellRequest>) -> CallToolResult {
@@ -1085,6 +1095,105 @@ impl RulesTools {
         }))
     }
 
+    fn companion_status_value(&self) -> Result<Value, String> {
+        let c = self.sheet()?;
+        let out: Vec<Value> = c
+            .companions
+            .companions
+            .iter()
+            .map(|companion| {
+                let def = self.corpus.companion(&companion.index).ok_or(format!(
+                    "no companion definition row for {:?}",
+                    companion.index
+                ))?;
+                let stats = blackletter_types::sheet::companion::CompanionStats::compute(
+                    &self.corpus,
+                    def,
+                    companion,
+                    &c,
+                );
+                let actions: Vec<Value> = blackletter_types::sheet::companion::actions_available(
+                    &self.corpus,
+                    def,
+                    companion,
+                    &c,
+                )
+                .iter()
+                .map(|a| {
+                    json!({
+                        "name": a.name,
+                        "kind": format!("{:?}", a.kind),
+                        "meter": a.meter,
+                        "damage": a.damage.iter().map(|d| json!({
+                            "dice": d.dice,
+                            "type": d.damage_type,
+                            "healing": d.healing,
+                        })).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+                let meters: Vec<Value> = companion
+                    .meters
+                    .meters
+                    .values()
+                    .map(|m| {
+                        json!({
+                            "meter": m.name,
+                            "total": m.slot_number,
+                            "spent": m.spent,
+                            "remaining": m.slot_number.saturating_sub(m.spent),
+                        })
+                    })
+                    .collect();
+                Ok(json!({
+                    "index": companion.index,
+                    "name": companion.name,
+                    "granted_by": match &companion.spell {
+                        Some(s) => format!("spell {s}"),
+                        None => format!("{} class feature", def.class.name),
+                    },
+                    "summoned": companion.summoned,
+                    "command": format!("{:?}", def.command),
+                    "summon_rule": def.summon.as_ref().map(|s| json!({
+                        "action": format!("{:?}", s.action),
+                        "range_ft": s.range_ft,
+                        "meter": s.meter,
+                        "slot_override": s.slot_override,
+                        "recreate_on_long_rest": s.recreate_on_long_rest,
+                    })),
+                    "ac": stats.ac,
+                    "hp_current": stats.hp_current,
+                    "hp_max": stats.hp_max,
+                    "damage_taken": companion.damage_taken,
+                    "speed": stats.speed,
+                    "fly": stats.fly,
+                    "swim": stats.swim,
+                    "climb": stats.climb,
+                    "size": stats.size,
+                    "creature_type": stats.creature_type,
+                    "spirit_type": companion.spirit_type,
+                    "primal_bond": stats.primal_bond,
+                    "proficiency_bonus": stats.pb,
+                    "saves": stats.saves.iter()
+                        .map(|(s, v)| format!("{s:?} {v:+}")).collect::<Vec<_>>(),
+                    "skills": stats.skills.iter()
+                        .map(|(s, v)| format!("{s:?} {v:+}")).collect::<Vec<_>>(),
+                    "passive_perception": stats.passive_perception,
+                    "darkvision_ft": stats.darkvision_ft,
+                    "damage_immunities": stats.damage_immunities.iter()
+                        .map(|d| format!("{d:?}")).collect::<Vec<_>>(),
+                    "condition_immunities": stats.condition_immunities.iter()
+                        .map(|d| format!("{d:?}")).collect::<Vec<_>>(),
+                    "meters": meters,
+                    "actions": actions,
+                    "traits": def.traits.iter()
+                        .map(|t| json!({"name": t.name, "desc": t.desc})).collect::<Vec<_>>(),
+                }))
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(json!({ "name": c.name, "companions": out }))
+    }
+
     fn can_cast_value(&self, want: &str) -> Result<Value, String> {
         let c = self.sheet()?;
         let sp = c
@@ -1388,8 +1497,8 @@ fn tool_error(msg: impl Into<String>) -> CallToolResult {
                     list; skills lists a class's proficiency prompts. The decidable-rules tools: \
                     cast_sequence checks a turn's cast order for legality, concentration_check \
                     answers whether a cast breaks concentration, slot_table gives a class's slots \
-                    at a level, and slot_status/can_cast answer about the attached sheet \
-                    (server started with --sheet). house_rules lists campaign \
+                    at a level, and slot_status/can_cast/companion_status answer about the attached \
+                    sheet (server started with --sheet). house_rules lists campaign \
                     house rules (override files folded over the corpus, with citations) — \
                     corpus answers already use the ruled values. campaign_query/campaign_show \
                     reach the GM's campaign-notes vault (Shale index) when the server runs with \
