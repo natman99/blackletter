@@ -6,3 +6,7 @@ ataxia_agent/.env
 .*.txt
 .worktrees/
 /*.json
+
+# throwaway build output and stale logs, kept out of the repo root
+scratch/*
+!scratch/README.md
