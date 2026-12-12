@@ -80,11 +80,20 @@ forgo-an-attack rule). The pack row also went back to the SRD's name —
 "Pact of the Chain", with `parent: Pact Boon` carrying the subfeature link
 instead of a name prefix.
 
-Still open in Phase 2: animate dead (the *count* of thralls is a
-slot-spend runtime fact — one row per type would misreport how many the
-character controls) and conjure/summon spells (concentration and
-duration are runtime state, not sheet state). Both need the
-slot-spend/duration primitive, not more pack rows.
+Phase 2's slot-spend/count piece is in (engine 219d91d, corpus bca1093):
+`cast_minion_spell` spends one slot per creature (animate dead picks "a
+pile of bones or a corpse" — one casting per corpse), `release_minion`
+shrinks the horde, `reassert_control` is the SRD's maintenance casting, and
+the cap (`max_count`, enforced across every minion the same spell granted)
+is what stops the fifth thrall. `refresh_companions` reads the sheet's
+concentration, so a broken concentration empties a summoning. CommandRule
+gained `BonusActionCommand { range_ft }` for animate dead's control.
+
+Still open: group summons (conjure minor elementals is ONE casting for a
+whole group, so its rows need a per-casting flag rather than the
+one-slot-per-creature rule), and animate dead's 24-hour control window is
+a campaign fact — the sheet has no clock, so the engine records the
+control and the re-casting, not the deadline.
 
 One design change from the plan, made while writing the tests: the sheet stores
 `damage_taken`, not `hp_current`. Current hit points are derived as
