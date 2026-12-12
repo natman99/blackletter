@@ -1185,12 +1185,10 @@ pub(crate) fn language_slots(corpus: &Corpus, spec: &BuildSpec) -> anyhow::Resul
     }
     if let Some(want) = &spec.subrace {
         let s = find_row(&corpus.subraces, "subrace", want, |s| &s.index, |s| &s.name)?;
-        // SCAG mountain dwarf carries its extra language as the SUBRACE
-        // row's own language_options; the PHB elf carries it as the
-        // "Extra Language" trait. Both grant one.
-        if let Some(opts) = &s.language_options {
-            push_opts(&mut slots, format!("subrace {}", s.name), opts);
-        } else if s.racial_traits.iter().any(|t| t.index == "extra-language") {
+        // The 2014 shape is the "Extra Language" TRAIT (high elf); a
+        // subrace row carries no language choice of its own (SCAG
+        // mountain dwarf grants armour training, not a language).
+        if s.racial_traits.iter().any(|t| t.index == "extra-language") {
             slots.push(LangSlot {
                 source: format!("subrace {}", s.name),
                 choose: 1,
