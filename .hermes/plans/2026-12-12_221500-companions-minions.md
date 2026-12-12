@@ -1,0 +1,159 @@
+# Companions & Minions — Implementation Plan
+
+> **For Hermes:** implement directly (this session holds the design context); commit per task.
+
+**Goal:** model owner-linked creatures (drake companion, steel defender, later familiars/beast companions/thralls) as first-class sheet entities with owner-derived stats, mutable HP, and typed command economy.
+
+**Architecture:** a companion is *derived stats + stored state*. The definition lives in a new corpus table (`5e-SRD-Companions.json`) whose AC/HP/to-hit values are formulas over the owner (level, PB, ability mods, spell save DC). The sheet stores only identity + HP + meters + summon state; everything else recomputes at query time, exactly like `Modifiers` treats expertise/senses. Grants ride the existing feature-effect pipeline via a new `Effect::Companion { index }`, refreshed/pruned on level change the way `refresh_racial_trait_grants` / `prune_grant_meters` already work.
+
+**Tech stack:** Rust 2024 (no `unsafe`), strict 2014 rules, serde/schemars opt-in features, existing pack-merge + expect-suite machinery.
+
+## Decisions (user-approved 2026-12-12)
+
+1. **Vendor `5e-SRD-Monsters.json`** into `srd/2014/en/` (CC-BY; 334 rows, 1.34 MB) — unlocks SRD-backed minions and later DM-side monsters.
+2. **Companion HP is mutable sheet state** (damage/death/revive are real).
+3. **First slice = engine core + executor grants + expect pins.** GUI rows, MCP tools, dungeon tokens are follow-ups (Phase 3).
+
+## Rules sources (verified, cite in rows)
+
+- **Steel Defender** — TCE p.19 (`url: "tce:p19"`): Medium construct; AC 15; HP 2 + Int mod + 5×artificer level (d8s = level); Speed 40; 14/12/14/4/10/6; saves Dex +1+PB, Con +2+PB; skills Athletics +2+PB, Perception +0+PB×2; immune poison; immune charmed/exhaustion/poisoned; darkvision 60, passive Perception 10+PB×2; PB = owner's; Vigilant (can't be surprised); Actions: Force-Empowered Rend (owner's spell attack mod to hit, 1d8+PB force), Repair 3/day (2d8+PB, self or construct/object ≤5 ft); Reaction: Deflect Attack. Economy: shares owner initiative, acts immediately after owner; only Dodge unless owner spends a bonus action; free actions while owner incapacitated. Mending heals 2d6; death within 1 hour → action + smith's tools + expend a 1st+ slot → returns after 1 minute at full HP. New defender at end of a long rest (smith's tools); old one perishes; perishes if owner dies.
+- **Drake Companion** — Fizban's Treasury of Dragons (`url: "fiz:p16"`; NOT in TCE): Small dragon; AC 14+PB; HP 5 + 5×ranger level (d10s = level); Speed 40 (fly = walk at drakewarden 7, size grows to Medium, mountable); 16/12/15/8/14/8; saves Dex +1+PB, Wis +2+PB; immunity by Draconic Essence (acid/cold/fire/lightning/poison, chosen at summon); darkvision 60, passive Perception 12; speaks Draconic; PB = owner's. Bite +3+PB, 1d6+PB piercing (+1d6 essence at 7). Reaction Infused Strikes: +1d6 essence when a visible creature within 30 ft hits a target. Summon: action, ≤30 ft, 1/long rest unless a 1st+ slot is spent; lasts until 0 HP / re-summon / owner death. Drake's Breath (drakewarden 11): 30-ft cone 8d6 (10d6 at 15), Dex save vs owner's spell save DC, 1/long rest unless a 3rd+ slot.
+- Same leash wording covers beast-master companions (PHB/TCE p.61) and find familiar — the `CommandRule` below is not drake-specific.
+
+---
+
+## Phase 0 — vendor the SRD monster table
+
+### Task 0.1: copy the file
+```bash
+cp 5e-database/src/2014/en/5e-SRD-Monsters.json srd/2014/en/
+```
+Verify: `python3 -c "import json;print(len(json.load(open('srd/2014/en/5e-SRD-Monsters.json'))))"` → `334`.
+
+### Task 0.2: `DatabaseMonster` mirror
+Create `blackletter_types/src/database/monster.rs` — faithful raw mirror (strings for size/type/alignment so a corpus quirk never fails the load, `#[serde(default)]` everywhere, serde/schemars gated like `database/item.rs`). Fields needed now: `index, name, size, r#type, alignment, armor_class (Vec<{type,value}>), hit_points, hit_dice, speed (BTreeMap<String,String>), strength..charisma, proficiencies (Vec<{value, proficiency: Reference}>), damage_{vulnerabilities,resistances,immunities}, condition_immunities, senses (BTreeMap<String,String>), languages, challenge_rating, proficiency_bonus, traits/actions/reactions (Vec<{name,desc,attack_bonus,damage}>), url`.
+Register: `blackletter_types/src/database/mod.rs` (`pub mod monster;`), `Corpus.monsters: Vec<DatabaseMonster>`, read in `Corpus::load`, `merge_by_index` in `merge_dir`, index in `build_indexes`, accessor `Corpus::monster(index)`.
+
+### Task 0.3: test
+In `blackletter_types/src/database/corpus.rs` tests: extend `corpus_loads_all_tables` with `assert!(c.monsters.len() > 300)` and add `monster("wolf")` resolving with AC 13 / 11 HP.
+Run: `cargo test -p blackletter_types --features serde,schema,rhai` → all ok.
+Commit: `feat(corpus): vendor SRD monsters table`.
+
+---
+
+## Phase 1 — companion core (engine + pins)
+
+### Task 1.1: formula type
+`blackletter_types/src/database/companion.rs`:
+```rust
+pub enum StatTerm {
+    Flat(i64),
+    OwnerLevel { per: i64 },     // 5 * ranger level
+    OwnerProficiency,            // PB
+    OwnerAbility(Score),         // Int mod for the defender's HP
+    OwnerSpellSaveDc,
+    OwnerSpellAttack,
+}
+pub type StatFormula = Vec<StatTerm>;   // summed; empty = 0
+```
+plus `pub fn eval(formula: &StatFormula, owner: &Character) -> i64` (uses the owner's existing PB / ability-modifier / spell-save-DC helpers — confirm exact names in `sheet/mod.rs` before writing).
+Test: drake AC formula `[Flat(14), OwnerProficiency]` at level 8 (PB +3) = 17; drake HP `[Flat(5), OwnerLevel{per:5}]` at 8 = 45; defender HP `[Flat(2), OwnerAbility(Int), OwnerLevel{per:5}]` at 20 with Int 20 = 112.
+
+### Task 1.2: definition row
+Same file — `DatabaseCompanion`:
+```rust
+pub struct DatabaseCompanion {
+    pub index: String, pub name: String,
+    pub class: Reference, pub level: i64, pub url: String,
+    pub size: String, pub creature_type: String,
+    pub ac: StatFormula, pub hp: StatFormula,
+    pub speed: i64, pub fly_at_level: Option<i64>, pub grows_at_level: Option<i64>,
+    pub ability_scores: [i64; 6],           // str,dex,con,int,wis,cha
+    pub saves: Vec<CompanionBonus>,         // {Score, base, plus_pb}
+    pub skills: Vec<CompanionBonus>,        // {Skill, base, pb_multiple}
+    pub damage_immunities: Vec<DamageType>,
+    pub essence_determines_immunity: bool,
+    pub condition_immunities: Vec<ConditionKind>,
+    pub darkvision_ft: i64, pub passive_perception: StatFormula,
+    pub languages: Vec<String>,
+    pub traits: Vec<CompanionTrait>,        // {name, desc, Vigilant flag}
+    pub actions: Vec<CompanionAction>,      // {name, kind, to_hit: Option<StatFormula>, damage: Option<DamageFormula>, desc}
+    pub reactions: Vec<CompanionAction>,
+    pub command: CommandRule,               // LeashAfterOwner { .. } | OwnInitiative
+    pub summon: Option<SummonRule>,         // {action, limit_meter, slot_override}
+    pub meters: Vec<Meter>,                 // companion-scoped resources (summon 1/LR, Repair 3/day)
+}
+```
+Wire into `Corpus` (field, load, merge, index, accessor) exactly as Task 0.2 did for monsters. `check --pack` must accept the new file (`blackletter_cli` check table list).
+
+### Task 1.3: sheet state
+`blackletter_types/src/sheet/companion.rs`:
+```rust
+pub struct Companion {
+    pub index: String, pub name: String, pub owner_class_pos: usize,
+    pub essence: Option<DamageType>,
+    pub hp_current: i64,
+    pub summoned: bool,
+    pub meters: Meters,
+}
+pub struct Companions { pub inner: Vec<Companion> }
+pub struct CompanionStats {   // computed, never stored
+    pub ac: i64, pub hp_max: i64, pub speed: i64, pub fly: Option<i64>,
+    pub ability_scores: AbilityScores, pub saves: BTreeMap<Score, i64>,
+    pub skills: BTreeMap<Skill, i64>, pub passive_perception: i64,
+    pub pb: i64,
+}
+impl CompanionStats { pub fn from_def(def: &DatabaseCompanion, c: &Companion, owner: &Character) -> Self }
+```
+`Character.companions: Companions` with `#[serde(default)]` (old sheets keep loading).
+**Ripple (known trap):** `blackletter_scripting/src/lib.rs:100` and `:207` destructure `Character` exhaustively — add `companions: _` to both patterns and `companions: Default::default()` to the rebuild initializer.
+
+### Task 1.4: grant effect
+`blackletter_types/src/sheet/feature/mod.rs`: `Effect::Companion { index: String }`.
+`blackletter_types/src/build/mod.rs` (or wherever `refresh_racial_trait_grants` lives): `refresh_companion_grants(corpus, &mut character)` — for every granted feature carrying `Effect::Companion`, ensure exactly one `Companion` exists (idempotent, seed `hp_current = hp_max`, `summoned` per `SummonRule`), and prune companions whose granting feature is no longer granted (level-down), mirroring `prune_grant_meters`. Call it after EVERY level-up path: batch executor AND GUI `sheet_view` level-up (same call sites as `refresh_racial_trait_grants`).
+
+### Task 1.5: pack rows (private corpus repo `~/Documents/Coding/blackletter-corpus/corpus/`)
+Create `5e-SRD-Companions.json` with `drake-companion` and `steel-defender` rows carrying the stat blocks above (citations `fiz:p16` / `tce:p19`). Patch the existing feature rows' `effects`:
+- `drake-companion` → `[{"Companion":"drake-companion"}]`
+- `steel-defender` → `[{"Companion":"steel-defender"}]`
+- `drake-s-breath` → `[{"Meter":{...1/long rest...}}]` (owner-scoped; existing meter machinery)
+- `bond-of-fang-and-scale` → prose stays; the row's level 7 is what `fly_at_level`/`grows_at_level` encode on the companion row.
+Verify with `blackletter_cli check --pack ~/.config/blackletter/corpus` → merges clean.
+
+### Task 1.6: expect pin
+`blackletter_types/src/build/expect.rs`: `Expect.companions: BTreeMap<String, CompanionExpect>` (`{ac, hp_max, meters}` subset check, `#[serde(default)]` + skipped when empty so the other 158 expects don't churn). Snapshot writer emits it.
+Regenerate for the two flagship specs:
+```bash
+target/debug/blackletter_cli build ~/.config/blackletter/specs/rnd_17_ranger-drakewarden_spec.json --write-expect --pack ~/.config/blackletter/corpus --pack ~/Documents/Campaign/corpus --seed 42
+target/debug/blackletter_cli build ~/.config/blackletter/specs/web_battlesmith_spec.json --write-expect ...
+```
+Expected pins: drakewarden 8 → ac 17, hp_max 45; battlesmith 20 → ac 15, hp_max 112, Repair 3.
+
+### Task 1.7: engine tests
+- `drake_companion_stats_scale_with_owner_level` (level 8 vs 20: AC 17→20, HP 45→105).
+- `steel_defender_hp_uses_owner_int_and_level` (Int 20, level 20 → 112).
+- `companion_grant_refresh_prunes_on_level_down` (level-down removes the companion; level-up restores it, HP re-seeded).
+- `companion_hp_survives_round_trip` (serde round trip keeps hp_current; derived stats do not get stored).
+
+### Task 1.8: gates + commits
+```bash
+cargo fmt && cargo test --workspace --features blackletter_types/serde,blackletter_types/schema,blackletter_types/rhai
+cargo clippy --workspace --all-targets --features blackletter_types/serde,blackletter_types/schema,blackletter_types/rhai   # baseline 49 warnings
+target/debug/blackletter_cli build ~/.config/blackletter/specs --suite --coverage --pack ~/.config/blackletter/corpus --pack ~/Documents/Campaign/corpus --seed 42
+```
+Engine commit `feat(sheet): owner-linked companions with derived stat blocks`; corpus commit for the pack rows + regenerated expects. Update skill `references/subclass-test-coverage.md`.
+
+---
+
+## Phase 2 (next) — monster-backed minions
+`Companion.stat_block: Own | Monster(index)`; find familiar (beast CR ≤ 1 choice), TCE Beast Master's Companion (wolf/spider/etc. + the p.61 optional features), animate dead (zombie/skeleton, thrall command rules), conjure/summon spells (duration + concentration gates). Reuses `CommandRule` + meters.
+
+## Phase 3 (later) — surfaces
+Sheet tab rows (Companions group with HP pips + meters), MCP `companion_status` + turn-legality in `cast_sequence` (bonus-action command vs bonus-action spell), dungeon-tracker tokens linked to the owner, wiki `owned:yes` lens inclusion.
+
+## Risks / notes
+- `Character` field ripple into `blackletter_scripting` (two destructures + one rebuild init).
+- Keep the companions pin empty-skipped or all 160 expects churn.
+- Essence is a *runtime* summon choice, not a build choice — do not add a spec field for it.
+- Infusions stay out of scope (noted, not modeled).
+- The drake's summon limit ("1/long rest unless a 1st+ slot") is a meter plus a documented slot-spend override; the engine has no slot-spend-as-resource primitive yet — model the meter now, note the override in `desc`.

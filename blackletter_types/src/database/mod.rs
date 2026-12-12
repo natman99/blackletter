@@ -14,6 +14,8 @@ pub mod item;
 pub mod level;
 #[cfg(feature = "serde")]
 pub mod magic_item;
+#[cfg(feature = "serde")]
+pub mod monster;
 pub mod options;
 pub mod reference;
 #[cfg(feature = "serde")]

@@ -18,6 +18,7 @@ use super::{
     item::{Equipment, EquipmentCategory},
     level::DatabaseLevel,
     magic_item::MagicItem,
+    monster::DatabaseMonster,
     race::Race,
     reference::{Edition, Reference},
     rule_section::RuleSection,
@@ -63,6 +64,10 @@ pub struct Corpus {
     pub magic_items: Vec<MagicItem>,
     pub skills: Vec<Skill>,
     pub rule_sections: Vec<RuleSection>,
+    /// SRD creature stat blocks. Not granted onto sheets directly; the
+    /// companion layer points at them for monster-backed minions
+    /// (familiars, beast companions, thralls) and the wiki browses them.
+    pub monsters: Vec<DatabaseMonster>,
     /// Indexes of rows a merged content pack ADDED or REPLACED (system
     /// and campaign layers). SRD-only corpora leave this empty; the
     /// wiki stamps rows `Pack` from it. Indexes are globally unique
@@ -91,6 +96,11 @@ pub struct HouseRuleNote {
 struct CorpusIndexes {
     by_index: HashMap<String, usize>,
     class_levels: HashMap<(String, Option<String>), Vec<usize>>,
+    /// Monster indexes live apart from `by_index`: the SRD reuses names
+    /// across tables (monster `druid` vs class `druid`, monster `pony`
+    /// vs item `pony`), and `by_index` must stay globally unique for
+    /// cross-table reference resolution.
+    monster_by_index: HashMap<String, usize>,
 }
 
 impl Corpus {
@@ -125,6 +135,7 @@ impl Corpus {
         read(&dir.join("5e-SRD-Magic-Items.json"), &mut c.magic_items)?;
         read(&dir.join("5e-SRD-Skills.json"), &mut c.skills)?;
         read(&dir.join("5e-SRD-Rule-Sections.json"), &mut c.rule_sections)?;
+        read(&dir.join("5e-SRD-Monsters.json"), &mut c.monsters)?;
         c.build_indexes();
         Ok(c)
     }
@@ -303,6 +314,13 @@ impl Corpus {
             |e| &e.index,
             &mut self.pack_touched,
         )?;
+        merge_by_index(
+            &mut self.monsters,
+            dir,
+            "5e-SRD-Monsters.json",
+            |e| &e.index,
+            &mut self.pack_touched,
+        )?;
         // A pack class row's equipment_category prompts must expand too:
         // load() only ever saw the SRD's class rows, so a pack class
         // (artificer's artisan's-tools choice) kept an unexpanded set and
@@ -335,6 +353,10 @@ impl Corpus {
         index!(magic_items);
         index!(skills);
         index!(rule_sections);
+        let mut monster_by_index = HashMap::new();
+        for (i, m) in self.monsters.iter().enumerate() {
+            monster_by_index.insert(m.index.clone(), i);
+        }
         // Link every subclass into its class's subclass list (the
         // level-up picker reads the class row, not the subclass table):
         // user-pack subclasses would otherwise never be offered.
@@ -371,6 +393,7 @@ impl Corpus {
         self.indexes = CorpusIndexes {
             by_index,
             class_levels,
+            monster_by_index,
         };
     }
 
@@ -423,6 +446,13 @@ impl Corpus {
 
     pub fn rule_section(&self, index: &str) -> Option<&RuleSection> {
         self.rule_sections.iter().find(|r| r.index == index)
+    }
+
+    pub fn monster(&self, index: &str) -> Option<&DatabaseMonster> {
+        self.indexes
+            .monster_by_index
+            .get(index)
+            .map(|&i| &self.monsters[i])
     }
 
     /// The features a class grants at a level (the class's own level row,
@@ -608,6 +638,11 @@ mod tests {
         assert_eq!(c.magic_items.len(), 362, "magic items");
         assert_eq!(c.skills.len(), 18, "skills");
         assert_eq!(c.rule_sections.len(), 33, "rule sections");
+        assert_eq!(c.monsters.len(), 334, "monsters");
+        let wolf = c.monster("wolf").expect("wolf stat block");
+        assert_eq!(wolf.armor_class.first().map(|a| a.value), Some(13));
+        assert_eq!(wolf.hit_points, 11);
+        assert!(wolf.actions.iter().any(|a| a.name == "Bite"));
         let mi = c.magic_item("adamantine-armor").expect("adamantine armor");
         assert_eq!(mi.rarity.name, "Uncommon");
         assert_eq!(mi.equipment_category.index, "armor");
