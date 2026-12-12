@@ -252,7 +252,7 @@ pub fn diff(corpus: &crate::database::corpus::Corpus, c: &Character, e: &Expect)
             ));
             continue;
         };
-        let stats = crate::sheet::companion::CompanionStats::compute(def, companion, c);
+        let stats = crate::sheet::companion::CompanionStats::compute(corpus, def, companion, c);
         if let Some(ac) = want.ac
             && stats.ac != ac
         {
@@ -439,7 +439,8 @@ pub fn snapshot(corpus: &crate::database::corpus::Corpus, c: &Character) -> serd
             .iter()
             .filter_map(|companion| {
                 let def = corpus.companion(&companion.index)?;
-                let stats = crate::sheet::companion::CompanionStats::compute(def, companion, c);
+                let stats =
+                    crate::sheet::companion::CompanionStats::compute(corpus, def, companion, c);
                 let mut names: Vec<&String> = companion.meters.meters.keys().collect();
                 names.sort();
                 let meters: Map<String, Value> = names

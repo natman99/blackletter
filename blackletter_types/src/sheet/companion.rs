@@ -89,21 +89,56 @@ pub struct CompanionStats {
     /// Damage types immune to right now (the row's list plus the chosen
     /// essence when the row says the essence determines it).
     pub damage_immunities: Vec<DamageType>,
+    pub condition_immunities: Vec<crate::sheet::condition::ConditionKind>,
+    pub darkvision_ft: i64,
 }
 
 /// The actions this companion has at its owner's current level (the
-/// drake's Magic Fang lands at 7, Drake's Breath at 11).
+/// drake's Magic Fang lands at 7, Drake's Breath at 11). A
+/// monster-backed companion plays its monster row's actions.
 #[cfg(feature = "serde")]
 #[must_use]
-pub fn actions_available<'a>(
-    def: &'a crate::database::companion::DatabaseCompanion,
+pub fn actions_available(
+    corpus: &crate::database::corpus::Corpus,
+    def: &crate::database::companion::DatabaseCompanion,
     companion: &Companion,
     owner: &Character,
-) -> Vec<&'a crate::database::companion::CompanionAction> {
+) -> Vec<crate::database::companion::CompanionAction> {
+    use crate::database::companion::{ActionKind, CompanionAction, StatBlock, StatTerm};
+    if let StatBlock::Monster(index) = &def.stat_block {
+        if let Some(m) = corpus.monster(index) {
+            return m
+                .actions
+                .iter()
+                .map(|a| CompanionAction {
+                    name: a.name.clone(),
+                    desc: a.desc.clone(),
+                    kind: ActionKind::Action,
+                    to_hit: a.attack_bonus.map(|b| vec![StatTerm::Flat(b)]),
+                    damage: a
+                        .damage
+                        .iter()
+                        .map(|d| crate::database::companion::CompanionDamage {
+                            dice: d.damage_dice.clone(),
+                            bonus: Vec::new(),
+                            damage_type: d.damage_type.name.parse().ok(),
+                            essence: false,
+                            save: None,
+                            healing: false,
+                            dice_table: Vec::new(),
+                        })
+                        .collect(),
+                    meter: None,
+                    at_level: None,
+                })
+                .collect();
+        }
+    }
     let level = owner_class_level(owner, &companion.owner_class);
     def.actions
         .iter()
         .filter(|a| a.at_level.is_none_or(|at| level >= at))
+        .cloned()
         .collect()
 }
 
@@ -198,10 +233,20 @@ impl CompanionStats {
     /// The companion's numbers as they stand for this owner right now.
     #[must_use]
     pub fn compute(
+        corpus: &crate::database::corpus::Corpus,
         def: &crate::database::companion::DatabaseCompanion,
         c: &Companion,
         owner: &Character,
     ) -> Self {
+        // A monster-backed minion plays its monster row; the companion
+        // row still owns the command rule, the meters and the level
+        // gates. A missing row falls through to the row's own formulas
+        // rather than inventing numbers.
+        if let crate::database::companion::StatBlock::Monster(index) = &def.stat_block {
+            if let Some(m) = corpus.monster(index) {
+                return Self::from_monster(m, c, owner);
+            }
+        }
         let level = owner_class_level(owner, &c.owner_class);
         let pb = owner.skills.proficiency_bonus;
         let eval = |f: &crate::database::companion::StatFormula| -> i64 {
@@ -253,6 +298,80 @@ impl CompanionStats {
             skills,
             passive_perception: eval(&def.passive_perception),
             damage_immunities,
+            condition_immunities: def.condition_immunities.clone(),
+            darkvision_ft: def.darkvision_ft,
+        }
+    }
+
+    /// A monster-backed minion: every number comes straight off the
+    /// monster row. The row's to-hit and damage lines already bake in
+    /// the monster's own proficiency bonus, so the owner's PB is
+    /// reported for reference but never added to them.
+    fn from_monster(
+        m: &crate::database::monster::DatabaseMonster,
+        c: &Companion,
+        owner: &Character,
+    ) -> Self {
+        use std::str::FromStr;
+        let score_of = |s: Score| match s {
+            Score::Str => m.strength,
+            Score::Dex => m.dexterity,
+            Score::Con => m.constitution,
+            Score::Int => m.intelligence,
+            Score::Wis => m.wisdom,
+            Score::Cha => m.charisma,
+        };
+        let mut saves = Vec::new();
+        let mut skills = Vec::new();
+        for p in &m.proficiencies {
+            let idx = p.proficiency.index.as_str();
+            if let Some(key) = idx.strip_prefix("saving-throw-") {
+                if let Some(s) = parse_score_key(key) {
+                    saves.push((s, p.value));
+                }
+            } else if let Some(key) = idx.strip_prefix("skill-") {
+                // `skill-sleight-of-hand` -> the enum spelling.
+                let key: String = key.chars().filter(|ch| *ch != '-' && *ch != '_').collect();
+                if let Ok(sk) = crate::sheet::skills::Skill::from_str(&key) {
+                    skills.push((sk, p.value));
+                }
+            }
+        }
+        let mod_of = |score: Score| (score_of(score) - 10) / 2;
+        let passive_perception = m
+            .senses
+            .get("passive_perception")
+            .and_then(|v| v.as_ft())
+            .unwrap_or_else(|| 10 + mod_of(Score::Wis));
+        CompanionStats {
+            // Conditional AC lines (a burrow, hiding) are listed too; the
+            // highest value is the one that stands in the open.
+            ac: m.armor_class.iter().map(|a| a.value).max().unwrap_or(10),
+            hp_max: m.hit_points,
+            hp_current: (m.hit_points - c.damage_taken).max(0),
+            speed: m.speed.get("walk").and_then(|v| v.as_ft()).unwrap_or(0),
+            fly: m.speed.get("fly").and_then(|v| v.as_ft()),
+            size: m.size.clone(),
+            pb: owner.skills.proficiency_bonus,
+            ability_scores: Score::ALL.iter().map(|s| (*s, score_of(*s))).collect(),
+            saves,
+            skills,
+            passive_perception,
+            damage_immunities: m
+                .damage_immunities
+                .iter()
+                .filter_map(|d| d.parse().ok())
+                .collect(),
+            condition_immunities: m
+                .condition_immunities
+                .iter()
+                .filter_map(|c| c.index.parse().ok())
+                .collect(),
+            darkvision_ft: m
+                .senses
+                .get("darkvision")
+                .and_then(|v| v.as_ft())
+                .unwrap_or(0),
         }
     }
 }
@@ -300,6 +419,12 @@ mod tests {
     use crate::database::reference::Reference;
     use crate::sheet::class::ClassType;
     use crate::sheet::{AbilityScores, HitPoints};
+
+    /// The synthetic defs below are all `StatBlock::Own`, so an empty
+    /// corpus is enough; monster-backed defs get a real one.
+    fn empty_corpus() -> crate::database::corpus::Corpus {
+        crate::database::corpus::Corpus::default()
+    }
 
     fn reference(index: &str, name: &str) -> Reference {
         Reference {
@@ -482,19 +607,19 @@ mod tests {
         let def = drake();
 
         let ranger8 = owner("ranger", 8);
-        let s = CompanionStats::compute(&def, &state(&def), &ranger8);
+        let s = CompanionStats::compute(&empty_corpus(), &def, &state(&def), &ranger8);
         assert_eq!(s.ac, 17, "AC 14 + PB (3)");
         assert_eq!(s.hp_max, 45, "5 + 5 x ranger level");
         assert_eq!(s.size, "Medium", "bond of fang and scale at 7th");
         assert_eq!(s.fly, Some(40), "wings at 7th: fly equals walk");
 
         let ranger6 = owner("ranger", 6);
-        let s = CompanionStats::compute(&def, &state(&def), &ranger6);
+        let s = CompanionStats::compute(&empty_corpus(), &def, &state(&def), &ranger6);
         assert_eq!(s.size, "Small", "no wings before 7th");
         assert_eq!(s.fly, None);
 
         let ranger20 = owner("ranger", 20);
-        let s = CompanionStats::compute(&def, &state(&def), &ranger20);
+        let s = CompanionStats::compute(&empty_corpus(), &def, &state(&def), &ranger20);
         assert_eq!(s.ac, 20, "AC 14 + PB (6)");
         assert_eq!(s.hp_max, 105, "5 + 5 x 20");
         assert_eq!(s.size, "Medium", "bond of fang and scale at 7");
@@ -512,7 +637,7 @@ mod tests {
             "wizard",
         ));
         c.sync_proficiency_bonus();
-        let s = CompanionStats::compute(&def, &state(&def), &c);
+        let s = CompanionStats::compute(&empty_corpus(), &def, &state(&def), &c);
         assert_eq!(s.hp_max, 35);
     }
 
@@ -522,7 +647,7 @@ mod tests {
 
         let mut c20 = owner("artificer", 20);
         c20.ability_scores.int.base = 20; // +5
-        let s = CompanionStats::compute(&def, &state(&def), &c20);
+        let s = CompanionStats::compute(&empty_corpus(), &def, &state(&def), &c20);
         assert_eq!(s.hp_max, 107, "2 + Int mod + 5 x artificer level");
         assert_eq!(s.ac, 15, "flat natural armor");
         assert_eq!(s.passive_perception, 22, "10 + PB x 2");
@@ -545,7 +670,7 @@ mod tests {
 
         let mut dumb = owner("artificer", 20);
         dumb.ability_scores.int.base = 10; // +0
-        let s = CompanionStats::compute(&def, &state(&def), &dumb);
+        let s = CompanionStats::compute(&empty_corpus(), &def, &state(&def), &dumb);
         assert_eq!(s.hp_max, 102, "the Int term is the OWNER's modifier");
     }
 
@@ -571,15 +696,84 @@ mod tests {
         let mut companion = state(&def);
         let ranger = owner("ranger", 8);
         assert!(
-            CompanionStats::compute(&def, &companion, &ranger)
+            CompanionStats::compute(&empty_corpus(), &def, &companion, &ranger)
                 .damage_immunities
                 .is_empty(),
             "no essence chosen yet"
         );
         companion.essence = Some(crate::sheet::damage::DamageType::Fire);
         assert_eq!(
-            CompanionStats::compute(&def, &companion, &ranger).damage_immunities,
+            CompanionStats::compute(&empty_corpus(), &def, &companion, &ranger).damage_immunities,
             vec![crate::sheet::damage::DamageType::Fire]
+        );
+    }
+
+    #[test]
+    fn a_monster_backed_minion_plays_its_monster_row() {
+        use crate::database::companion::StatBlock;
+        use crate::database::reference::Edition;
+        use std::path::Path;
+        let corpus = crate::database::corpus::Corpus::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en"),
+            Edition::Y2014,
+        )
+        .expect("vendored corpus loads");
+
+        let def = DatabaseCompanion {
+            index: "beast-masters-wolf".into(),
+            name: "Wolf Companion".into(),
+            class: reference("ranger", "Ranger"),
+            level: 3,
+            stat_block: StatBlock::Monster("wolf".into()),
+            ..Default::default()
+        };
+        let mut companion = state(&def);
+        let ranger = owner("ranger", 8);
+        let s = CompanionStats::compute(&corpus, &def, &companion, &ranger);
+        assert_eq!((s.ac, s.hp_max), (13, 11), "straight off the wolf block");
+        assert_eq!((s.speed, s.size.as_str()), (40, "Medium"));
+        assert_eq!(s.passive_perception, 13, "the row's own passive");
+        assert_eq!(
+            s.skills,
+            vec![(Skill::Perception, 3), (Skill::Stealth, 4),],
+            "the row's own skill totals, PB already baked in"
+        );
+
+        // Damage still rides the sheet's stored state.
+        companion.damage_taken = 5;
+        let s = CompanionStats::compute(&corpus, &def, &companion, &ranger);
+        assert_eq!(s.hp_current, 6);
+
+        // Its actions come from the monster row.
+        let acts = actions_available(&corpus, &def, &companion, &ranger);
+        assert_eq!(
+            acts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+            vec!["Bite"]
+        );
+        assert_eq!(acts[0].to_hit, Some(vec![StatTerm::Flat(4)]));
+        assert_eq!(
+            acts[0].damage[0].dice, "2d4+2",
+            "the row's dice string rides verbatim"
+        );
+
+        // A zombie's immunities and senses come through too.
+        let zombie = DatabaseCompanion {
+            index: "thrall".into(),
+            name: "Zombie Thrall".into(),
+            class: reference("wizard", "Wizard"),
+            level: 3,
+            stat_block: StatBlock::Monster("zombie".into()),
+            ..Default::default()
+        };
+        let s = CompanionStats::compute(&corpus, &zombie, &state(&zombie), &owner("wizard", 9));
+        assert_eq!(s.darkvision_ft, 60);
+        assert_eq!(
+            s.damage_immunities,
+            vec![crate::sheet::damage::DamageType::Poison]
+        );
+        assert_eq!(
+            s.condition_immunities,
+            vec![crate::sheet::condition::ConditionKind::Poisoned]
         );
     }
 
@@ -592,7 +786,7 @@ mod tests {
         let companion = state(&def);
         let names = |level: i64| -> Vec<String> {
             let c = owner("ranger", level);
-            actions_available(&def, &companion, &c)
+            actions_available(&empty_corpus(), &def, &companion, &c)
                 .iter()
                 .map(|a| a.name.clone())
                 .collect()

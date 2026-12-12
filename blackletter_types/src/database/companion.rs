@@ -53,6 +53,24 @@ pub enum StatTerm {
 #[cfg(feature = "serde")]
 pub type StatFormula = Vec<StatTerm>;
 
+/// Where the creature's numbers come from.
+#[cfg(feature = "serde")]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum StatBlock {
+    /// The row's own formulas: the drake and the steel defender spell
+    /// their AC and HP as terms over the owner.
+    #[default]
+    Own,
+    /// A `5e-SRD-Monsters.json` row by index (a familiar, a beast
+    /// companion, a zombie). AC, HP, speed, sizes, ability scores,
+    /// saves, skills, senses and immunities come from that block; the
+    /// companion row still supplies the owner link, the command rule,
+    /// the meters, and any level gates. The monster's own to-hit and
+    /// damage numbers already bake in its proficiency, so the owner's
+    /// PB is NOT added to them.
+    Monster(String),
+}
+
 /// A companion saving throw (`Dex +1 + PB`).
 #[cfg(feature = "serde")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -205,6 +223,9 @@ pub struct DatabaseCompanion {
     pub url: String,
     pub size: String,
     pub creature_type: String,
+    /// Own formulas (the default) or a monster-table row to read.
+    #[serde(default)]
+    pub stat_block: StatBlock,
     pub ac: StatFormula,
     pub hp: StatFormula,
     pub speed: i64,

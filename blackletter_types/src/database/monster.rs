@@ -43,6 +43,16 @@ impl<'de> Deserialize<'de> for RawScalar {
     }
 }
 
+impl RawScalar {
+    /// Parse a movement or range scalar (`"40 ft."`, `"40"`, a bare
+    /// `40`) into feet. `true` (hover) and unparseable text give `None`.
+    #[must_use]
+    pub fn as_ft(&self) -> Option<i64> {
+        let digits: String = self.0.chars().take_while(|c| c.is_ascii_digit()).collect();
+        digits.parse().ok()
+    }
+}
+
 /// One armor-class entry (`{"type": "natural", "value": 13}`, sometimes
 /// naming the armor/spell/condition that sets it).
 #[cfg(feature = "serde")]

@@ -1655,8 +1655,12 @@ mod companion_refresh_tests {
         assert!(refresh_companions(&corpus, &mut c).is_empty());
         let drake = c.companion("drake-companion").expect("seeded");
         assert_eq!(drake.damage_taken, 0, "a fresh companion is unwounded");
-        let stats =
-            CompanionStats::compute(corpus.companion("drake-companion").unwrap(), drake, &c);
+        let stats = CompanionStats::compute(
+            &corpus,
+            corpus.companion("drake-companion").unwrap(),
+            drake,
+            &c,
+        );
         assert_eq!((stats.hp_max, stats.hp_current), (45, 45));
         assert!(
             !drake.summoned,
@@ -1680,8 +1684,12 @@ mod companion_refresh_tests {
         c.sync_proficiency_bonus();
         refresh_companions(&corpus, &mut c);
         let drake = c.companion("drake-companion").expect("still there");
-        let stats =
-            CompanionStats::compute(corpus.companion("drake-companion").unwrap(), drake, &c);
+        let stats = CompanionStats::compute(
+            &corpus,
+            corpus.companion("drake-companion").unwrap(),
+            drake,
+            &c,
+        );
         assert_eq!((stats.hp_max, stats.hp_current), (60, 60), "5 + 5 x 11");
         assert!(drake.meters.meters.contains_key("Drake's Breath"));
     }
@@ -1695,8 +1703,12 @@ mod companion_refresh_tests {
         c.sync_proficiency_bonus();
         refresh_companions(&corpus, &mut c);
         let drake = c.companion("drake-companion").unwrap();
-        let stats =
-            CompanionStats::compute(corpus.companion("drake-companion").unwrap(), drake, &c);
+        let stats = CompanionStats::compute(
+            &corpus,
+            corpus.companion("drake-companion").unwrap(),
+            drake,
+            &c,
+        );
         assert_eq!(
             (stats.hp_max, stats.hp_current),
             (45, 45),
@@ -1737,8 +1749,12 @@ mod companion_refresh_tests {
         c.sync_proficiency_bonus();
         refresh_companions(&corpus, &mut c);
         let drake = c.companion("drake-companion").unwrap();
-        let stats =
-            CompanionStats::compute(corpus.companion("drake-companion").unwrap(), drake, &c);
+        let stats = CompanionStats::compute(
+            &corpus,
+            corpus.companion("drake-companion").unwrap(),
+            drake,
+            &c,
+        );
         assert_eq!((stats.hp_max, stats.hp_current), (60, 50));
     }
 
