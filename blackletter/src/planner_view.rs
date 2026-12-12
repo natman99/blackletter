@@ -36,6 +36,7 @@ use gpui::{
     App, Context, FocusHandle, Focusable, KeyBinding, Render, SharedString, Window, actions, div,
     prelude::*,
 };
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub const PLANNER_CTX: &str = "Planner";
@@ -327,10 +328,27 @@ impl PlannerView {
                 })
                 .collect(),
         };
-        let mut cur: Vec<i64> = branch.classes.iter().map(|e| e.levels).collect();
+        // Mirror validate_spec's walk EXACTLY (validate.rs:427-471):
+        // each entry starts at class level 0, its first occurrence in
+        // the sequence is the class-entry level (grants no ASI), and
+        // every later occurrence plans from the level the entry is AT.
+        // Seeding this with each entry's TOTAL levels (the old code)
+        // computed ASI levels from class levels like 17..20, so peeling
+        // a multiclass spec left real ASI levels unbacked ("level 18
+        // grants an ASI — the spec must give feat or asi for it").
+        let mut cur: Vec<i64> = vec![0; branch.classes.len()];
+        if let Some(first) = cur.first_mut() {
+            // Entry 0's class-entry level is character level 1, which
+            // the sequence list omits by convention.
+            *first = 1;
+        }
         let mut asi_char_levels: Vec<i64> = Vec::new();
         for (k, &pos) in order.iter().enumerate() {
             let char_level = k as i64 + 2;
+            if cur[pos] == 0 {
+                cur[pos] = 1; // a later entry's class-entry level
+                continue;
+            }
             let cl = cur[pos];
             cur[pos] += 1;
             if let Some(ct) = branch.classes[pos].class.parse().ok()
@@ -347,22 +365,67 @@ impl PlannerView {
         branch.progression.levels.retain(|lc| {
             asi_char_levels.contains(&lc.level) || (lc.feat.is_none() && lc.asi.is_empty())
         });
+        // Cap headroom rides on base + RACIAL bumps + ASI already
+        // allocated, and must persist ACROSS ASI levels: recomputing
+        // from the spec's base scores each time handed the same INT +2
+        // at 4, 8 and 12 (elf INT 16 -> 22 at level 12). Allocation is
+        // deterministic: +2 to the highest score below 20, spilling to
+        // the next when that would breach the cap (2014 ASI = +2 or
+        // +1/+1).
+        let mut running: BTreeMap<String, i64> = branch.scores.clone();
+        let bump = |rows: &[blackletter_types::database::race::Race],
+                    want: &str,
+                    running: &mut BTreeMap<String, i64>| {
+            if let Some(r) = rows.iter().find(|r| {
+                r.index == want || blackletter_types::database::grants::name_eq(&r.name, want)
+            }) {
+                for ab in &r.ability_bonuses {
+                    *running.entry(ab.ability_score.index.clone()).or_default() += ab.bonus;
+                }
+            }
+        };
+        bump(&self.corpus.races, &branch.race, &mut running);
+        if let Some(want) = branch.subrace.clone()
+            && let Some(s) = self.corpus.subraces.iter().find(|s| {
+                s.index == want
+                    || blackletter_types::database::grants::name_eq(&s.name, want.as_str())
+            })
+        {
+            for ab in &s.ability_bonuses {
+                *running.entry(ab.ability_score.index.clone()).or_default() += ab.bonus;
+            }
+        }
+        for lc in branch.progression.levels.iter() {
+            for (k, v) in &lc.asi {
+                *running.entry(k.clone()).or_default() += v;
+            }
+        }
         for l in asi_char_levels {
             if branch.progression.levels.iter().any(|lc| lc.level == l) {
                 continue;
             }
-            let best = branch
-                .scores
-                .iter()
-                .max_by_key(|(_, v)| **v)
-                .map(|(k, _)| k.clone())
-                .unwrap_or_else(|| "str".to_string());
+            let mut slots: Vec<(String, i64)> = running.clone().into_iter().collect();
+            slots.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let mut points = 2i64;
+            let mut asi: BTreeMap<String, i64> = BTreeMap::new();
+            for (k, v) in slots {
+                if points == 0 {
+                    break;
+                }
+                if v >= 20 {
+                    continue;
+                }
+                let give = points.min(20 - v).min(2);
+                *running.entry(k.clone()).or_default() += give;
+                asi.insert(k, give);
+                points -= give;
+            }
             branch
                 .progression
                 .levels
                 .push(blackletter_types::build::LevelChoice {
                     level: l,
-                    asi: [(best, 2)].into_iter().collect(),
+                    asi,
                     ..Default::default()
                 });
         }
@@ -414,11 +477,25 @@ impl PlannerView {
             let full_list = matches!(entry.class.as_str(), "cleric" | "druid");
             if !full_list {
                 let want_k = spell_expect(&self.corpus, &entry.class, entry.levels);
-                let list = self.corpus.class_spell_list_with_expanded(
+                let mut list = self.corpus.class_spell_list_with_expanded(
                     &entry.class,
                     entry.subclass.as_deref(),
                     1,
                 );
+                // The expectation is a TOTAL across the stack, and the
+                // validator's membership check accepts any castable
+                // level — a level-12 wizard needs 28 known but the SRD
+                // level-1 wizard list is shorter than that, so widen
+                // the pool instead of leaving the branch a pick short.
+                let mut lvl = 2;
+                while list.len() < want_k && lvl <= 9 {
+                    list.extend(self.corpus.class_spell_list_with_expanded(
+                        &entry.class,
+                        entry.subclass.as_deref(),
+                        lvl,
+                    ));
+                    lvl += 1;
+                }
                 spell_fit(&mut branch.spells.known, k_off, k_off + want_k, &list);
                 k_off += want_k;
             }
@@ -1548,6 +1625,82 @@ mod tests {
     }
 
     #[gpui::test]
+    fn asi_autofill_tracks_the_sequence_and_the_score_cap(cx: &mut TestAppContext) {
+        // Live check 2026-12-12 (mc_sorlock peel): autofill seeded its
+        // ASI walk with each entry's TOTAL levels, so ASI levels came
+        // out of class levels like 17..20 — the real ASI levels lost
+        // their entries ("level 18 grants an ASI — the spec must give
+        // feat or asi for it") and the retained ones were dropped.
+        // Grow a level-1 wizard to 12: ASIs must land at 4/8/12, and
+        // after peeling to 10 at 4/8, building both times. The cap
+        // matters too: INT 16 -> 18 -> 20 -> 22 is rejected, so the
+        // third ASI must spill to the next score below 20.
+        let view = planner(cx);
+        let base = execute_build(&test_corpus(), &spec(), Some(3)).expect("base builds");
+        view.update(cx, |p, _w, cx| p.load(&base, None, cx))
+            .unwrap();
+        press(&view, "f", cx);
+        for _ in 0..11 {
+            press(&view, "+", cx);
+        }
+        view.update(cx, |p, _, _| {
+            let b = p.branch.clone().unwrap();
+            assert_eq!(b.classes[0].levels, 12);
+            let mut rows: Vec<i64> = b
+                .progression
+                .levels
+                .iter()
+                .filter(|lc| !lc.asi.is_empty() || lc.feat.is_some())
+                .map(|lc| lc.level)
+                .collect();
+            rows.sort();
+            assert_eq!(rows, vec![4, 8, 12], "ASI rows track the sequence");
+            let third = b
+                .progression
+                .levels
+                .iter()
+                .find(|lc| lc.level == 12)
+                .unwrap();
+            assert!(
+                third
+                    .asi
+                    .iter()
+                    .all(|(k, v)| { b.scores.get(k).is_none_or(|base| base + v <= 20) }),
+                "ASI respects the 20 cap: {:?}",
+                third.asi
+            );
+        })
+        .unwrap();
+        press(&view, "r", cx);
+        view.update(cx, |p, _, _| {
+            assert!(p.branch_char.is_some(), "grown stack builds: {}", p.status)
+        })
+        .unwrap();
+        for _ in 0..2 {
+            press(&view, "-", cx);
+        }
+        view.update(cx, |p, _, _| {
+            let b = p.branch.clone().unwrap();
+            assert_eq!(b.classes[0].levels, 10);
+            let mut rows: Vec<i64> = b
+                .progression
+                .levels
+                .iter()
+                .filter(|lc| !lc.asi.is_empty() || lc.feat.is_some())
+                .map(|lc| lc.level)
+                .collect();
+            rows.sort();
+            assert_eq!(rows, vec![4, 8], "the ungranted ASI row is dropped");
+        })
+        .unwrap();
+        press(&view, "r", cx);
+        view.update(cx, |p, _, _| {
+            assert!(p.branch_char.is_some(), "peeled stack builds: {}", p.status)
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
     fn subclass_race_prerequisite_gates_autofill_and_cycling(cx: &mut TestAppContext) {
         // TCE bladesinging's "Prerequisite: Elf or Half-Elf" modeled as
         // the subclass row's `prerequisite`. A gated race's branch must
@@ -1617,7 +1770,7 @@ mod tests {
         // `s` on an ungated race still cycles normally; on the dwarf
         // the gated option never enters the cycle list.
         window
-            .update(cx, |p, _, _| {
+            .update(cx, |_p, _, _| {
                 let elf = spec();
                 let dwarf = BuildSpec {
                     race: "dwarf".into(),
