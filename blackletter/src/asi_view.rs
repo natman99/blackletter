@@ -66,13 +66,19 @@ pub struct AsiView {
 }
 
 impl AsiView {
+    /// `bonus` is the RACIAL/trait layer per score (same order as
+    /// `Score::ALL` / `AbilityScores::iter`). The sheet stores racial
+    /// bumps outside `ability_scores`, so the menu must add them back:
+    /// showing a mountain dwarf's STR as 18 (base) let the cap check
+    /// wave through +2 onto a real 20 -> 22.
     pub fn new(
         scores: &AbilityScores,
+        bonus: [i64; 6],
         budget: i64,
         on_choice: impl FnMut(AsiOutcome, &mut Window, &mut App) + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
-        let totals = std::array::from_fn(|i| scores.iter()[i].get());
+        let totals = std::array::from_fn(|i| scores.iter()[i].get() + bonus[i]);
         Self {
             focus_handle: cx.focus_handle(),
             totals,
@@ -223,5 +229,41 @@ impl Render for AsiView {
                 "j/k score   h/l bump (max +2, cap 20)   r reset   enter apply   esc cancel",
             ))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blackletter_types::sheet::ability_score::AbilityScore;
+
+    fn probe(str: i64, dex: i64) -> AbilityScores {
+        let mut s = AbilityScores::default();
+        s.str = AbilityScore::new(str, 0);
+        s.dex = AbilityScore::new(dex, 0);
+        s
+    }
+
+    #[gpui::test]
+    fn the_cap_counts_the_racial_layer_not_just_the_base(cx: &mut gpui::TestAppContext) {
+        // Mountain dwarf: STR base 18 + 2 racial = 20 effective. The
+        // menu must show 20 and refuse a bump there (a base-only check
+        // waved +2 through to a real 22), while an uncapped score still
+        // takes its +2.
+        let sc = probe(18, 14);
+        let view = cx.new(|cx| AsiView::new(&sc, [2, 0, 0, 0, 0, 0], 2, |_o, _w, _cx| {}, cx));
+        view.update(cx, |v, _cx| {
+            assert_eq!(v.totals[0], 20, "STR renders base + racial");
+            v.inc();
+            assert_eq!(v.delta[0], 0, "a capped score refuses the bump");
+            v.move_sel(1);
+            v.inc();
+            v.inc();
+            assert_eq!(v.delta[1], 2, "an uncapped score still takes +2");
+            assert_eq!(v.left(), 0);
+            v.move_sel(1);
+            v.inc();
+            assert_eq!(v.delta[1], 2, "the budget is spent");
+        });
     }
 }

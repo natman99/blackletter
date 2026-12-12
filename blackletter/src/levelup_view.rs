@@ -18,6 +18,7 @@ use gpui::{
 };
 
 use blackletter_types::database::corpus::Corpus;
+use blackletter_types::database::grants::{name_eq, race_gate_ok};
 use blackletter_types::sheet::Character;
 use blackletter_types::sheet::levelup::{LevelUpPlan, plan_level_up, roll_hp_gain};
 
@@ -101,13 +102,26 @@ impl LevelUpView {
     ) -> Option<(LevelUpPlan, i64)> {
         let cl = c.classes.classes.get(class_pos)?;
         let con_mod = c.ability_scores.con.modifier();
-        let plan = plan_level_up(
+        let mut plan = plan_level_up(
             corpus,
             &cl.class,
             cl.get_level(),
             Some(&cl.subclass),
             con_mod,
         )?;
+        // The engine's option list is the class row's subclasses with no
+        // race gate (live check 2026-12-12: a high elf's level-2 wizard
+        // was offered Bladesinging, which is legal, but a human would be
+        // offered it too). The sheet knows the race, so gate here with
+        // the same matcher the validator and planner use.
+        let names = race_gate_names(corpus, c.race.as_ref());
+        plan.subclass_options.retain(|(idx, _)| {
+            corpus
+                .subclasses
+                .iter()
+                .find(|s| s.index == *idx)
+                .is_none_or(|s| race_gate_ok(&s.prerequisite, &names))
+        });
         Some((plan, con_mod))
     }
 
@@ -347,5 +361,73 @@ impl Render for LevelUpView {
             .on_action(cx.listener(|this, _: &LevelUpCancel, window, cx| {
                 this.cancel(window, cx);
             }))
+    }
+}
+
+/// Every name the sheet's race can answer a subclass prerequisite with.
+/// A sheet stores the COMBINED race ("High Elf", "Mountain Dwarf"), so a
+/// gate written against the parent ("Elf or Half-Elf", "Dwarf") needs the
+/// corpus subrace row and its parent race pulled in too.
+#[must_use]
+pub fn race_gate_names<'a>(
+    corpus: &'a Corpus,
+    race: Option<&'a blackletter_types::sheet::race::Race>,
+) -> Vec<&'a str> {
+    let mut names: Vec<&'a str> = Vec::new();
+    let Some(r) = race else { return names };
+    names.push(r.name.as_str());
+    let eq = |s: &str| name_eq(s, &r.name);
+    if let Some(sub) = corpus
+        .subraces
+        .iter()
+        .find(|s| s.index == r.name || eq(&s.name))
+    {
+        names.push(sub.name.as_str());
+        names.push(sub.index.as_str());
+        if let Some(par) = corpus.races.iter().find(|x| x.index == sub.race.index) {
+            names.push(par.name.as_str());
+            names.push(par.index.as_str());
+        }
+    } else if let Some(par) = corpus
+        .races
+        .iter()
+        .find(|x| eq(&x.name) || x.index == r.name)
+    {
+        names.push(par.name.as_str());
+        names.push(par.index.as_str());
+    }
+    names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blackletter_types::database::reference::Edition;
+    use blackletter_types::sheet::race::Race;
+
+    fn corpus() -> Corpus {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en");
+        Corpus::load(&dir, Edition::Y2014).expect("vendored corpus loads")
+    }
+
+    #[test]
+    fn a_sheets_subrace_name_answers_a_parent_race_gate() {
+        // Sheets store the COMBINED race name, so a parent-race gate
+        // (SCAG's battlerager: "Dwarf") must still resolve for a hill or
+        // mountain dwarf — and must NOT resolve for a human.
+        let c = corpus();
+        let high = Race::new("High Elf");
+        let names = race_gate_names(&c, Some(&high));
+        assert!(names.contains(&"Elf"), "parent race reachable: {names:?}");
+        assert!(
+            race_gate_ok("Elf or Half-Elf", &names),
+            "a parent-race gate resolves for a high elf: {names:?}"
+        );
+        let human = Race::new("Human");
+        let names = race_gate_names(&c, Some(&human));
+        assert!(
+            !race_gate_ok("Elf or Half-Elf", &names),
+            "a human must not pass: {names:?}"
+        );
     }
 }

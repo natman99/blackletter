@@ -869,10 +869,16 @@ impl SheetView {
     /// completes (or cancels) the pending level-up.
     fn open_levelup_asi_menu(&mut self, budget: i64, window: &mut Window, cx: &mut Context<Self>) {
         let scores = self.doc.character.ability_scores.clone();
+        // Racial/trait bumps live in the grant layer, not in
+        // ability_scores; the menu needs them for both its display and
+        // its 20 cap (see AsiView::new).
+        let mods = self.doc.character.modifiers();
+        let bonus = std::array::from_fn(|i| mods.score_bonus(Score::ALL[i]));
         let sheet = cx.entity().downgrade();
         let view = cx.new(|cx| {
             crate::asi_view::AsiView::new(
                 &scores,
+                bonus,
                 budget,
                 move |outcome, window, cx| {
                     sheet
