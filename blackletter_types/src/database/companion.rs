@@ -177,6 +177,12 @@ pub enum CommandRule {
     LeashAfterOwner,
     /// Rolls its own initiative and acts on its own turn.
     OwnInitiative,
+    /// Rolls its own initiative, and the owner can use a bonus action on
+    /// their own turn to command any or all of them within `range_ft`
+    /// (animate dead: 60 ft., "if you control multiple creatures, you can
+    /// command any or all of them at the same time, issuing the same
+    /// command to each one"). Uncommanded, it defends itself.
+    BonusActionCommand { range_ft: i64 },
 }
 
 /// How the creature is put on the field.
@@ -240,6 +246,14 @@ pub struct DatabaseCompanion {
     /// Pact of the Chain; a wizard never sees them.
     #[serde(default)]
     pub requires_feature: Option<String>,
+    /// How many of this minion one caster may control at once. animate
+    /// dead's maintenance clause: "This use of the spell reasserts your
+    /// control over up to four creatures you have animated with this
+    /// spell". `None` = one (a familiar, a drake, a steel defender).
+    /// The cap is enforced across every minion granted by the same spell,
+    /// so a horde of skeletons and zombies together still stops at four.
+    #[serde(default)]
+    pub max_count: Option<i64>,
     /// The creature's type is the caster's choice of celestial, fey, or
     /// fiend each time the spell is cast (a familiar is a spirit wearing
     /// an animal shape), so the stored `spirit_type` overrides the block's

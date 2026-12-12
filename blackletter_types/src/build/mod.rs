@@ -800,7 +800,7 @@ pub fn refresh_companions(corpus: &Corpus, c: &mut Character) -> Vec<String> {
             missing.push(index);
             continue;
         };
-        let companion = seed_companion(def, c, None);
+        let companion = seed_companion(corpus, def, c, None);
         c.companions.companions.push(companion);
     }
 
@@ -838,7 +838,204 @@ pub fn refresh_companions(corpus: &Corpus, c: &mut Character) -> Vec<String> {
             }
         }
     }
+
+    // A summon whose duration is concentration stands on the field only
+    // while the owner is concentrating on the spell that made it: "An
+    // elemental summoned by this spell disappears when it drops to 0 hit
+    // points or when the spell ends." Concentration is sheet state, so
+    // this pass is what turns a broken concentration into an empty field.
+    for companion in &mut c.companions.companions {
+        let Some(def) = corpus.companion(&companion.index) else {
+            continue;
+        };
+        let Some(spell_index) = &def.spell else {
+            continue;
+        };
+        let Some(sp) = corpus.spells.iter().find(|s| &s.index == spell_index) else {
+            continue;
+        };
+        if !sp.concentration {
+            continue;
+        }
+        companion.summoned = c
+            .concentrating
+            .as_ref()
+            .is_some_and(|k| crate::database::grants::name_eq(&k.spell_name, &sp.name));
+    }
     missing
+}
+
+/// Cast the spell that puts a minion on the field, spending a slot and
+/// taking the horde up to the rule's cap.
+///
+/// animate dead creates one creature per casting ("Choose a pile of bones
+/// or a corpse of a Medium or Small humanoid within range"), so a horde is
+/// a stack of castings: the count is a runtime fact on the sheet, never a
+/// definition row per type. The cap is the spell's control rule — "up to
+/// four creatures" — and it is enforced across every minion granted by the
+/// same spell, so skeletons and zombies together still stop at four.
+///
+/// A concentration duration (conjure minor elementals) also starts
+/// concentrating here, which is what `refresh_companions` reads to decide
+/// whether the summoning is still on the field. A non-concentration window
+/// like animate dead's 24 hours of control is a campaign fact: the sheet
+/// has no clock, so the engine records the control and `reassert_control`
+/// models the re-casting the SRD demands.
+///
+/// Returns the new count for this minion.
+pub fn cast_minion_spell(
+    corpus: &Corpus,
+    c: &mut Character,
+    index: &str,
+    count: i64,
+) -> anyhow::Result<i64> {
+    if count < 1 {
+        anyhow::bail!("a summoning cast must bring at least one creature");
+    }
+    let def = corpus
+        .companion(index)
+        .ok_or_else(|| anyhow::anyhow!("corpus has no companion definition {index:?}"))?;
+    let spell_index = def.spell.clone().ok_or_else(|| {
+        anyhow::anyhow!(
+            "{index:?} is not a spell-granted minion; the feature that grants it decides how many exist"
+        )
+    })?;
+    let sp = corpus
+        .spells
+        .iter()
+        .find(|s| s.index == spell_index)
+        .ok_or_else(|| anyhow::anyhow!("corpus has no spell row for {spell_index:?}"))?;
+    if !companion_available(corpus, c, def) {
+        anyhow::bail!(
+            "{index:?} is closed to this character: {} is not castable here",
+            sp.name
+        );
+    }
+    let held = controlled_of_spell(c, &spell_index);
+    if let Some(cap) = def.max_count {
+        if held + count > cap {
+            anyhow::bail!(
+                "{} grants control of up to {cap} at a time; this caster already holds {held}",
+                sp.name
+            );
+        }
+    }
+    // One casting per creature: animate dead chooses "a pile of bones or
+    // a corpse", so a horde of three costs three slots. (A group summon
+    // like conjure minor elementals is one casting for a whole group;
+    // when its rows land it will need a per-casting flag rather than
+    // quietly reusing this rule.)
+    if slots_left(c, sp.level) < count {
+        anyhow::bail!(
+            "not enough {}-level spell slots to animate {count} with {} ({} left)",
+            sp.level,
+            sp.name,
+            slots_left(c, sp.level)
+        );
+    }
+    for _ in 0..count {
+        if !c.spend_spell_slot(sp.level) {
+            anyhow::bail!("no {}-level spell slot left to cast {}", sp.level, sp.name);
+        }
+    }
+    if sp.concentration {
+        let dc = crate::sheet::spells::Spell::try_from_database(sp.clone(), c)
+            .map(|s| c.spell_save_dc(&s))
+            .unwrap_or(0);
+        c.start_concentration(sp.name.clone(), dc);
+    }
+    if c.companions.get(index).is_none() {
+        let mut fresh = seed_companion(corpus, def, c, Some(spell_index));
+        fresh.count = count;
+        fresh.summoned = true;
+        c.companions.companions.push(fresh);
+        return Ok(count);
+    }
+    let companion = c
+        .companions
+        .get_mut(index)
+        .expect("just checked the row exists");
+    companion.count += count;
+    companion.summoned = true;
+    Ok(companion.count)
+}
+
+/// Take thralls out of the horde (destroyed, dismissed, or simply left
+/// behind). The row goes away when the last one does.
+pub fn release_minion(
+    corpus: &Corpus,
+    c: &mut Character,
+    index: &str,
+    count: i64,
+) -> anyhow::Result<i64> {
+    if corpus.companion(index).is_none() {
+        anyhow::bail!("corpus has no companion definition {index:?}");
+    }
+    let left = {
+        let companion = c
+            .companions
+            .get_mut(index)
+            .ok_or_else(|| anyhow::anyhow!("this character has no {index:?}"))?;
+        companion.count = (companion.count - count).max(0);
+        companion.count
+    };
+    if left == 0 {
+        c.companions.companions.retain(|x| x.index != index);
+    }
+    Ok(left)
+}
+
+/// animate dead's maintenance casting: "To maintain control of the
+/// creature for another 24 hours, you must cast this spell on the creature
+/// again... This use of the spell reasserts your control over up to four
+/// creatures you have animated with this spell, rather than animating a
+/// new one." Spends the slot and reports how many thralls the casting
+/// covers — the excess, if the horde is bigger than the rule allows, is
+/// the one that stops obeying.
+pub fn reassert_control(
+    corpus: &Corpus,
+    c: &mut Character,
+    spell_index: &str,
+) -> anyhow::Result<i64> {
+    let sp = corpus
+        .spells
+        .iter()
+        .find(|s| s.index == spell_index)
+        .ok_or_else(|| anyhow::anyhow!("corpus has no spell row for {spell_index:?}"))?;
+    let held = controlled_of_spell(c, spell_index);
+    let cap = corpus
+        .companions
+        .iter()
+        .filter(|d| d.spell.as_deref() == Some(spell_index))
+        .filter_map(|d| d.max_count)
+        .max()
+        .unwrap_or(held.max(1));
+    if held == 0 {
+        anyhow::bail!("no minions from {} to keep control of", sp.name);
+    }
+    if !c.spend_spell_slot(sp.level) {
+        anyhow::bail!("no {}-level spell slot left to cast {}", sp.level, sp.name);
+    }
+    Ok(held.min(cap))
+}
+
+/// Slots left at one level, counting the classic and Pact pools.
+fn slots_left(c: &Character, level: i64) -> i64 {
+    [format!("spell_slot_{level}"), format!("pact_slot_{level}")]
+        .iter()
+        .filter_map(|n| c.meters.meters.get(n))
+        .map(|m| i64::from(m.slot_number.saturating_sub(m.spent)))
+        .sum()
+}
+
+/// How many minions this caster controls that a given spell granted.
+fn controlled_of_spell(c: &Character, spell_index: &str) -> i64 {
+    c.companions
+        .companions
+        .iter()
+        .filter(|x| x.spell.as_deref() == Some(spell_index))
+        .map(|x| x.count.max(1))
+        .sum()
 }
 
 /// Resolve `Effect::CompanionChoice` markers into concrete grants. The
@@ -935,7 +1132,7 @@ pub fn resolve_companion_choices(
             continue;
         };
         if let Some(def) = corpus.companion(&index) {
-            let companion = seed_companion(def, c, Some(spell.clone()));
+            let companion = seed_companion(corpus, def, c, Some(spell.clone()));
             c.companions.companions.push(companion);
         }
     }
@@ -1099,19 +1296,40 @@ pub fn choose_familiar_type(
 /// defender reforms and a familiar reappears for free, so they start
 /// present.
 fn seed_companion(
+    corpus: &Corpus,
     def: &crate::database::companion::DatabaseCompanion,
     c: &Character,
     spell: Option<String>,
 ) -> crate::sheet::companion::Companion {
-    let level = crate::sheet::companion::owner_class_level(c, &def.class.index);
+    // A spell-granted minion belongs to whichever class on this sheet can
+    // actually cast the spell (the definition row's class is only a
+    // fallback: animate dead sits on the cleric AND wizard lists).
+    let owner_class = spell
+        .as_deref()
+        .and_then(|sp| {
+            corpus
+                .spells
+                .iter()
+                .find(|s| s.index == sp)
+                .and_then(|row| {
+                    c.classes
+                        .classes
+                        .iter()
+                        .map(|cl| cl.class.index().to_string())
+                        .find(|idx| row.classes.iter().any(|k| &k.index == idx))
+                })
+        })
+        .unwrap_or_else(|| def.class.index.clone());
+    let level = crate::sheet::companion::owner_class_level(c, &owner_class);
     crate::sheet::companion::Companion {
         index: def.index.clone(),
         name: def.name.clone(),
-        owner_class: def.class.index.clone(),
+        owner_class,
         spell,
         essence: None,
         damage_taken: 0,
         summoned: def.summon.as_ref().is_none_or(|s| s.meter.is_none()),
+        count: 1,
         spirit_type: None,
         meters: crate::sheet::meter::Meters {
             meters: def
@@ -2577,6 +2795,211 @@ mod companion_refresh_tests {
             effects: vec![],
         });
         c
+    }
+
+    /// animate dead (two thrall rows sharing one 4-creature control cap)
+    /// plus a concentration summon, on top of the familiar fixture.
+    fn horde_corpus() -> Corpus {
+        let mut corpus = pact_corpus();
+        for (index, level, concentration) in [("animate-dead", 3, false), ("bind-spirit", 3, true)]
+        {
+            if corpus.spells.iter().any(|s| s.index == index) {
+                continue;
+            }
+            corpus.spells.push(crate::database::spell::DatabaseSpell {
+                index: index.into(),
+                name: index.into(),
+                level,
+                concentration,
+                school: crate::database::spell::School {
+                    index: "necromancy".into(),
+                    name: "Necromancy".into(),
+                    url: String::new(),
+                },
+                classes: vec![crate::database::spell::Class {
+                    index: "wizard".into(),
+                    name: "Wizard".into(),
+                    url: "/api/2014/classes/wizard".into(),
+                }],
+                ..Default::default()
+            });
+        }
+        if !corpus.monsters.iter().any(|m| m.index == "skeleton") {
+            let mut speed = std::collections::BTreeMap::new();
+            speed.insert(
+                "walk".into(),
+                crate::database::monster::RawScalar("30 ft.".into()),
+            );
+            corpus
+                .monsters
+                .push(crate::database::monster::DatabaseMonster {
+                    index: "skeleton".into(),
+                    name: "Skeleton".into(),
+                    size: "Medium".into(),
+                    r#type: "undead".into(),
+                    armor_class: vec![crate::database::monster::MonsterArmorClass {
+                        value: 13,
+                        ..Default::default()
+                    }],
+                    hit_points: 13,
+                    speed,
+                    ..Default::default()
+                });
+        }
+        for (index, monster, cap, spell) in [
+            ("animate-dead-zombie", "zombie", Some(4), "animate-dead"),
+            ("animate-dead-skeleton", "skeleton", Some(4), "animate-dead"),
+            ("bound-spirit", "skeleton", None, "bind-spirit"),
+        ] {
+            corpus
+                .companions
+                .push(crate::database::companion::DatabaseCompanion {
+                    index: index.into(),
+                    name: index.into(),
+                    class: crate::database::reference::Reference {
+                        index: "wizard".into(),
+                        name: "Wizard".into(),
+                        url: "/api/2014/classes/wizard".into(),
+                    },
+                    level: 3,
+                    spell: Some(spell.into()),
+                    stat_block: crate::database::companion::StatBlock::Monster(monster.into()),
+                    max_count: cap,
+                    command: crate::database::companion::CommandRule::BonusActionCommand {
+                        range_ft: 60,
+                    },
+                    ..Default::default()
+                });
+        }
+        corpus.build_indexes();
+        corpus
+    }
+
+    fn horde_wizard(level: i64) -> Character {
+        let mut c = Character::new(
+            "Necromancer".into(),
+            level,
+            HitPoints {
+                current: 30,
+                max: 30,
+                level_bonus: 0,
+                bonus: 0,
+                health_bonus_applied: 0,
+            },
+            ClassType::Wizard,
+            AbilityScores::default(),
+        );
+        c.classes.classes[0].set_class("wizard");
+        c.classes.classes[0].level = crate::sheet::class::Level(level);
+        c.sync_proficiency_bonus();
+        c.sync_spell_slots();
+        c
+    }
+
+    #[test]
+    fn thralls_stack_one_casting_at_a_time_and_stop_at_the_control_cap() {
+        let corpus = horde_corpus();
+        // Wizard 17 is where the class table finally gives four 3rd-level
+        // slots, so the rule's cap is what stops the fifth casting.
+        // The PHB full-caster table never gives a single caster four
+        // 3rd-level slots, so the cap test opens the pool wide: the rule,
+        // not the slot count, must be what stops the fifth creature.
+        let mut c = horde_wizard(17);
+        c.spell_slots_override = Some(vec![0, 0, 9]);
+        c.sync_spell_slots();
+        for expected in 1..=4 {
+            let n = cast_minion_spell(&corpus, &mut c, "animate-dead-zombie", 1)
+                .expect("a casting animates one corpse");
+            assert_eq!(n, expected, "one creature per casting");
+        }
+        // The cap is the SPELL's rule, not the row's: a skeleton hits the
+        // same ceiling of four, even though the zombie row is the full one.
+        let err = cast_minion_spell(&corpus, &mut c, "animate-dead-skeleton", 1)
+            .expect_err("five thralls is past the rule");
+        assert!(
+            err.to_string().contains("up to 4"),
+            "the error names the cap: {err}"
+        );
+        assert_eq!(
+            c.companions.companions.iter().map(|x| x.count).sum::<i64>(),
+            4,
+            "one row, four creatures"
+        );
+        assert_eq!(
+            c.companions.companions.len(),
+            1,
+            "the horde is a count, not rows"
+        );
+    }
+
+    #[test]
+    fn the_slot_runs_out_before_the_rule_does_and_release_gives_it_back() {
+        let corpus = horde_corpus();
+        // Two 3rd-level slots, whatever the class table says at this
+        // level: the point is that the slot pool, not the rule's cap of
+        // four, is what refuses the next creature.
+        let mut c = horde_wizard(9);
+        c.spell_slots_override = Some(vec![0, 0, 2]);
+        c.sync_spell_slots();
+        cast_minion_spell(&corpus, &mut c, "animate-dead-zombie", 2).expect("two corpses");
+        let err = cast_minion_spell(&corpus, &mut c, "animate-dead-zombie", 1)
+            .expect_err("the third creature has no slot to pay for it");
+        assert!(err.to_string().contains("spell slot"), "{err}");
+        assert_eq!(
+            release_minion(&corpus, &mut c, "animate-dead-zombie", 1).expect("release"),
+            1
+        );
+        assert_eq!(
+            release_minion(&corpus, &mut c, "animate-dead-zombie", 1).expect("last"),
+            0
+        );
+        assert!(
+            c.companions.companions.is_empty(),
+            "the row goes with the last thrall"
+        );
+    }
+
+    #[test]
+    fn a_maintenance_casting_covers_up_to_the_cap_and_no_further() {
+        let corpus = horde_corpus();
+        let mut c = horde_wizard(17);
+        c.spell_slots_override = Some(vec![0, 0, 4]);
+        c.sync_spell_slots();
+        cast_minion_spell(&corpus, &mut c, "animate-dead-zombie", 3).expect("three thralls");
+        let covered = reassert_control(&corpus, &mut c, "animate-dead").expect("reassert");
+        assert_eq!(covered, 3, "the maintenance casting covers the horde");
+        assert_eq!(
+            release_minion(&corpus, &mut c, "animate-dead-zombie", 2).expect("release"),
+            1,
+            "the horde shrinks by what actually left"
+        );
+        let err = reassert_control(&corpus, &mut c, "animate-dead")
+            .expect_err("every 3rd-level slot is spent");
+        assert!(err.to_string().contains("spell slot"), "{err}");
+    }
+
+    #[test]
+    fn a_concentration_summon_leaves_when_the_concentration_breaks() {
+        let corpus = horde_corpus();
+        let mut c = horde_wizard(9);
+        cast_minion_spell(&corpus, &mut c, "bound-spirit", 1).expect("summoned");
+        assert!(
+            c.companions.get("bound-spirit").is_some_and(|x| x.summoned),
+            "concentration holds it on the field"
+        );
+        assert_eq!(
+            c.concentrating.as_ref().map(|k| k.spell_name.as_str()),
+            Some("bind-spirit"),
+            "the casting starts concentrating"
+        );
+        c.end_concentration();
+        refresh_companions(&corpus, &mut c);
+        assert!(
+            c.companions
+                .get("bound-spirit")
+                .is_some_and(|x| !x.summoned),
+            "the spell ended, so the summoning is gone"
+        );
     }
 
     #[test]

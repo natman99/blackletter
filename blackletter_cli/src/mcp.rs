@@ -654,7 +654,8 @@ impl RulesTools {
     }
 
     #[tool(
-        description = "Every companion/minion on the attached sheet with its DERIVED numbers recomputed from the corpus: AC, current/max hit points, speeds (walk/fly/swim/climb), size, creature type (a familiar is a celestial/fey/fiend, not a beast), saves, skills, passive Perception, damage and condition immunities, darkvision, what grants it (class feature or spell), whether it is on the field, its command rule (whose initiative, whether a bonus action is needed), its companion-scoped meters, and the actions it has at the owner's current level (a familiar has none — it can't attack; a monster-backed minion plays its monster block). Requires --sheet."
+        description = "Every companion/minion on the attached sheet with its DERIVED numbers recomputed from the corpus: AC, current/max hit points (and how many of them the owner controls, against
+                    the rule's cap), speeds (walk/fly/swim/climb), size, creature type (a familiar is a celestial/fey/fiend, not a beast), saves, skills, passive Perception, damage and condition immunities, darkvision, what grants it (class feature or spell), whether it is on the field, its command rule (whose initiative, whether a bonus action is needed), its companion-scoped meters, and the actions it has at the owner's current level (a familiar has none — it can't attack; a monster-backed minion plays its monster block). Requires --sheet."
     )]
     fn companion_status(&self) -> CallToolResult {
         match self.companion_status_value() {
@@ -1153,6 +1154,8 @@ impl RulesTools {
                         None => format!("{} class feature", def.class.name),
                     },
                     "summoned": companion.summoned,
+                    "count": companion.count,
+                    "max_count": def.max_count,
                     "command": format!("{:?}", def.command),
                     "summon_rule": def.summon.as_ref().map(|s| json!({
                         "action": format!("{:?}", s.action),
@@ -1191,7 +1194,11 @@ impl RulesTools {
                 }))
             })
             .collect::<Result<_, String>>()?;
-        Ok(json!({ "name": c.name, "companions": out }))
+        Ok(json!({
+            "name": c.name,
+            "concentrating_on": c.concentrating.as_ref().map(|k| k.spell_name.clone()),
+            "companions": out,
+        }))
     }
 
     fn can_cast_value(&self, want: &str) -> Result<Value, String> {

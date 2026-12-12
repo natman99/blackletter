@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::sheet::{Character, Score, damage::DamageType, meter::Meters, skills::Skill};
 
 /// A companion as it stands on the sheet.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
 #[cfg_attr(feature = "serde", serde(default))]
@@ -50,6 +50,13 @@ pub struct Companion {
     pub damage_taken: i64,
     /// False while a summon-gated companion is off the field.
     pub summoned: bool,
+    /// How many of this minion the owner controls. One for a familiar, a
+    /// drake, a steel defender; animate dead's thralls share one row and
+    /// this counts the horde ("up to four creatures" — the cap is the
+    /// definition row's `max_count`, enforced across every minion granted
+    /// by the same spell).
+    #[cfg_attr(feature = "serde", serde(default = "default_count"))]
+    pub count: i64,
     /// A familiar's spirit type — celestial, fey, or fiend — chosen each
     /// time find familiar is cast. Runtime choice like the drake's
     /// essence, not a build choice; `None` means the default (celestial).
@@ -57,6 +64,30 @@ pub struct Companion {
     pub spirit_type: Option<String>,
     /// Companion-scoped resources (Repair 3/day, Summon 1/long rest).
     pub meters: Meters,
+}
+
+/// `count` defaults to one, so `Default` is written by hand rather than
+/// derived (a derived default would read a fresh companion as a horde of
+/// zero).
+impl Default for Companion {
+    fn default() -> Self {
+        Self {
+            index: String::new(),
+            name: String::new(),
+            owner_class: String::new(),
+            spell: None,
+            essence: None,
+            damage_taken: 0,
+            summoned: false,
+            count: 1,
+            spirit_type: None,
+            meters: Meters::default(),
+        }
+    }
+}
+
+fn default_count() -> i64 {
+    1
 }
 
 /// The sheet's companions.
