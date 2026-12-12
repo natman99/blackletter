@@ -74,6 +74,11 @@ pub struct DatabaseSubrace {
     pub desc: String,
     #[serde(default)]
     pub ability_bonuses: Vec<AbilityBonuse>,
+    /// A subrace's own extra-language choice (SCAG mountain dwarf). The
+    /// PHB elf grants its extra language as the "Extra Language" TRAIT
+    /// instead; `language_slots` honors both shapes.
+    #[serde(default)]
+    pub language_options: Option<LanguageOptions>,
     #[serde(default)]
     pub racial_traits: Vec<Trait>,
     #[serde(default)]

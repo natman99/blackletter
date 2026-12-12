@@ -324,6 +324,35 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
     // ---- the ASI cap: no ability score may ride past 20 ----
     validate_score_cap(corpus, spec, race, &mut errs);
 
+    // ---- subclass race prerequisites (TCE bladesinging gate) ----
+    // Checked for EVERY entry pick, not just prompt levels: a spec
+    // pre-picking a gated subclass must fail up front.
+    if let Some(r) = race {
+        let sub = spec.subrace.as_deref().and_then(|want| {
+            corpus.subraces.iter().find(|s| {
+                crate::database::grants::name_eq(&s.index, want)
+                    || crate::database::grants::name_eq(&s.name, want)
+            })
+        });
+        let names: Vec<&str> = std::iter::once(r.name.as_str())
+            .chain(std::iter::once(r.index.as_str()))
+            .chain(sub.iter().flat_map(|s| [s.name.as_str(), s.index.as_str()]))
+            .collect();
+        for entry in &spec.classes {
+            let Some(si) = entry.subclass.as_deref() else {
+                continue;
+            };
+            if let Some(s) = corpus.subclasses.iter().find(|s| s.index == si)
+                && !crate::database::grants::race_gate_ok(&s.prerequisite, &names)
+            {
+                errs.push(format!(
+                    "{} requires prerequisite {} (spec race is {})",
+                    s.name, s.prerequisite, r.name
+                ));
+            }
+        }
+    }
+
     // ---- feats + named features ----
     for want in &spec.feats {
         check(

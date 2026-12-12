@@ -1159,7 +1159,9 @@ pub(crate) struct LangSlot {
 pub(crate) fn language_slots(corpus: &Corpus, spec: &BuildSpec) -> anyhow::Result<Vec<LangSlot>> {
     let race = find_row(&corpus.races, "race", &spec.race, |r| &r.index, |r| &r.name)?;
     let mut slots = Vec::new();
-    if let Some(opts) = &race.language_options {
+    let push_opts = |slots: &mut Vec<LangSlot>,
+                     source: String,
+                     opts: &crate::database::race::LanguageOptions| {
         let pool = if opts.from.option_set_type == "options_array" && !opts.from.options.is_empty()
         {
             Some(
@@ -1173,14 +1175,22 @@ pub(crate) fn language_slots(corpus: &Corpus, spec: &BuildSpec) -> anyhow::Resul
             None // resource_list: any known language (PHB variant human)
         };
         slots.push(LangSlot {
-            source: format!("race {}", race.name),
+            source,
             choose: usize::try_from(opts.choose).unwrap_or(0),
             pool,
         });
+    };
+    if let Some(opts) = &race.language_options {
+        push_opts(&mut slots, format!("race {}", race.name), opts);
     }
     if let Some(want) = &spec.subrace {
         let s = find_row(&corpus.subraces, "subrace", want, |s| &s.index, |s| &s.name)?;
-        if s.racial_traits.iter().any(|t| t.index == "extra-language") {
+        // SCAG mountain dwarf carries its extra language as the SUBRACE
+        // row's own language_options; the PHB elf carries it as the
+        // "Extra Language" trait. Both grant one.
+        if let Some(opts) = &s.language_options {
+            push_opts(&mut slots, format!("subrace {}", s.name), opts);
+        } else if s.racial_traits.iter().any(|t| t.index == "extra-language") {
             slots.push(LangSlot {
                 source: format!("subrace {}", s.name),
                 choose: 1,
@@ -1738,6 +1748,35 @@ pub fn execute_build(
             })
             .transpose()?;
         resolved.push((row, subclass));
+    }
+    // Race prerequisite on subclass rows (TCE bladesinging: "Elf or
+    // Half-Elf") — the validator reports it; bail here too so a
+    // hand-run execute never grants a gated subclass.
+    if let Some(race_row) = corpus.race(&spec.race) {
+        let subrace_row = spec
+            .subrace
+            .as_deref()
+            .and_then(|want| corpus.subrace(want));
+        let names: Vec<&str> = std::iter::once(race_row.name.as_str())
+            .chain(std::iter::once(race_row.index.as_str()))
+            .chain(
+                subrace_row
+                    .iter()
+                    .flat_map(|s| [s.name.as_str(), s.index.as_str()]),
+            )
+            .collect();
+        for (_, sub) in &resolved {
+            if let Some(s) = sub
+                && !crate::database::grants::race_gate_ok(&s.prerequisite, &names)
+            {
+                bail!(
+                    "{} requires prerequisite {} (race is {})",
+                    s.name,
+                    s.prerequisite,
+                    race_row.name
+                );
+            }
+        }
     }
     // Which class entry gains each character level (levels 2..=total);
     // see `level_sequence`.
@@ -2530,6 +2569,38 @@ mod tests {
         let sheet2 = execute_build(&corpus, &rec, Some(7)).expect("rebuilds");
         let d = crate::sheet::diff::diff_characters(&c, &sheet2);
         assert!(d.is_empty(), "rebuild matches: {d:?}");
+    }
+
+    #[test]
+    fn subclass_race_prerequisite_is_enforced() {
+        // TCE bladesinging: "Prerequisite: Elf or Half-Elf". The gate
+        // rides the subclass row's `prerequisite` field; a non-matching
+        // race must fail validation AND execution.
+        let mut corpus = Corpus::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en"),
+            crate::database::reference::Edition::Y2014,
+        )
+        .expect("vendored corpus loads");
+        if let Some(ev) = corpus
+            .subclasses
+            .iter_mut()
+            .find(|s| s.index == "evocation")
+        {
+            ev.prerequisite = "Dwarf or Gnome".into();
+        }
+        let corpus = std::sync::Arc::new(corpus);
+        let problems = crate::build::validate::validate_spec(&corpus, &spec(EVOKER));
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("Evocation requires prerequisite Dwarf or Gnome")),
+            "problems: {problems:?}"
+        );
+        let err = execute_build(&corpus, &spec(EVOKER), None).unwrap_err();
+        assert!(
+            err.to_string().contains("requires prerequisite"),
+            "executor also refuses: {err}"
+        );
     }
 
     #[test]

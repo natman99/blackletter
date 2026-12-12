@@ -21,6 +21,11 @@ pub struct DatabaseSubclass {
     /// once the subclass is chosen.
     #[serde(default)]
     pub spells: Vec<DatabaseSubclassSpell>,
+    /// Race gate in prose form (TCE: Bladesinging is "Prerequisite:
+    /// Elf or Half-Elf"). A race name or `A or B` list; a subclass
+    /// whose prerequisite names races may only be taken by those races.
+    #[serde(default)]
+    pub prerequisite: String,
 }
 
 /// One expanded-list spell plus its granting level, as shaped by the

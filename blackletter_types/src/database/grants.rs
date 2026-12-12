@@ -16,6 +16,19 @@ pub fn name_eq(a: &str, b: &str) -> bool {
         .eq_ignore_ascii_case(&b.replace(['-', '_'], " "))
 }
 
+/// Does a subclass row's prose race gate accept this character? The
+/// gate is an `A or B` list of race/subrace labels (TCE bladesinging:
+/// "Elf or Half-Elf"; SCAG battlerager: "Mountain Dwarf"); parts match
+/// tolerantly against every name/index the character's race carries, so
+/// a subrace gate resolves against the subrace row. An empty gate
+/// accepts everything.
+pub fn race_gate_ok(gate: &str, names: &[&str]) -> bool {
+    gate.is_empty()
+        || gate
+            .split(" or ")
+            .any(|part| names.iter().any(|n| name_eq(part, n)))
+}
+
 pub struct SpellGrant {
     /// Feature or subclass display names that carry the grant.
     pub keys: &'static [&'static str],
