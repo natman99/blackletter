@@ -177,7 +177,9 @@ spells.add(i);
    ability scores, saves, skills, senses, immunities and action list straight
    off that table, so it is required, not optional. Companion *definition*
    rows themselves are pack content (`5e-SRD-Companions.json` in a corpus
-   pack) — non-SRD stat blocks never land in `srd/`.
+   pack) — non-SRD stat blocks never land in `srd/`. The companion/minion
+   layer is engine- and CLI-level today (build specs, expect pins, `prompts`);
+   the sheet tab for companions is still on the roadmap.
 ```bash
 cargo build
 ```

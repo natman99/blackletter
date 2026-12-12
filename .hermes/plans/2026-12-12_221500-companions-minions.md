@@ -37,12 +37,23 @@ level gates. The TCE primal companion is in as the first companion *choice*
 `choices.companions` + `resolve_companion_choices`, pinned at AC 19 / 105 HP
 for a level-20 beast-master with Beast of the Land.
 
-Still open in Phase 2: spell-granted minions (find familiar, animate dead,
-conjure/summon). The blocker is plumbing, not data — spells land as known/
-prepared entries, not feature grants, so a companion-granting spell needs a
-grant path from the spell layer plus duration/concentration gating. Definition
-rows also grew `climb`/`swim`/`fly` speeds and a `primal_bond` flag (the bond
-adds the owner's PB to a block that lists no saves of its own).
+Spell-granted minions are in too (engine 1a98d7b, corpus 60bbb79): a
+definition row can name the spell that creates it (`spell:
+"find-familiar"`), and every row sharing that spell index is one form of
+that spell's choice. The pick is OPT-IN — no pick means the character
+never cast the ritual, which is the honest reading, not a hole.
+`Companion.spell` records the provenance, so the prune rule follows the
+spell (level down past the slot and the thrall is gone) while
+feature-granted companions still follow the feature. Find familiar's
+fifteen SRD forms are monster-backed rows (owl = AC 11 / 1 HP / fly 60
+straight off the table), with `cannot_attack` suppressing the block's
+Bite. Pinned in `web_familiar_spec`.
+
+Still open in Phase 2: animate dead (the *count* of thralls is a
+slot-spend runtime fact — one row per type would misreport how many the
+character controls) and conjure/summon spells (concentration and
+duration are runtime state, not sheet state). Both need the
+slot-spend/duration primitive, not more pack rows.
 
 One design change from the plan, made while writing the tests: the sheet stores
 `damage_taken`, not `hp_current`. Current hit points are derived as
