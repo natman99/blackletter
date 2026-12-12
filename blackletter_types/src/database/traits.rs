@@ -42,6 +42,13 @@ pub struct Trait {
 pub struct TraitSpellGroup {
     pub prerequisite: TraitSpellPrereq,
     pub spells: Vec<TraitSpellRef>,
+    /// "You always have X prepared" (the SRD's wording for feature
+    /// grants like Pact of the Chain). Traits never set this: a racial
+    /// grant lands as a known spell, a feature grant that says
+    /// *always prepared* lands prepared. `serde(default)` keeps every
+    /// existing row loading unchanged.
+    #[serde(default)]
+    pub prepared: bool,
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]

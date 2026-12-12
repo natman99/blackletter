@@ -99,6 +99,7 @@ fn spell() {
     let s = Spell {
         prepared: false,
         casting_ability: None,
+        from_feature: None,
         name: "Magic Missile".to_string(),
         desc: "Goes boom".to_string(),
         range: "12 toes".to_string(),

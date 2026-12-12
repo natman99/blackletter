@@ -34,6 +34,14 @@ pub struct DatabaseFeature {
     /// grants no choice (prose-only rows stay honest).
     #[serde(default)]
     pub expertise_choices: i64,
+    /// Spell entries this feature puts on the sheet ("You learn the find
+    /// familiar spell and can cast it as a ritual" — Pact of the Chain).
+    /// Same level-gated shape as a trait's spell grants; `prepared`
+    /// carries the "you always have it prepared" wording. The build's
+    /// `refresh_feature_spell_grants` pass applies it, and prunes the
+    /// entry again when the feature goes away.
+    #[serde(default)]
+    pub spells: Vec<crate::database::traits::TraitSpellGroup>,
 }
 
 /// `reference` is sometimes a `{index, name, url}` object and sometimes

@@ -95,6 +95,13 @@ pub struct Spell {
     /// casting class (`Character::spell_ability`).
     #[cfg_attr(feature = "serde", serde(default))]
     pub casting_ability: Option<crate::Score>,
+    /// Which class feature put this spell on the sheet, when a feature
+    /// granted it (Pact of the Chain's "you learn the find familiar
+    /// spell"). `None` = the class/race/feat learned it the ordinary way.
+    /// The build's refresh pass prunes a feature-granted entry once the
+    /// feature is gone, and never touches one it didn't grant.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub from_feature: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -359,6 +366,7 @@ impl Spell {
         let s = Self {
             prepared: false,
             casting_ability: None,
+            from_feature: None,
             name: value.name,
             desc: value.desc.join("\n"),
             range: value.range,

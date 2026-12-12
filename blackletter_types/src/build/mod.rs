@@ -681,6 +681,79 @@ pub fn refresh_racial_trait_grants(corpus: &Corpus, c: &mut Character) {
     }
 }
 
+/// Feature-granted spell entries — the primitive behind "You learn the
+/// find familiar spell and can cast it as a ritual" (Pact of the Chain).
+/// The sheet's features decide: every feature row the character holds
+/// contributes its `spells` groups; a group's `prerequisite.index` is a
+/// character level and gates the grant, like a trait's. Once granted the
+/// entry rides the feature — it is pruned when the feature is gone, not
+/// when a level dips (the level-up path can't hand out a feature below
+/// its row level anyway). Provenance rides on the entry (`Spell::from_feature`),
+/// so a spell the class learned the ordinary way is never pruned or
+/// re-prepared by this pass, and a spell granted by a feature that goes
+/// away (level down, warlock retraining) goes with it.
+///
+/// The PHB's "the spell doesn't count against your number of spells
+/// known" is why no known-count bookkeeping happens here.
+pub fn refresh_feature_spell_grants(corpus: &Corpus, c: &mut Character) {
+    let total = c.classes.total_level();
+    let held: Vec<String> = c.features.inner.iter().map(|f| f.name.clone()).collect();
+    for name in &held {
+        let Some(row) = corpus.features.iter().find(|f| {
+            crate::database::grants::name_eq(&f.name, name)
+                || f.name
+                    .rsplit(':')
+                    .next()
+                    .is_some_and(|tail| crate::database::grants::name_eq(tail.trim(), name))
+                || name
+                    .rsplit(':')
+                    .next()
+                    .is_some_and(|tail| crate::database::grants::name_eq(tail.trim(), &f.name))
+        }) else {
+            continue;
+        };
+        for group in &row.spells {
+            if group.prerequisite.index > total {
+                continue;
+            }
+            for sp in &group.spells {
+                let Some(db) = corpus.spells.iter().find(|s| s.index == sp.index) else {
+                    continue;
+                };
+                match c.spells.spells.get_mut(&db.name) {
+                    Some(existing) => {
+                        // Only our own grant may be re-stamped; a spell the
+                        // class learned keeps its own preparation state.
+                        if existing
+                            .from_feature
+                            .as_deref()
+                            .is_none_or(|f| crate::database::grants::name_eq(f, name))
+                        {
+                            existing.from_feature = Some(name.clone());
+                            if group.prepared {
+                                existing.prepared = true;
+                            }
+                        }
+                    }
+                    None => {
+                        if let Ok(mut sheet_spell) =
+                            crate::sheet::spells::Spell::try_from_database(db.clone(), c)
+                        {
+                            sheet_spell.prepared = group.prepared;
+                            sheet_spell.from_feature = Some(name.clone());
+                            c.spells.spells.insert(db.name.clone(), sheet_spell);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    c.spells.spells.retain(|_, sp| match &sp.from_feature {
+        None => true,
+        Some(f) => held.iter().any(|n| crate::database::grants::name_eq(n, f)),
+    });
+}
+
 /// Re-run companion grants after a level change: the drake lands when the
 /// drakewarden feature lands, the steel defender when the battle smith's
 /// does, and a level-down (or a revoked feature) drops them again — the
@@ -2116,11 +2189,19 @@ mod companion_refresh_tests {
             name: "Wizard".into(),
             url: "/api/2014/classes/wizard".into(),
         };
-        for (index, level) in [("find-familiar", 1), ("raise-dead", 3)] {
+        for (index, level, school) in [
+            ("find-familiar", 1, "Conjuration"),
+            ("raise-dead", 3, "Necromancy"),
+        ] {
             corpus.spells.push(crate::database::spell::DatabaseSpell {
                 index: index.into(),
                 name: index.into(),
                 level,
+                school: crate::database::spell::School {
+                    index: school.to_ascii_lowercase(),
+                    name: school.into(),
+                    url: String::new(),
+                },
                 classes: vec![crate::database::spell::Class {
                     index: "wizard".into(),
                     name: "Wizard".into(),
@@ -2446,5 +2527,103 @@ mod companion_refresh_tests {
         assert!(!json.contains("\"ac\":"), "AC is derived, never stored");
         let back: Character = serde_json::from_str(&json).expect("round trip");
         assert_eq!(back.companions, c.companions);
+    }
+
+    fn chain_corpus() -> Corpus {
+        let mut corpus = pact_corpus();
+        corpus
+            .features
+            .push(crate::database::feature::DatabaseFeature {
+                index: "pact-of-the-chain".into(),
+                name: "Pact of the Chain".into(),
+                level: 3,
+                spells: vec![crate::database::traits::TraitSpellGroup {
+                    prerequisite: crate::database::traits::TraitSpellPrereq {
+                        index: 3,
+                        type_field: "level".into(),
+                    },
+                    spells: vec![crate::database::traits::TraitSpellRef {
+                        index: "find-familiar".into(),
+                        name: "Find Familiar".into(),
+                    }],
+                    prepared: true,
+                }],
+                ..Default::default()
+            });
+        corpus.build_indexes();
+        corpus
+    }
+
+    fn warlock_sheet(level: i64) -> Character {
+        let mut c = Character::new(
+            "Chain".into(),
+            level,
+            HitPoints {
+                current: 27,
+                max: 27,
+                level_bonus: 0,
+                bonus: 0,
+                health_bonus_applied: 0,
+            },
+            ClassType::Warlock,
+            AbilityScores::default(),
+        );
+        c.classes.classes[0].set_class("warlock");
+        c.classes.classes[0].level = crate::sheet::class::Level(level);
+        c.sync_proficiency_bonus();
+        c.features.inner.push(Feature {
+            name: "Pact of the Chain".into(),
+            source: None,
+            effects: vec![],
+        });
+        c
+    }
+
+    #[test]
+    fn a_feature_grants_its_spell_and_loses_it_when_the_feature_does() {
+        let corpus = chain_corpus();
+        let mut c = warlock_sheet(3);
+        // A spell the class learned the ordinary way must never be
+        // touched by the feature pass.
+        // The gate is checked before the grant: at level 2 the feature
+        // row's prereq is not met, so nothing lands.
+        c.classes.classes[0].level = crate::sheet::class::Level(2);
+        refresh_feature_spell_grants(&corpus, &mut c);
+        assert!(
+            !c.spells.spells.contains_key("find-familiar"),
+            "prereq is character level 3"
+        );
+        c.classes.classes[0].level = crate::sheet::class::Level(3);
+
+        let other = corpus
+            .spells
+            .iter()
+            .find(|s| s.index == "raise-dead")
+            .cloned()
+            .expect("a second spell row");
+        c.spells.spells.insert(
+            other.name.clone(),
+            crate::sheet::spells::Spell::try_from_database(other, &c).expect("sheet spell"),
+        );
+
+        refresh_feature_spell_grants(&corpus, &mut c);
+        let ff = &c.spells.spells["find-familiar"];
+        assert!(ff.prepared, "the grant row marks it prepared");
+        assert_eq!(ff.from_feature.as_deref(), Some("Pact of the Chain"));
+        refresh_feature_spell_grants(&corpus, &mut c);
+        assert_eq!(c.spells.spells.len(), 2, "the pass is idempotent");
+
+        // Take the feature away: the grant goes, the class spell stays.
+        c.features.inner.clear();
+        refresh_feature_spell_grants(&corpus, &mut c);
+        assert!(
+            !c.spells.spells.contains_key("find-familiar"),
+            "the spell rode the feature"
+        );
+        assert!(
+            c.spells.spells.contains_key("raise-dead"),
+            "a class-learned spell is never pruned"
+        );
+        assert_eq!(c.spells.spells["raise-dead"].from_feature, None);
     }
 }

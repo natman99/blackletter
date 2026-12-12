@@ -999,6 +999,9 @@ impl SheetView {
             // (the batch executor hard-errors on an unresolvable
             // definition row; the pack check validates the GUI's layers).
             let _ = blackletter_types::build::refresh_companions(&corpus, c);
+            // Feature-granted spell entries (Pact of the Chain's find
+            // familiar) ride the same per-level refresh.
+            blackletter_types::build::refresh_feature_spell_grants(&corpus, c);
             c.sync_proficiency_bonus();
             c.sync_spell_slots();
             c.sync_health_bonuses();

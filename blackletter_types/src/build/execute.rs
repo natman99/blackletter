@@ -1977,6 +1977,11 @@ pub fn execute_build(
             // choices.companions into a concrete grant first, so the
             // refresh pass below sees a plain `Companion` effect.
             super::resolve_companion_choices(corpus, &mut c, spec)?;
+            // Feature-granted spell entries (Pact of the Chain's "you
+            // learn the find familiar spell"): every feature the sheet
+            // holds contributes its grants, and an entry whose feature is
+            // gone is pruned.
+            super::refresh_feature_spell_grants(corpus, &mut c);
             // Owner-linked companions (drake companion, steel defender)
             // land with the feature that grants them and go away without
             // it. An unresolvable definition is a pack bug: name it.
@@ -2046,6 +2051,10 @@ pub fn execute_build(
     // every proficiency source (class, background, race, feats) is on
     // the sheet; the effects are read at query time, so grant order
     // does not matter — the validation does.
+    // One more feature-spell pass: a named pick at the build's last
+    // level (Pact Boon at warlock 3 in a level-3 spec) lands after the
+    // loop's last refresh, and the pass is idempotent.
+    super::refresh_feature_spell_grants(corpus, &mut c);
     apply_skill_choices(&mut c, spec)?;
     grant_spell_gains(corpus, &mut c, spec)?;
     apply_special_spells(corpus, &mut c, spec)?;

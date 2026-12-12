@@ -69,10 +69,16 @@ against both a Pact of the Chain warlock (imp: Tiny fiend, AC 13, fly 40,
 darkvision 120, Deception +4, no actions) and a drakewarden 8 (AC 17 /
 45 HP, off-field, Summon Drake 1/1, Bite + Magic Fang, no Drake's Breath).
 
-Known gap from this slice: a Pact of the Chain warlock can *cast* find
-familiar (the invocation is the casting route) but the spell still doesn't
-appear in their spellbook — the engine has no feature-grants-a-spell-entry
-primitive, only the availability rule.
+The spellbook-entry gap is closed: `DatabaseFeature.spells` (the same
+level-gated group shape a trait uses, plus a `prepared` flag for "you
+always have it prepared") and `build::refresh_feature_spell_grants` put
+feature-granted spells on the sheet, stamped with `Spell::from_feature` so
+the pass prunes its own entries and never touches a class-learned spell.
+The Pact of the Chain row now carries the grant, and its prose is the SRD's
+own text again (the pack paraphrase had a typo and had dropped the
+forgo-an-attack rule). The pack row also went back to the SRD's name —
+"Pact of the Chain", with `parent: Pact Boon` carrying the subfeature link
+instead of a name prefix.
 
 Still open in Phase 2: animate dead (the *count* of thralls is a
 slot-spend runtime fact — one row per type would misreport how many the
