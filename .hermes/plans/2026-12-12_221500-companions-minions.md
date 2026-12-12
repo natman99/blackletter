@@ -59,6 +59,16 @@ Pact of the Chain) and `cast_via` names the features that supply the casting;
 Pact Magic slots count only on the feature route. Expect pins gained
 `creature_type`.
 
+Phase 3's first surface is in too (engine 36dd498): the MCP tool
+`companion_status` reports every companion on the attached sheet with its
+derived numbers — AC, current/max HP plus the damage behind them, speeds,
+size, creature type, saves, skills, passive Perception, immunities,
+darkvision, granting route, on-field state, command and summon rules,
+meters, traits, and the level-gated action list. Verified live over stdio
+against both a Pact of the Chain warlock (imp: Tiny fiend, AC 13, fly 40,
+darkvision 120, Deception +4, no actions) and a drakewarden 8 (AC 17 /
+45 HP, off-field, Summon Drake 1/1, Bite + Magic Fang, no Drake's Breath).
+
 Known gap from this slice: a Pact of the Chain warlock can *cast* find
 familiar (the invocation is the casting route) but the spell still doesn't
 appear in their spellbook — the engine has no feature-grants-a-spell-entry
@@ -215,7 +225,7 @@ Engine commit `feat(sheet): owner-linked companions with derived stat blocks`; c
 `Companion.stat_block: Own | Monster(index)`; find familiar (beast CR ≤ 1 choice), TCE Beast Master's Companion (wolf/spider/etc. + the p.61 optional features), animate dead (zombie/skeleton, thrall command rules), conjure/summon spells (duration + concentration gates). Reuses `CommandRule` + meters.
 
 ## Phase 3 (later) — surfaces
-Sheet tab rows (Companions group with HP pips + meters), MCP `companion_status` + turn-legality in `cast_sequence` (bonus-action command vs bonus-action spell), dungeon-tracker tokens linked to the owner, wiki `owned:yes` lens inclusion.
+DONE: MCP `companion_status` (36dd498). REMAINING: sheet tab rows (Companions group with HP pips + meters), turn-legality in `cast_sequence` (bonus-action command vs bonus-action spell), dungeon-tracker tokens linked to the owner, wiki `owned:yes` lens inclusion.
 
 ## Risks / notes
 - `Character` field ripple into `blackletter_scripting` (two destructures + one rebuild init).
