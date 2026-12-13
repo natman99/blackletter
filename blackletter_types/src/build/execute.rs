@@ -327,6 +327,38 @@ pub fn spec_to_draft(corpus: &Corpus, spec: &BuildSpec) -> anyhow::Result<Draft>
         }
         d.choices.push(chosen);
     }
+    // Background proficiency prompts (noble's gaming set, folk hero's
+    // artisan's tools, …) draw from the same pool, after the trait
+    // prompts in `draft.choices` order.
+    for opt in &super::background_proficiency_prompts(corpus, d.background.as_deref()) {
+        let cands = opt.candidates();
+        let mut chosen = Vec::new();
+        let need = usize::try_from(opt.choose).unwrap_or(0);
+        for entry in &mut pool {
+            if entry.1 || chosen.len() == need {
+                continue;
+            }
+            if let Some(ci) = cands.iter().position(|c| cand_match(c, entry.0)) {
+                entry.1 = true;
+                chosen.push(ci);
+            }
+        }
+        if chosen.len() != need {
+            bail!(
+                "background proficiency prompt \"{}\" (choose {need}) got {} pick(s); skills: {:?}, tools: {:?}; options: {}",
+                opt.desc,
+                chosen.len(),
+                spec.choices.skills,
+                spec.choices.tools,
+                cands
+                    .iter()
+                    .map(|c| format!("{} ({})", c.name, c.index))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
+        d.choices.push(chosen);
+    }
     if let Some(unused) = pool.iter().find(|(_, used)| !*used).map(|(w, _)| *w) {
         bail!(
             "proficiency pick {unused:?} matches no {} proficiency option",
@@ -401,11 +433,13 @@ pub fn spec_from_draft(corpus: &Corpus, draft: &Draft) -> Option<BuildSpec> {
     let equip_n = class.starting_equipment_options.len();
     let trait_prompts =
         super::trait_proficiency_prompts(corpus, draft.race.as_deref(), draft.subrace.as_deref());
+    let bg_prompts = super::background_proficiency_prompts(corpus, draft.background.as_deref());
     for (oi, opt) in class
         .starting_equipment_options
         .iter()
         .chain(class.proficiency_choices.iter())
         .chain(trait_prompts.iter())
+        .chain(bg_prompts.iter())
         .enumerate()
     {
         let cands = opt.candidates();

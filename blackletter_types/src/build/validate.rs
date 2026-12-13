@@ -348,6 +348,34 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
                 ));
             }
         }
+        for opt in &super::background_proficiency_prompts(corpus, Some(&spec.background)) {
+            let cands = opt.candidates();
+            let need = usize::try_from(opt.choose).unwrap_or(0);
+            let mut chosen = 0;
+            for entry in &mut pool {
+                if entry.1 || chosen == need {
+                    continue;
+                }
+                if cands.iter().any(|c| cand_match(c, entry.0)) {
+                    entry.1 = true;
+                    chosen += 1;
+                }
+            }
+            if chosen != need {
+                errs.push(format!(
+                    "background proficiency prompt {:?} (choose {need}) got {chosen} pick(s); \
+                     skills: {:?}, tools: {:?}; options: {}",
+                    opt.desc,
+                    spec.choices.skills,
+                    spec.choices.tools,
+                    cands
+                        .iter()
+                        .map(|c| format!("{} ({})", c.name, c.index))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ));
+            }
+        }
         for (want, used) in pool {
             if !used {
                 errs.push(format!(

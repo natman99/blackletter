@@ -216,6 +216,13 @@ impl WizardView {
             self.draft.race.as_deref(),
             self.draft.subrace.as_deref(),
         ));
+        // Background "choose a type of gaming set / artisan's tools /
+        // vehicle" prompts, last in the same ordinal scheme the engine
+        // uses for `draft.choices`.
+        opts.extend(blackletter_types::build::background_proficiency_prompts(
+            &self.corpus,
+            self.draft.background.as_deref(),
+        ));
         opts
     }
 

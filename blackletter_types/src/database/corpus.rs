@@ -29,15 +29,25 @@ use super::{
     traits::Trait as DatabaseTrait,
 };
 
-/// Expand every equipment_category-backed option set on a class row into
-/// concrete members. Runs at corpus load AND after every pack merge, so a
-/// pack-provided class gets the same treatment as an SRD row.
-fn expand_class_option_sets(classes: &mut [DatabaseClass], categories: &[EquipmentCategory]) {
+/// Expand every equipment_category-backed option set on class and
+/// background rows into concrete members. Runs at corpus load AND after
+/// every pack merge, so pack-provided rows get the same treatment as
+/// SRD rows.
+fn expand_class_option_sets(
+    classes: &mut [DatabaseClass],
+    backgrounds: &mut [Background],
+    categories: &[EquipmentCategory],
+) {
     for class in classes {
         for opt in &mut class.starting_equipment_options {
             opt.expand_categories(categories);
         }
         for opt in &mut class.proficiency_choices {
+            opt.expand_categories(categories);
+        }
+    }
+    for bg in backgrounds {
+        for opt in &mut bg.proficiency_choices {
             opt.expand_categories(categories);
         }
     }
@@ -135,7 +145,7 @@ impl Corpus {
 
         // Expand equipment_category option sets into concrete members so
         // wizard prompts (plan Task 5.1) can list real candidates.
-        expand_class_option_sets(&mut c.classes, &c.equipment_categories);
+        expand_class_option_sets(&mut c.classes, &mut c.backgrounds, &c.equipment_categories);
         read(&dir.join("5e-SRD-Subclasses.json"), &mut c.subclasses)?;
         read(&dir.join("5e-SRD-Backgrounds.json"), &mut c.backgrounds)?;
         read(&dir.join("5e-SRD-Traits.json"), &mut c.traits)?;
@@ -341,7 +351,11 @@ impl Corpus {
         // load() only ever saw the SRD's class rows, so a pack class
         // (artificer's artisan's-tools choice) kept an unexpanded set and
         // its prompt had zero candidates to pick from.
-        expand_class_option_sets(&mut self.classes, &self.equipment_categories);
+        expand_class_option_sets(
+            &mut self.classes,
+            &mut self.backgrounds,
+            &self.equipment_categories,
+        );
         self.build_indexes();
         Ok(())
     }

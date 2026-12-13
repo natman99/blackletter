@@ -482,6 +482,24 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
         }
     }
 
+    // Background proficiency prompts (noble's gaming set, folk hero's
+    // artisan's tools, soldier's land vehicles): same machinery,
+    // occupying `draft.choices` immediately after the trait prompts.
+    let bg_prompts = background_proficiency_prompts(corpus, Some(bi));
+    let bg_base = prof_base + trait_prompts.len();
+    for (i, opt) in bg_prompts.iter().enumerate() {
+        let Some(selected) = draft.choices.get(bg_base + i) else {
+            continue;
+        };
+        let cands = opt.candidates();
+        for ci_idx in selected {
+            let Some(cand) = cands.get(*ci_idx) else {
+                continue;
+            };
+            apply_choice_candidate(&mut c, &cand.index);
+        }
+    }
+
     // Starting equipment: the fixed package, then the chosen alternatives.
     // Armor and shields arrive WORN — a created character is assumed to
     // wear what it picked (equip/unequip remains live on the sheet).
@@ -553,6 +571,21 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
         let have = draft
             .choices
             .get(prof_base + i)
+            .map(|s| opt.counted_selections(s))
+            .unwrap_or(0);
+        let need = usize::try_from(opt.choose).unwrap_or(0);
+        anyhow::ensure!(
+            have == need,
+            "unanswered choice: {} ({have}/{need})",
+            opt.desc
+        );
+    }
+    let bg_prompts = background_proficiency_prompts(corpus, Some(bi));
+    let bg_base = prof_base + trait_prompts.len();
+    for (i, opt) in bg_prompts.iter().enumerate() {
+        let have = draft
+            .choices
+            .get(bg_base + i)
             .map(|s| opt.counted_selections(s))
             .unwrap_or(0);
         let need = usize::try_from(opt.choose).unwrap_or(0);
@@ -669,6 +702,20 @@ pub fn trait_proficiency_prompts(
         });
     }
     prompts
+}
+
+/// The background row's "choose N" proficiency grants (noble's gaming
+/// set, folk hero's artisan's tools, soldier's land vehicles): same
+/// machinery as the class `proficiency_choices`, occupying
+/// `draft.choices` immediately after the trait prompts.
+pub fn background_proficiency_prompts(
+    corpus: &Corpus,
+    background: Option<&str>,
+) -> Vec<crate::database::options::ChoiceOption> {
+    background
+        .and_then(|b| corpus.background(b))
+        .map(|b| b.proficiency_choices.clone())
+        .unwrap_or_default()
 }
 
 /// Apply one chosen candidate from a proficiency prompt: skill refs
@@ -1853,6 +1900,69 @@ pub(crate) mod tests {
             "feather-fall".into(),
         ];
         d
+    }
+
+    /// A background row's "choose N" proficiency grants (noble's
+    /// gaming set, folk hero's artisan's tools) ride the same prompt
+    /// machinery as the class's, ordered after the trait prompts.
+    #[test]
+    fn background_proficiency_choice_grants_the_pick() {
+        use crate::database::background::Background;
+        use crate::database::options::{ChoiceOption, OptionItem, OptionSet};
+        use crate::database::reference::Edition;
+        use crate::database::reference::Reference;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en");
+        let mut corpus = Corpus::load(&dir, Edition::Y2014).expect("vendored corpus loads");
+        corpus.backgrounds.push(Background {
+            index: "test-gamer".into(),
+            name: "Test Gamer".into(),
+            starting_proficiencies: vec![],
+            proficiency_choices: vec![ChoiceOption {
+                desc: "Choose a type of gaming set".into(),
+                choose: 1,
+                kind: "proficiencies".into(),
+                from: Some(OptionSet {
+                    set_type: "options_array".into(),
+                    options: vec![
+                        OptionItem {
+                            item_type: "reference".into(),
+                            item: Some(Reference::new("dice-set", "Dice Set")),
+                            ..Default::default()
+                        },
+                        OptionItem {
+                            item_type: "reference".into(),
+                            item: Some(Reference::new("playing-card-set", "Playing Card Set")),
+                            ..Default::default()
+                        },
+                    ],
+                    equipment_category: None,
+                }),
+            }],
+            language_options: None,
+            starting_equipment: vec![],
+            starting_gold: None,
+            feature: None,
+        });
+        let corpus = Arc::new(corpus);
+        let mut d = wizard_draft();
+        d.background = Some("test-gamer".into());
+        // Wizard prompts: 3 equipment + 1 class proficiency + 0 trait
+        // prompts, so the background prompt sits at ordinal 4.
+        d.choices = vec![vec![0], vec![0], vec![0], vec![0, 1], vec![1]];
+        let c = build_character(&corpus, &d).expect("gamer builds");
+        assert!(
+            c.proficiencies.has("playing-card-set"),
+            "the picked gaming set lands on the sheet"
+        );
+        assert!(!c.proficiencies.has("dice-set"), "only the pick lands");
+        // The prompt must be answered like every other one.
+        let mut d2 = d;
+        d2.choices.pop();
+        let e = build_character(&corpus, &d2).unwrap_err().to_string();
+        assert!(
+            e.contains("unanswered choice: Choose a type of gaming set"),
+            "{e}"
+        );
     }
 
     /// TCE "Customizing Your Origin" (p.8): the draft may reassign the

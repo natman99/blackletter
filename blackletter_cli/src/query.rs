@@ -370,6 +370,9 @@ pub fn prompts(c: &Corpus, index: &str) -> anyhow::Result<()> {
         if !prof.is_empty() {
             writeln!(out, "  fixed proficiencies: {}", prof.join(", "))?;
         }
+        for o in &b.proficiency_choices {
+            dump_choice(&mut out, o);
+        }
         if let Some(l) = &b.language_options {
             let opts: Vec<String> = l
                 .from

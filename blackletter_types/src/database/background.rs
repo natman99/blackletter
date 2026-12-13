@@ -12,6 +12,12 @@ pub struct Background {
     pub name: String,
     #[serde(default)]
     pub starting_proficiencies: Vec<Ref>,
+    /// "Choose N" proficiency grants (noble's gaming set, folk hero's
+    /// artisan's tools, soldier's land vehicles). Same shape as the
+    /// class rows' `proficiency_choices`.
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub proficiency_choices: Vec<crate::database::options::ChoiceOption>,
     pub language_options: Option<LanguageOptions>,
     #[serde(default)]
     pub starting_equipment: Vec<EquipmentEntry>,
