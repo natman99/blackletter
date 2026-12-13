@@ -36,6 +36,11 @@ pub struct Draft {
     /// Picks for a race whose ability bonuses are a choice (variant
     /// human pack row): ability-score indexes like "dex", "int".
     pub ability_bonuses: Vec<String>,
+    /// TCE "Customizing Your Origin" (p.8): when non-empty this REPLACES
+    /// the race/subrace Ability Score Increase trait entirely. The bonus
+    /// sizes must match the race's increases exactly (a +2 stays a +2),
+    /// and no two increases may land on the same score.
+    pub custom_origin_bonuses: Vec<crate::sheet::feature::AbilityScoreBonus>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +140,29 @@ fn grant_item(c: &mut Character, item: Item) {
     }
 }
 
+/// The multiset of a race's ability-score increases: fixed row bonuses,
+/// subrace bonuses, and one bonus per CHOSEN option slot (rows are
+/// uniform per slot; the first option's size stands in). TCE's
+/// Customizing Your Origin reassigns exactly this multiset.
+pub fn race_increase_pool(
+    race_db: &crate::database::race::Race,
+    subrace_db: Option<&crate::database::race::DatabaseSubrace>,
+) -> Vec<i64> {
+    let mut pool: Vec<i64> = race_db.ability_bonuses.iter().map(|b| b.bonus).collect();
+    if let Some(sub) = subrace_db {
+        pool.extend(sub.ability_bonuses.iter().map(|b| b.bonus));
+    }
+    if let Some(opts) = &race_db.ability_bonus_options {
+        let each = opts.from.options.first().map(|o| o.bonus).unwrap_or(1);
+        pool.extend(std::iter::repeat_n(
+            each,
+            usize::try_from(opts.choose).unwrap_or(0),
+        ));
+    }
+    pool.sort_unstable();
+    pool
+}
+
 /// Turn a completed draft into a granted level-1 character (plan Task
 /// 5.1 step 7): typed race/class/background, level-1 features, trait
 /// prose, skill proficiencies, standard-array scores with race bonuses
@@ -164,7 +192,11 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
     // A race whose row grants bonuses as a CHOICE (variant human pack
     // row: +1 to two different scores): the draft's picks ADD to the
     // row's fixed bonuses (half-elf: fixed +2 Cha plus two chosen +1s).
-    if let Some(opts) = &race_db.ability_bonus_options {
+    // Custom origin (TCE) replaces the whole trait, so the choice picks
+    // are skipped when an allocation is present.
+    if let Some(opts) = &race_db.ability_bonus_options
+        && draft.custom_origin_bonuses.is_empty()
+    {
         let need = usize::try_from(opts.choose).unwrap_or(0);
         if draft.ability_bonuses.len() != need {
             anyhow::bail!(
@@ -211,6 +243,37 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
     if let Some(si) = &draft.subrace {
         let sub = corpus.subrace(si).ctx_missing("subrace", si)?;
         race.apply_subrace(sub);
+    }
+    // TCE "Customizing Your Origin" (p.8): "take any ability score
+    // increase you gain in your race or subrace and apply it to an
+    // ability score of your choice. If you gain more than one increase,
+    // you can't apply those increases to the same ability score". The
+    // sizes are preserved (a +2 stays a +2); only the targets move.
+    if !draft.custom_origin_bonuses.is_empty() {
+        let pool = race_increase_pool(
+            race_db,
+            draft.subrace.as_deref().and_then(|si| corpus.subrace(si)),
+        );
+        let mut got: Vec<i64> = draft
+            .custom_origin_bonuses
+            .iter()
+            .map(|b| i64::from(b.bonus))
+            .collect();
+        got.sort_unstable();
+        anyhow::ensure!(
+            got == pool,
+            "custom origin must reassign exactly the race's increases {pool:?}; draft gives {got:?}"
+        );
+        let mut seen: Vec<Score> = Vec::new();
+        for b in &draft.custom_origin_bonuses {
+            anyhow::ensure!(
+                !seen.contains(&b.score),
+                "custom origin increases can't stack on one score ({:?} twice)",
+                b.score
+            );
+            seen.push(b.score);
+        }
+        race.ability_bonuses = draft.custom_origin_bonuses.clone();
     }
 
     // Class.
@@ -1470,6 +1533,11 @@ pub struct Choices {
     /// ["dex", "int"]).
     #[serde(default)]
     pub ability_bonuses: Vec<String>,
+    /// TCE "Customizing Your Origin" (p.8): replaces the race/subrace
+    /// increases entirely; sizes must match the race's increases and
+    /// scores must be distinct (validated).
+    #[serde(default)]
+    pub custom_origin_bonuses: Vec<crate::sheet::feature::AbilityScoreBonus>,
     /// Class proficiency picks that are not skills (monk's artisan's
     /// tools/instrument option etc.).
     #[serde(default)]
@@ -1785,6 +1853,113 @@ pub(crate) mod tests {
             "feather-fall".into(),
         ];
         d
+    }
+
+    /// TCE "Customizing Your Origin" (p.8): the draft may reassign the
+    /// race's increases onto different scores — same sizes, no stacking.
+    /// Half-elf pool: fixed +2 Cha plus two chosen +1s.
+    #[test]
+    fn custom_origin_reassigns_the_race_increases() {
+        use crate::sheet::feature::AbilityScoreBonus;
+        let corpus = test_corpus();
+        let mut d = wizard_draft();
+        d.race = Some("half-elf".into());
+        d.subrace = None;
+        // Half-elf adds a Skill Versatility prompt after the wizard's.
+        d.choices = vec![vec![0], vec![0], vec![0], vec![0, 1], vec![0, 1]];
+        d.custom_origin_bonuses = vec![
+            AbilityScoreBonus {
+                score: Score::Int,
+                bonus: 2,
+            },
+            AbilityScoreBonus {
+                score: Score::Wis,
+                bonus: 1,
+            },
+            AbilityScoreBonus {
+                score: Score::Dex,
+                bonus: 1,
+            },
+        ];
+        let c = build_character(&corpus, &d).expect("custom-origin half-elf builds");
+        // Draft scores: str8 dex15 con14 int13 wis12 cha10.
+        let eff = c.effective_scores();
+        assert_eq!(eff.get(&Score::Int).get(), 15, "the +2 moved to Int");
+        assert_eq!(eff.get(&Score::Wis).get(), 13, "+1 to Wis");
+        assert_eq!(eff.get(&Score::Dex).get(), 16, "+1 to Dex");
+        assert_eq!(eff.get(&Score::Cha).get(), 10, "the fixed +2 Cha is gone");
+        assert_eq!(
+            c.race.as_ref().unwrap().ability_bonuses.len(),
+            3,
+            "allocation replaced the trait"
+        );
+    }
+
+    /// Custom origin keeps the increase SIZES (a +2 stays a +2) and
+    /// forbids stacking two increases on one score.
+    #[test]
+    fn custom_origin_rejects_stacking_and_wrong_multisets() {
+        use crate::sheet::feature::AbilityScoreBonus;
+        let corpus = test_corpus();
+        let mut d = wizard_draft();
+        d.race = Some("half-elf".into());
+        d.subrace = None;
+        d.choices = vec![vec![0], vec![0], vec![0], vec![0, 1], vec![0, 1]];
+        // Right sizes, but two increases land on Int.
+        d.custom_origin_bonuses = vec![
+            AbilityScoreBonus {
+                score: Score::Int,
+                bonus: 2,
+            },
+            AbilityScoreBonus {
+                score: Score::Int,
+                bonus: 1,
+            },
+            AbilityScoreBonus {
+                score: Score::Dex,
+                bonus: 1,
+            },
+        ];
+        let e = build_character(&corpus, &d).unwrap_err().to_string();
+        assert!(e.contains("can't stack"), "{e}");
+        // Wrong sizes: [2,2] instead of the pool's [2,1,1].
+        d.custom_origin_bonuses = vec![
+            AbilityScoreBonus {
+                score: Score::Int,
+                bonus: 2,
+            },
+            AbilityScoreBonus {
+                score: Score::Wis,
+                bonus: 2,
+            },
+        ];
+        let e = build_character(&corpus, &d).unwrap_err().to_string();
+        assert!(e.contains("must reassign"), "{e}");
+    }
+
+    /// A fixed-bonus race (dragonborn: +2 Str, +1 Cha) can be fully
+    /// remapped: the sizes travel, the targets move.
+    #[test]
+    fn custom_origin_remaps_a_fixed_bonus_race() {
+        use crate::sheet::feature::AbilityScoreBonus;
+        let corpus = test_corpus();
+        let mut d = wizard_draft();
+        d.race = Some("dragonborn".into());
+        d.subrace = None;
+        d.custom_origin_bonuses = vec![
+            AbilityScoreBonus {
+                score: Score::Cha,
+                bonus: 2,
+            },
+            AbilityScoreBonus {
+                score: Score::Str,
+                bonus: 1,
+            },
+        ];
+        let c = build_character(&corpus, &d).expect("custom-origin dragonborn builds");
+        let eff = c.effective_scores();
+        assert_eq!(eff.get(&Score::Cha).get(), 12, "the +2 moved to Cha");
+        assert_eq!(eff.get(&Score::Str).get(), 9, "Str keeps only the +1");
     }
 
     #[test]

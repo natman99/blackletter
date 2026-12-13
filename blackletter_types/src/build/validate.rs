@@ -91,7 +91,47 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
 
     // ---- race-driven choices ----
     if let Some(race) = race {
-        if let Some(opts) = &race.ability_bonus_options {
+        let subrace_row = spec.subrace.as_deref().and_then(|want| {
+            corpus
+                .subraces
+                .iter()
+                .find(|s| s.index == want || s.name.eq_ignore_ascii_case(want))
+        });
+        if !spec.choices.custom_origin_bonuses.is_empty() {
+            // TCE "Customizing Your Origin" (p.8): the race/subrace
+            // increases are reassigned whole — same sizes, distinct
+            // scores, no choice picks alongside.
+            let pool = super::race_increase_pool(race, subrace_row);
+            let mut got: Vec<i64> = spec
+                .choices
+                .custom_origin_bonuses
+                .iter()
+                .map(|b| i64::from(b.bonus))
+                .collect();
+            got.sort_unstable();
+            if got != pool {
+                errs.push(format!(
+                    "custom origin must reassign exactly {}'s increases {pool:?}; spec gives {got:?}",
+                    race.name
+                ));
+            }
+            let mut seen = Vec::new();
+            for b in &spec.choices.custom_origin_bonuses {
+                if seen.contains(&b.score) {
+                    errs.push(format!(
+                        "custom origin increases can't stack on one score ({:?} twice)",
+                        b.score
+                    ));
+                }
+                seen.push(b.score);
+            }
+            if !spec.choices.ability_bonuses.is_empty() {
+                errs.push(format!(
+                    "custom origin replaces the race's bonus choices; drop ability_bonuses: {:?}",
+                    spec.choices.ability_bonuses
+                ));
+            }
+        } else if let Some(opts) = &race.ability_bonus_options {
             let need = usize::try_from(opts.choose).unwrap_or(0);
             if spec.choices.ability_bonuses.len() != need {
                 errs.push(format!(

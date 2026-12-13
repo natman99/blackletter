@@ -176,6 +176,7 @@ pub fn spec_to_draft(corpus: &Corpus, spec: &BuildSpec) -> anyhow::Result<Draft>
         d.scores[i] = spec.scores.get(*key).copied();
     }
     d.ability_bonuses = spec.choices.ability_bonuses.clone();
+    d.custom_origin_bonuses = spec.choices.custom_origin_bonuses.clone();
 
     // Equipment prompts: assign each spec pick to the prompt whose
     // candidate list contains it; every prompt must get exactly
@@ -393,6 +394,7 @@ pub fn spec_from_draft(corpus: &Corpus, draft: &Draft) -> Option<BuildSpec> {
         }
     }
     spec.choices.ability_bonuses = draft.ability_bonuses.clone();
+    spec.choices.custom_origin_bonuses = draft.custom_origin_bonuses.clone();
     // Draft.choices mirrors the wizard's pending_options order:
     // equipment prompts first, then class proficiency prompts, then
     // trait proficiency prompts.

@@ -41,6 +41,7 @@ actions!(
         WizardCycleDown,
         WizardCycleUp,
         WizardClearScore,
+        WizardCustom,
         WizardCancel
     ]
 );
@@ -67,6 +68,8 @@ pub fn wizard_keys() -> Vec<KeyBinding> {
         KeyBinding::new("left", WizardCycleDown, ctx),
         KeyBinding::new("right", WizardCycleUp, ctx),
         KeyBinding::new("backspace", WizardClearScore, ctx),
+        // TCE "Customizing Your Origin" toggle on the bonus step.
+        KeyBinding::new("c", WizardCustom, ctx),
         KeyBinding::new("escape", WizardCancel, ctx),
     ];
     // NOTE: deliberately no field_keys(WIZARD_CTX) here — the name step
@@ -146,6 +149,10 @@ pub struct WizardView {
     on_finish: Option<FinishFn>,
     /// Viewport for the step's scrollable row list (short windows).
     scroll: ScrollHandle,
+    /// TCE "Customizing Your Origin" (p.8) mode on the bonus step: the
+    /// race's increases are reassigned by hand (draft.custom_origin_bonuses
+    /// carries the allocation).
+    custom_origin: bool,
 }
 
 impl WizardView {
@@ -178,6 +185,7 @@ impl WizardView {
             focus_handle: cx.focus_handle(),
             on_finish: Some(Box::new(on_finish)),
             scroll: ScrollHandle::new(),
+            custom_origin: false,
         };
         me.say("start with a name — enter continues", cx);
         me
@@ -223,6 +231,107 @@ impl WizardView {
             .and_then(|r| r.ability_bonus_options.clone())
     }
 
+    /// The race+subrace increase multiset the bonus step manages: fixed
+    /// row bonuses, subrace bonuses, and one per chosen slot.
+    fn increase_pool(&self) -> Vec<i64> {
+        match self
+            .draft
+            .race
+            .as_deref()
+            .and_then(|ri| self.corpus.race(ri))
+        {
+            Some(r) => {
+                let sub = self
+                    .draft
+                    .subrace
+                    .as_deref()
+                    .and_then(|si| self.corpus.subrace(si));
+                blackletter_types::build::race_increase_pool(r, sub)
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Prefill for entering custom-origin mode: the race's own mapping
+    /// (fixed bonuses as-is, chosen slots on the first unused option
+    /// scores), so toggling the mode starts from the default build.
+    fn default_allocation(&self) -> Vec<blackletter_types::sheet::feature::AbilityScoreBonus> {
+        use blackletter_types::sheet::feature::AbilityScoreBonus;
+        let mut out: Vec<AbilityScoreBonus> = Vec::new();
+        let Some(r) = self
+            .draft
+            .race
+            .as_deref()
+            .and_then(|ri| self.corpus.race(ri))
+        else {
+            return out;
+        };
+        let mut push = |index: &str, bonus: i64, out: &mut Vec<AbilityScoreBonus>| {
+            if let Some(pos) = Score::ALL_STR.iter().position(|k| *k == index) {
+                out.push(AbilityScoreBonus {
+                    score: Score::ALL[pos],
+                    bonus: i32::try_from(bonus).unwrap_or(1),
+                });
+            }
+        };
+        for b in &r.ability_bonuses {
+            push(&b.ability_score.index, b.bonus, &mut out);
+        }
+        if let Some(si) = self.draft.subrace.as_deref()
+            && let Some(sub) = self.corpus.subrace(si)
+        {
+            for b in &sub.ability_bonuses {
+                push(&b.ability_score.index, b.bonus, &mut out);
+            }
+        }
+        if let Some(opts) = &r.ability_bonus_options {
+            let mut need = usize::try_from(opts.choose).unwrap_or(0);
+            for o in &opts.from.options {
+                if need == 0 {
+                    break;
+                }
+                let taken = out.iter().any(|b| {
+                    Score::ALL
+                        .iter()
+                        .position(|s| *s == b.score)
+                        .and_then(|p| Score::ALL_STR.get(p))
+                        == Some(&o.ability_score.index.as_str())
+                });
+                if taken {
+                    continue;
+                }
+                push(&o.ability_score.index, o.bonus, &mut out);
+                need -= 1;
+            }
+        }
+        out
+    }
+
+    /// Custom-origin allocation is legal when it reassigns exactly the
+    /// race's increase multiset onto distinct scores (TCE p.8).
+    fn custom_allocation_valid(&self) -> bool {
+        let pool = self.increase_pool();
+        let mut got: Vec<i64> = self
+            .draft
+            .custom_origin_bonuses
+            .iter()
+            .map(|b| i64::from(b.bonus))
+            .collect();
+        got.sort_unstable();
+        if got != pool {
+            return false;
+        }
+        let mut seen: Vec<Score> = Vec::new();
+        self.draft.custom_origin_bonuses.iter().all(|b| {
+            if seen.contains(&b.score) {
+                false
+            } else {
+                seen.push(b.score);
+                true
+            }
+        })
+    }
+
     /// Rebuild the step list after race/class picks: subrace step appears
     /// only for subrace-bearing races; one Choice step per class option.
     fn rebuild_steps(&mut self) {
@@ -234,7 +343,7 @@ impl WizardView {
         {
             steps.push(Step::Subrace);
         }
-        if self.ability_bonus_options().is_some_and(|o| o.choose > 0) {
+        if !self.increase_pool().is_empty() {
             steps.push(Step::AbilityBonuses);
         }
         steps.push(Step::Class);
@@ -382,11 +491,30 @@ impl WizardView {
             Step::Background => self.open_picker(PickKind::Background, window, cx),
             Step::Scores => self.say("↑/↓ pick · ←/→ cycle the array · backspace clears", cx),
             Step::AbilityBonuses => {
-                let need = self.ability_bonus_options().map(|o| o.choose).unwrap_or(0);
-                self.say(
-                    format!("choose {need} — j/k move · space toggles · enter confirms"),
-                    cx,
-                );
+                if self.custom_origin {
+                    let pool = self.increase_pool();
+                    self.say(
+                        format!(
+                            "custom origin (TCE) — reassign {pool:?} onto different scores · space cycles a row · c back to normal"
+                        ),
+                        cx,
+                    );
+                } else {
+                    let need = self.ability_bonus_options().map(|o| o.choose).unwrap_or(0);
+                    if need > 0 {
+                        self.say(
+                            format!(
+                                "choose {need} — j/k move · space toggles · enter confirms · c for TCE custom origin"
+                            ),
+                            cx,
+                        );
+                    } else {
+                        self.say(
+                            "fixed racial bonuses — enter continues · c for TCE custom origin",
+                            cx,
+                        );
+                    }
+                }
             }
             Step::Choice(i) => {
                 let opts = self.pending_options();
@@ -515,12 +643,17 @@ impl WizardView {
                     self.draft.subrace = None;
                     // Chosen bonuses belong to the old race's option set.
                     self.draft.ability_bonuses.clear();
+                    self.draft.custom_origin_bonuses.clear();
+                    self.custom_origin = false;
                     self.rebuild_steps();
                     self.say("race chosen", cx);
                     self.advance(window, cx);
                 }
                 PickKind::Subrace => {
                     self.draft.subrace = Some(index);
+                    // The subrace's fixed bonuses join the increase pool:
+                    // a half-built custom allocation no longer matches.
+                    self.draft.custom_origin_bonuses.clear();
                     self.say("subrace chosen", cx);
                     self.advance(window, cx);
                 }
@@ -615,10 +748,15 @@ impl WizardView {
     fn move_sel(&mut self, dir: isize, cx: &mut Context<Self>) {
         let last = match self.step() {
             Step::Scores => 5,
-            Step::AbilityBonuses => self
-                .ability_bonus_options()
-                .map(|o| o.from.options.len().saturating_sub(1))
-                .unwrap_or(0),
+            Step::AbilityBonuses => {
+                if self.custom_origin {
+                    5
+                } else {
+                    self.ability_bonus_options()
+                        .map(|o| o.from.options.len().saturating_sub(1))
+                        .unwrap_or(0)
+                }
+            }
             Step::Spells => self.total_slots().saturating_sub(1),
             Step::Choice(i) => {
                 let opts = self.pending_options();
@@ -676,6 +814,46 @@ impl WizardView {
     }
 
     // ---- choice steps ----
+
+    fn cycle_custom_bonus(&mut self, cx: &mut Context<Self>) {
+        let Some(&score) = Score::ALL.get(self.sel) else {
+            return;
+        };
+        let pos = self
+            .draft
+            .custom_origin_bonuses
+            .iter()
+            .position(|b| b.score == score);
+        match pos {
+            None => self
+                .draft
+                .custom_origin_bonuses
+                .push(blackletter_types::sheet::feature::AbilityScoreBonus { score, bonus: 1 }),
+            Some(i) => {
+                let cur = self.draft.custom_origin_bonuses[i].bonus;
+                if cur < 2 {
+                    self.draft.custom_origin_bonuses[i].bonus = cur + 1;
+                } else {
+                    self.draft.custom_origin_bonuses.remove(i);
+                }
+            }
+        }
+        let now = self
+            .draft
+            .custom_origin_bonuses
+            .iter()
+            .find(|b| b.score == score)
+            .map(|b| format!("+{}", b.bonus))
+            .unwrap_or_else(|| "—".into());
+        self.say(
+            format!(
+                "{score} now {now} · pool {:?} · c back to normal",
+                self.increase_pool()
+            ),
+            cx,
+        );
+        cx.notify();
+    }
 
     fn toggle_ability_bonus(&mut self, cx: &mut Context<Self>) {
         let Some(opts) = self.ability_bonus_options() else {
@@ -785,9 +963,15 @@ impl WizardView {
             m.push("subrace".into());
         }
         if self.steps.contains(&Step::AbilityBonuses) {
-            let need = self.ability_bonus_options().map(|o| o.choose).unwrap_or(0);
-            if self.draft.ability_bonuses.len() as i64 != need {
-                m.push("ability bonuses".into());
+            if self.custom_origin {
+                if !self.custom_allocation_valid() {
+                    m.push("ability bonuses".into());
+                }
+            } else {
+                let need = self.ability_bonus_options().map(|o| o.choose).unwrap_or(0);
+                if self.draft.ability_bonuses.len() as i64 != need {
+                    m.push("ability bonuses".into());
+                }
             }
         }
         if self.draft.class.is_none() {
@@ -1175,57 +1359,156 @@ impl Render for WizardView {
                     .child(self.scrollable(div()).children(rows))
             }
             Step::AbilityBonuses => {
-                let opts = self.ability_bonus_options().unwrap_or_default();
-                let rows: Vec<_> = opts
-                    .from
-                    .options
-                    .iter()
-                    .enumerate()
-                    .map(|(j, o)| {
-                        let picked = self
+                if self.custom_origin {
+                    let rows: Vec<_> = Score::ALL_STR
+                        .iter()
+                        .enumerate()
+                        .map(|(j, name)| {
+                            let score = Score::ALL[j];
+                            let cur = self
+                                .draft
+                                .custom_origin_bonuses
+                                .iter()
+                                .find(|b| b.score == score)
+                                .map(|b| b.bonus);
+                            let cursor = j == self.sel;
+                            div()
+                                .id(("cust", j))
+                                .px_2()
+                                .py_0()
+                                .rounded_sm()
+                                .flex()
+                                .gap_3()
+                                .when(cursor, |d| d.bg(theme::raised()))
+                                .on_click(cx.listener(move |this, _, _window, _cx| {
+                                    this.sel = j;
+                                }))
+                                .child(
+                                    div()
+                                        .w(gpui::px(110.))
+                                        .text_color(theme::faint())
+                                        .child(name.to_uppercase()),
+                                )
+                                .child(div().w(gpui::px(50.)).child(
+                                    cur.map(|b| format!("+{b}")).unwrap_or_else(|| "—".into()),
+                                ))
+                        })
+                        .collect();
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_lg().child(format!(
+                            "Custom origin (TCE) — reassign {:?} onto different scores",
+                            self.increase_pool()
+                        )))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(theme::faint())
+                                .child("j/k move · space cycles the row (+1/+2/off) · c back to normal · enter checks"),
+                        )
+                        .child(self.scrollable(div()).children(rows))
+                } else {
+                    let opts = self.ability_bonus_options().unwrap_or_default();
+                    let rows: Vec<_> = if opts.from.options.is_empty() {
+                        // Fixed-bonus race: informational rows only.
+                        let mut names: Vec<(String, i64)> = Vec::new();
+                        if let Some(r) = self
                             .draft
-                            .ability_bonuses
-                            .contains(&o.ability_score.index);
-                        let cursor = j == self.sel;
-                        div()
-                            .id(("bonus", j))
-                            .px_2()
-                            .py_0()
-                            .rounded_sm()
-                            .flex()
-                            .gap_3()
-                            .when(cursor, |d| d.bg(theme::raised()))
-                            .on_click(cx.listener(move |this, _, _window, _cx| {
-                                this.sel = j;
-                            }))
-                            .child(div().w(gpui::px(24.)).child(if picked { "x" } else { "" }))
-                            .child(
+                            .race
+                            .as_deref()
+                            .and_then(|ri| self.corpus.race(ri))
+                        {
+                            for b in &r.ability_bonuses {
+                                names.push((b.ability_score.name.clone(), b.bonus));
+                            }
+                        }
+                        if let Some(si) = self.draft.subrace.as_deref()
+                            && let Some(sub) = self.corpus.subrace(si)
+                        {
+                            for b in &sub.ability_bonuses {
+                                names.push((b.ability_score.name.clone(), b.bonus));
+                            }
+                        }
+                        names
+                            .into_iter()
+                            .enumerate()
+                            .map(|(j, (name, bonus))| {
                                 div()
-                                    .w(gpui::px(110.))
-                                    .text_color(theme::faint())
-                                    .child(o.ability_score.name.clone()),
-                            )
-                            .child(div().w(gpui::px(50.)).child(format!("+{}", o.bonus)))
-                    })
-                    .collect();
-                div()
+                                    .id(("fixedbonus", j))
+                                    .px_2()
+                                    .py_0()
+                                    .flex()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .w(gpui::px(110.))
+                                            .text_color(theme::faint())
+                                            .child(name),
+                                    )
+                                    .child(div().w(gpui::px(50.)).child(format!("+{bonus}")))
+                            })
+                            .collect()
+                    } else {
+                        opts.from
+                            .options
+                            .iter()
+                            .enumerate()
+                            .map(|(j, o)| {
+                                let picked =
+                                    self.draft.ability_bonuses.contains(&o.ability_score.index);
+                                let cursor = j == self.sel;
+                                div()
+                                    .id(("bonus", j))
+                                    .px_2()
+                                    .py_0()
+                                    .rounded_sm()
+                                    .flex()
+                                    .gap_3()
+                                    .when(cursor, |d| d.bg(theme::raised()))
+                                    .on_click(cx.listener(move |this, _, _window, _cx| {
+                                        this.sel = j;
+                                    }))
+                                    .child(div().w(gpui::px(24.)).child(if picked {
+                                        "x"
+                                    } else {
+                                        ""
+                                    }))
+                                    .child(
+                                        div()
+                                            .w(gpui::px(110.))
+                                            .text_color(theme::faint())
+                                            .child(o.ability_score.name.clone()),
+                                    )
+                                    .child(div().w(gpui::px(50.)).child(format!("+{}", o.bonus)))
+                            })
+                            .collect()
+                    };
+                    div()
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .flex_col()
                     .gap_1()
                     .child(
-                        div()
-                            .text_lg()
-                            .child(format!("Racial ability bonuses — choose {}", opts.choose)),
+                        div().text_lg().child(if opts.choose > 0 {
+                            format!("Racial ability bonuses — choose {}", opts.choose)
+                        } else {
+                            "Racial ability bonuses (fixed)".into()
+                        }),
                     )
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme::faint())
-                            .child("j/k move · space toggles · enter confirms"),
+                        div().text_sm().text_color(theme::faint()).child(if opts.choose > 0 {
+                            "j/k move · space toggles · enter confirms · c for TCE custom origin"
+                        } else {
+                            "enter continues · c for TCE custom origin"
+                        }),
                     )
                     .child(self.scrollable(div()).children(rows))
+                }
             }
             Step::Choice(i) => {
                 let opts = self.pending_options();
@@ -1344,24 +1627,39 @@ impl Render for WizardView {
                         }
                     }
                     Step::AbilityBonuses => {
-                        let need = this.ability_bonus_options().map(|o| o.choose).unwrap_or(0);
-                        let got = this.draft.ability_bonuses.len() as i64;
-                        if got == need {
-                            this.advance(window, cx);
-                        } else if got > need {
-                            this.say(
-                                format!(
-                                    "too many: {got} selected, only {need} needed — space unselects"
-                                ),
-                                cx,
-                            );
+                        if this.custom_origin {
+                            if this.custom_allocation_valid() {
+                                this.advance(window, cx);
+                            } else {
+                                let pool = this.increase_pool();
+                                this.say(
+                                    format!(
+                                        "custom origin: assign {pool:?} to different scores — space cycles rows, enter checks"
+                                    ),
+                                    cx,
+                                );
+                            }
                         } else {
-                            this.say(
-                                format!(
-                                    "not enough yet: {got} of {need} selected — j/k move, space toggles a row, then enter"
-                                ),
-                                cx,
-                            );
+                            let need =
+                                this.ability_bonus_options().map(|o| o.choose).unwrap_or(0);
+                            let got = this.draft.ability_bonuses.len() as i64;
+                            if got == need {
+                                this.advance(window, cx);
+                            } else if got > need {
+                                this.say(
+                                    format!(
+                                        "too many: {got} selected, only {need} needed — space unselects"
+                                    ),
+                                    cx,
+                                );
+                            } else {
+                                this.say(
+                                    format!(
+                                        "not enough yet: {got} of {need} selected — j/k move, space toggles a row, then enter"
+                                    ),
+                                    cx,
+                                );
+                            }
                         }
                     }
                     Step::Choice(i) => {
@@ -1435,8 +1733,31 @@ impl Render for WizardView {
                 if matches!(this.step(), Step::Choice(_)) {
                     this.toggle_choice(cx);
                 } else if matches!(this.step(), Step::AbilityBonuses) {
-                    this.toggle_ability_bonus(cx);
+                    if this.custom_origin {
+                        this.cycle_custom_bonus(cx);
+                    } else {
+                        this.toggle_ability_bonus(cx);
+                    }
                 }
+            }))
+            .on_action(cx.listener(|this, _: &WizardCustom, window, cx| {
+                if this.step() != Step::AbilityBonuses {
+                    return;
+                }
+                this.custom_origin = !this.custom_origin;
+                if this.custom_origin {
+                    // Custom origin replaces the whole trait: the choice
+                    // picks go away, and the allocation starts from the
+                    // race's own default mapping.
+                    this.draft.ability_bonuses.clear();
+                    if this.draft.custom_origin_bonuses.is_empty() {
+                        this.draft.custom_origin_bonuses = this.default_allocation();
+                    }
+                } else {
+                    this.draft.custom_origin_bonuses.clear();
+                }
+                this.sel = 0;
+                this.enter_step(window, cx);
             }))
             .on_action(cx.listener(|this, _: &WizardCycleDown, _window, cx| {
                 this.cycle_score(-1, cx);
@@ -1579,7 +1900,14 @@ fn summary(corpus: &Corpus, draft: &Draft) -> Vec<String> {
             .map(|s| format!(" ({})", s.name))
             .unwrap_or_default();
         out.push(format!("Race: {}{sub}", r.name));
-        if !draft.ability_bonuses.is_empty() {
+        if !draft.custom_origin_bonuses.is_empty() {
+            let parts: Vec<String> = draft
+                .custom_origin_bonuses
+                .iter()
+                .map(|b| format!("{} +{}", b.score, b.bonus))
+                .collect();
+            out.push(format!("Custom origin (TCE): {}", parts.join(", ")));
+        } else if !draft.ability_bonuses.is_empty() {
             out.push(format!(
                 "Racial bonus picks: {}",
                 draft.ability_bonuses.join(", ")
@@ -1719,6 +2047,125 @@ mod tests {
         );
     }
 
+    /// TCE "Customizing Your Origin": `c` on the bonus step switches to
+    /// a free allocation of the race's increase pool (prefilled with the
+    /// race's own mapping); the allocation validates and reaches the
+    /// created sheet.
+    #[gpui::test]
+    fn custom_origin_mode_reassigns_the_bonus_step(cx: &mut gpui::TestAppContext) {
+        use crate::autosave::Autosave;
+        use crate::session::Session;
+        use blackletter_types::sheet::feature::AbilityScoreBonus;
+        cx.update(|cx| {
+            cx.bind_keys(crate::root::keybindings());
+            cx.bind_keys(crate::sheet_view::keybindings());
+            cx.bind_keys(crate::field::field_keys(crate::dungeon_view::FIELD_CTX));
+            cx.bind_keys(crate::picker::picker_keys());
+            cx.bind_keys(crate::form::form_keys());
+            cx.bind_keys(wizard_keys());
+            Autosave::init(cx);
+        });
+        let window = cx.add_window(|_, cx| {
+            crate::root::RootView::new(
+                cx,
+                Session::default(),
+                None,
+                Some(test_corpus()),
+                Library::default(),
+                None,
+                None,
+            )
+        });
+        window
+            .update(cx, |view, window, cx| window.focus(view.focus_handle(), cx))
+            .unwrap();
+        cx.simulate_keystrokes(window.into(), "ctrl-shift-n");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "H a l e enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "h a l f - e enter");
+        cx.run_until_parked();
+        let root = window.root(cx).unwrap();
+        let wiz = root
+            .read_with(cx, |r, _| r.wizard().cloned())
+            .expect("wizard open");
+        assert_eq!(wiz.read_with(cx, |w, _| w.step()), Step::AbilityBonuses);
+        // `c` enters custom mode prefilled with the race's own mapping:
+        // Cha +2 (fixed) plus the two chosen slots on Str and Dex.
+        cx.simulate_keystrokes(window.into(), "c");
+        cx.run_until_parked();
+        assert_eq!(
+            wiz.read_with(cx, |w, _| w.draft.custom_origin_bonuses.clone()),
+            vec![
+                AbilityScoreBonus {
+                    score: Score::Cha,
+                    bonus: 2
+                },
+                AbilityScoreBonus {
+                    score: Score::Str,
+                    bonus: 1
+                },
+                AbilityScoreBonus {
+                    score: Score::Dex,
+                    bonus: 1
+                },
+            ],
+            "custom mode prefills the default mapping"
+        );
+        // Move the Str +1 to Wis: cycle Str off (+1→+2→off), walk to
+        // Wis, toggle +1.
+        cx.simulate_keystrokes(window.into(), "space space j j j j space");
+        cx.run_until_parked();
+        assert_eq!(
+            wiz.read_with(cx, |w, _| w.draft.custom_origin_bonuses.clone()),
+            vec![
+                AbilityScoreBonus {
+                    score: Score::Cha,
+                    bonus: 2
+                },
+                AbilityScoreBonus {
+                    score: Score::Dex,
+                    bonus: 1
+                },
+                AbilityScoreBonus {
+                    score: Score::Wis,
+                    bonus: 1
+                },
+            ],
+        );
+        cx.simulate_keystrokes(window.into(), "enter");
+        cx.run_until_parked();
+        assert_eq!(wiz.read_with(cx, |w, _| w.step()), Step::Class);
+
+        // Finish the walk (same prompt chain as the choice-bonus test).
+        cx.simulate_keystrokes(window.into(), "w i z enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "a c o enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(
+            window.into(),
+            "right down right down right down right down right down right enter",
+        );
+        cx.run_until_parked();
+        cx.simulate_keystrokes(
+            window.into(),
+            "space enter space enter space enter space j space enter space j space enter",
+        );
+        cx.run_until_parked();
+        assert_eq!(wiz.read_with(cx, |w, _| w.step()), Step::Spells);
+        cx.simulate_keystrokes(window.into(), "enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(
+            window.into(),
+            "f i r e enter l i g h t enter m a g e enter m a g i c enter s h i e l d enter d e t e c t enter b u r n i n g enter c h a r m enter f e a t h e r enter enter enter",
+        );
+        cx.run_until_parked();
+        assert!(
+            root.read_with(cx, |r, _| r.wizard().is_none()),
+            "the custom-origin half-elf creates"
+        );
+    }
+
     /// Drives the wizard exactly like the live check: open via
     /// ctrl-shift-n, pick through the pickers with `enter`, then press
     /// `right` on the scores step. This is the regression test for the
@@ -1760,6 +2207,8 @@ mod tests {
         cx.simulate_keystrokes(window.into(), "e l f enter");
         cx.run_until_parked();
         cx.simulate_keystrokes(window.into(), "enter"); // first elf subrace
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "enter"); // fixed racial bonuses
         cx.run_until_parked();
         cx.simulate_keystrokes(window.into(), "w i z enter");
         cx.run_until_parked();
@@ -1944,6 +2393,8 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes(window.into(), "enter"); // first elf subrace
         cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "enter"); // fixed racial bonuses
+        cx.run_until_parked();
         cx.simulate_keystrokes(window.into(), "w i z enter");
         cx.run_until_parked();
         cx.simulate_keystrokes(window.into(), "a c o enter");
@@ -2102,6 +2553,8 @@ mod tests {
         cx.simulate_keystrokes(window.into(), "T enter");
         cx.run_until_parked();
         cx.simulate_keystrokes(window.into(), "e l f enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "enter");
         cx.run_until_parked();
         cx.simulate_keystrokes(window.into(), "enter");
         cx.run_until_parked();
@@ -2368,6 +2821,8 @@ mod tests {
         cx.simulate_keystrokes(window.into(), "e l f enter");
         cx.run_until_parked();
         cx.simulate_keystrokes(window.into(), "enter"); // first elf subrace
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "enter"); // fixed racial bonuses
         cx.run_until_parked();
         cx.simulate_keystrokes(window.into(), "w i z enter");
         cx.run_until_parked();
