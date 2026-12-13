@@ -22,6 +22,12 @@ pub struct DatabaseFeat {
     /// Alert's initiative) that the sheet aggregates mechanically.
     #[serde(default)]
     pub effects: Vec<Effect>,
+    /// Pack-only seam: a feat can carry a typed spell group (the
+    /// Telekinetic's Mage Hand cantrip). `refresh_feature_spell_grants`
+    /// matches the feat's sheet feature by name, applies the group, and
+    /// prunes the spell when the feat goes away.
+    #[serde(default)]
+    pub spells: Vec<crate::database::traits::TraitSpellGroup>,
 }
 
 #[cfg(feature = "serde")]

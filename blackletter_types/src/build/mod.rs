@@ -697,22 +697,45 @@ pub fn refresh_racial_trait_grants(corpus: &Corpus, c: &mut Character) {
 /// known" is why no known-count bookkeeping happens here.
 pub fn refresh_feature_spell_grants(corpus: &Corpus, c: &mut Character) {
     let total = c.classes.total_level();
-    let held: Vec<String> = c.features.inner.iter().map(|f| f.name.clone()).collect();
+    // Feats ride `c.feats`, not `c.features.inner`; a feat that grants a
+    // spell (Telekinetic's Mage Hand) must be in the held set too.
+    let held: Vec<String> = c
+        .features
+        .inner
+        .iter()
+        .map(|f| f.name.clone())
+        .chain(c.feats.iter().map(|f| f.name.clone()))
+        .collect();
+    // A sheet feature can ride a Features row (class/subclass features)
+    // or a Feats row (a feat's own name); both carry spell groups.
+    let name_eq = |row_name: &str, held_name: &str| {
+        crate::database::grants::name_eq(row_name, held_name)
+            || row_name
+                .rsplit(':')
+                .next()
+                .is_some_and(|tail| crate::database::grants::name_eq(tail.trim(), held_name))
+            || held_name
+                .rsplit(':')
+                .next()
+                .is_some_and(|tail| crate::database::grants::name_eq(tail.trim(), row_name))
+    };
     for name in &held {
-        let Some(row) = corpus.features.iter().find(|f| {
-            crate::database::grants::name_eq(&f.name, name)
-                || f.name
-                    .rsplit(':')
-                    .next()
-                    .is_some_and(|tail| crate::database::grants::name_eq(tail.trim(), name))
-                || name
-                    .rsplit(':')
-                    .next()
-                    .is_some_and(|tail| crate::database::grants::name_eq(tail.trim(), &f.name))
-        }) else {
+        let groups: Option<&Vec<crate::database::traits::TraitSpellGroup>> = corpus
+            .features
+            .iter()
+            .find(|f| name_eq(&f.name, name))
+            .map(|f| &f.spells)
+            .or_else(|| {
+                corpus
+                    .feats
+                    .iter()
+                    .find(|f| name_eq(&f.name, name))
+                    .map(|f| &f.spells)
+            });
+        let Some(groups) = groups else {
             continue;
         };
-        for group in &row.spells {
+        for group in groups {
             if group.prerequisite.index > total {
                 continue;
             }
@@ -2999,6 +3022,65 @@ mod companion_refresh_tests {
                 .get("bound-spirit")
                 .is_some_and(|x| !x.summoned),
             "the spell ended, so the summoning is gone"
+        );
+    }
+
+    #[test]
+    fn a_feat_row_grants_its_spell_group_to_the_sheet() {
+        // BUGS.md C (2026-12-12): the Telekinetic feat's Mage Hand
+        // cantrip must land on the sheet as a typed spell grant riding
+        // the feat row, and prune when the feat goes.
+        let mut corpus = spell_corpus();
+        corpus.spells.push(crate::database::spell::DatabaseSpell {
+            index: "mage-hand".into(),
+            name: "Mage Hand".into(),
+            level: 0,
+            school: crate::database::spell::School {
+                index: "conjuration".into(),
+                name: "Conjuration".into(),
+                url: String::new(),
+            },
+            classes: vec![crate::database::spell::Class {
+                index: "wizard".into(),
+                name: "Wizard".into(),
+                url: "/api/2014/classes/wizard".into(),
+            }],
+            ..Default::default()
+        });
+        corpus.feats.push(crate::database::feat::DatabaseFeat {
+            index: "telekinetic-probe".into(),
+            name: "Telekinetic Probe".into(),
+            spells: vec![crate::database::traits::TraitSpellGroup {
+                prerequisite: crate::database::traits::TraitSpellPrereq {
+                    index: 1,
+                    type_field: "level".into(),
+                },
+                spells: vec![crate::database::traits::TraitSpellRef {
+                    index: "mage-hand".into(),
+                    name: "Mage Hand".into(),
+                }],
+                prepared: false,
+            }],
+            ..Default::default()
+        });
+        let mut c = warlock_sheet(3);
+        // The real path: feats live on `c.feats`, not `c.features.inner`.
+        c.feats.push(crate::sheet::feat::Feat {
+            name: "Telekinetic Probe".into(),
+            ..Default::default()
+        });
+        refresh_feature_spell_grants(&corpus, &mut c);
+        let mh = c
+            .spells
+            .spells
+            .get("Mage Hand")
+            .expect("the feat's cantrip lands on the sheet");
+        assert_eq!(mh.from_feature.as_deref(), Some("Telekinetic Probe"));
+        c.feats.retain(|f| f.name != "Telekinetic Probe");
+        refresh_feature_spell_grants(&corpus, &mut c);
+        assert!(
+            !c.spells.spells.contains_key("Mage Hand"),
+            "the cantrip rode the feat"
         );
     }
 

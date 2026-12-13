@@ -2550,6 +2550,62 @@ mod tests {
     }
 
     #[test]
+    fn a_starting_feats_score_bonus_reaches_effective_scores() {
+        // BUGS.md A (2026-12-12): a level-1 feat from a non-level source
+        // (the variant-human bonus feat) carries a typed
+        // AbilityScoreBonus; it must fold into the sheet's scores.
+        // Gerad's Telekinetic (+1 CHA) read 19 where the PHB says 20.
+        let mut corpus = Corpus::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en"),
+            crate::database::reference::Edition::Y2014,
+        )
+        .expect("vendored corpus loads");
+        let mut feat = corpus
+            .feats
+            .iter()
+            .find(|f| f.index == "grappler")
+            .expect("grappler")
+            .clone();
+        feat.index = "telekinetic-probe".into();
+        feat.name = "Telekinetic Probe".into();
+        feat.effects.push(crate::feature::Effect::AbilityScoreBonus(
+            crate::sheet::feature::AbilityScoreBonus {
+                score: Score::Cha,
+                bonus: 1,
+            },
+        ));
+        corpus.feats.push(feat);
+        corpus.build_indexes();
+        let s = spec(
+            r#"{
+            "name": "Folded",
+            "race": "human",
+            "background": "acolyte",
+            "classes": [{"class": "wizard", "levels": 1}],
+            "scores": {"str": 8, "dex": 14, "con": 14, "int": 15, "wis": 10, "cha": 15},
+            "choices": {
+                "skills": ["arcana", "history"],
+                "equipment": ["quarterstaff", "component-pouch", "scholars-pack"]
+            },
+            "spells": {
+                "cantrips": ["fire-bolt", "light", "mage-hand"],
+                "known": ["shield", "magic-missile", "detect-magic", "identify", "expeditious-retreat", "feather-fall"]
+            },
+            "feats": ["telekinetic-probe"],
+            "progression": {"hp": "fixed", "levels": []}
+        }"#,
+        );
+        let c = execute_build(&Arc::new(corpus), &s, None).expect("builds");
+        // 15 written + 1 human racial + 1 starting feat.
+        assert_eq!(
+            c.effective_scores().get(&Score::Cha).get(),
+            17,
+            "the starting feat's +1 CHA folds into the score"
+        );
+        assert_eq!(c.ability_modifier_for(Score::Cha), 3, "and its modifier");
+    }
+
+    #[test]
     fn replacements_refuse_subclasses_without_a_modeled_rule() {
         // The Fiend's expanded table is real (SRD), but its "swap a
         // table spell when you gain a level" prose has no grant entry —
@@ -2968,6 +3024,7 @@ mod tests {
                 crate::feature::Effect::ChooseSkill { count: 1 },
                 crate::feature::Effect::ChooseExpertise { count: 1 },
             ],
+            spells: vec![],
         });
         let base = r#"{
             "name": "Expertcase",
