@@ -373,6 +373,9 @@ pub fn prompts(c: &Corpus, index: &str) -> anyhow::Result<()> {
         for o in &b.proficiency_choices {
             dump_choice(&mut out, o);
         }
+        for o in &b.starting_equipment_options {
+            dump_choice(&mut out, o);
+        }
         if let Some(l) = &b.language_options {
             let opts: Vec<String> = l
                 .from

@@ -18,6 +18,13 @@ pub struct Background {
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub proficiency_choices: Vec<crate::database::options::ChoiceOption>,
+    /// "Choose an item" equipment grants (entertainer's musical
+    /// instrument). Same shape as the class rows'
+    /// `starting_equipment_options`; occupies `draft.choices` slots
+    /// after the background proficiency prompts.
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub starting_equipment_options: Vec<crate::database::options::ChoiceOption>,
     pub language_options: Option<LanguageOptions>,
     #[serde(default)]
     pub starting_equipment: Vec<EquipmentEntry>,

@@ -1765,7 +1765,7 @@ mod tests {
             "scores": {"str": 8, "dex": 14, "con": 15, "int": 16, "wis": 12, "cha": 10},
             "choices": {
                 "skills": ["arcana", "history"],
-                "equipment": ["quarterstaff", "component-pouch", "scholars-pack"]
+                "equipment": ["quarterstaff", "component-pouch", "scholars-pack", "emblem"]
             },
             "spells": {"cantrips": cantrips, "known": known},
             "progression": progression
@@ -2142,7 +2142,7 @@ mod tests {
             "scores": {"str": 8, "dex": 14, "con": 14, "int": 16, "wis": 12, "cha": 10},
             "choices": {
                 "skills": ["arcana", "history"],
-                "equipment": ["quarterstaff", "component-pouch", "scholars-pack"]
+                "equipment": ["quarterstaff", "component-pouch", "scholars-pack", "emblem"]
             },
             "progression": {"levels": [{"level": 4, "asi": {"int": 2}}]},
             "spells": {

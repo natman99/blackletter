@@ -167,6 +167,7 @@ mod tests {
                     "quarterstaff".into(),
                     "component-pouch".into(),
                     "scholars-pack".into(),
+                    "emblem".into(),
                 ],
                 skills: vec!["arcana".into(), "history".into()],
                 ..Default::default()

@@ -50,6 +50,9 @@ fn expand_class_option_sets(
         for opt in &mut bg.proficiency_choices {
             opt.expand_categories(categories);
         }
+        for opt in &mut bg.starting_equipment_options {
+            opt.expand_categories(categories);
+        }
     }
 }
 
@@ -142,12 +145,12 @@ impl Corpus {
         read(&dir.join("5e-SRD-Races.json"), &mut c.races)?;
         read(&dir.join("5e-SRD-Subraces.json"), &mut c.subraces)?;
         read(&dir.join("5e-SRD-Classes.json"), &mut c.classes)?;
+        read(&dir.join("5e-SRD-Backgrounds.json"), &mut c.backgrounds)?;
 
         // Expand equipment_category option sets into concrete members so
         // wizard prompts (plan Task 5.1) can list real candidates.
         expand_class_option_sets(&mut c.classes, &mut c.backgrounds, &c.equipment_categories);
         read(&dir.join("5e-SRD-Subclasses.json"), &mut c.subclasses)?;
-        read(&dir.join("5e-SRD-Backgrounds.json"), &mut c.backgrounds)?;
         read(&dir.join("5e-SRD-Traits.json"), &mut c.traits)?;
         read(&dir.join("5e-SRD-Conditions.json"), &mut c.conditions)?;
         read(&dir.join("5e-SRD-Magic-Items.json"), &mut c.magic_items)?;

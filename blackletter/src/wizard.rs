@@ -223,6 +223,12 @@ impl WizardView {
             &self.corpus,
             self.draft.background.as_deref(),
         ));
+        // Background equipment choices (entertainer's instrument),
+        // after the proficiency prompts to match the engine's slots.
+        opts.extend(blackletter_types::build::background_equipment_options(
+            &self.corpus,
+            self.draft.background.as_deref(),
+        ));
         opts
     }
 
@@ -675,6 +681,13 @@ impl WizardView {
                 }
                 PickKind::Background => {
                     self.draft.background = Some(index);
+                    // Backgrounds carry their own choose-N prompts
+                    // (holy symbol, gaming set, instrument): rebuild
+                    // the step list and grow the choice slots to match.
+                    self.rebuild_steps();
+                    self.draft
+                        .choices
+                        .resize(self.pending_options().len(), Vec::new());
                     self.say("background chosen", cx);
                     self.advance(window, cx);
                 }
@@ -2037,7 +2050,7 @@ mod tests {
         // prompts: three equipment (1 each), wizard skills (2), versatility (2).
         cx.simulate_keystrokes(
             window.into(),
-            "space enter space enter space enter space j space enter space j space enter",
+            "space enter space enter space enter space j space enter space j space enter space enter",
         );
         cx.run_until_parked();
         assert_eq!(wiz.read_with(cx, |w, _| w.step()), Step::Spells);
@@ -2156,7 +2169,7 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes(
             window.into(),
-            "space enter space enter space enter space j space enter space j space enter",
+            "space enter space enter space enter space j space enter space j space enter space enter",
         );
         cx.run_until_parked();
         assert_eq!(wiz.read_with(cx, |w, _| w.step()), Step::Spells);
@@ -2312,6 +2325,11 @@ mod tests {
             vec![0, 1],
             "Arcana + History picked instead"
         );
+        // The acolyte's holy-symbol choice (background equipment
+        // prompt, slot 4): take the amulet.
+        assert_eq!(wiz.read_with(cx, |w, _| w.step()), Step::Choice(4));
+        cx.simulate_keystrokes(window.into(), "space enter");
+        cx.run_until_parked();
         assert_eq!(wiz.read_with(cx, |w, _| w.step()), Step::Spells);
         assert!(
             wiz.read_with(cx, |w, _| w.picker.is_none()),
@@ -2413,10 +2431,11 @@ mod tests {
         );
         cx.run_until_parked();
         // Class option prompts: space toggles, enter advances (the
-        // wizard's skill prompt wants two toggles).
+        // wizard's skill prompt wants two toggles). The acolyte adds a
+        // final holy-symbol equipment prompt.
         cx.simulate_keystrokes(
             window.into(),
-            "space enter space enter space enter space j space enter",
+            "space enter space enter space enter space j space enter space enter",
         );
         cx.run_until_parked();
         let root = window.root(cx).unwrap();
@@ -2576,7 +2595,7 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes(
             window.into(),
-            "space enter space enter space enter space j space enter",
+            "space enter space enter space enter space j space enter space enter",
         );
         cx.run_until_parked();
         let root = window.root(cx).unwrap();

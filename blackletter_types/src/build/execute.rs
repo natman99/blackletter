@@ -229,6 +229,40 @@ pub fn spec_to_draft(corpus: &Corpus, spec: &BuildSpec) -> anyhow::Result<Draft>
         }
         d.choices.push(chosen);
     }
+    // Background equipment choices (entertainer's instrument) draw from
+    // the same equipment picks, but their `draft.choices` slots sit at
+    // the very end, so collect them here and append after the
+    // background proficiency prompts.
+    let mut bg_eq_choices: Vec<Vec<usize>> = Vec::new();
+    for opt in &super::background_equipment_options(corpus, d.background.as_deref()) {
+        let cands = opt.candidates();
+        let mut chosen: Vec<usize> = Vec::new();
+        let need = usize::try_from(opt.choose).unwrap_or(0);
+        for (si, want) in spec.choices.equipment.iter().enumerate() {
+            if used[si] || opt.counted_selections(&chosen) == need {
+                continue;
+            }
+            if let Some(ci) = cands.iter().position(|c| cand_match(c, want)) {
+                chosen.push(ci);
+                used[si] = true;
+            }
+        }
+        if opt.counted_selections(&chosen) != need {
+            bail!(
+                "background equipment prompt {:?} (choose {need}) matched {} of the given picks \
+                 [{}]; options: {}",
+                opt.desc,
+                chosen.len(),
+                spec.choices.equipment.join(", "),
+                cands
+                    .iter()
+                    .map(|c| format!("{} ({})", c.name, c.index))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
+        bg_eq_choices.push(chosen);
+    }
     if let Some(unused) = spec
         .choices
         .equipment
@@ -243,6 +277,7 @@ pub fn spec_to_draft(corpus: &Corpus, spec: &BuildSpec) -> anyhow::Result<Draft>
             class
                 .starting_equipment_options
                 .iter()
+                .chain(super::background_equipment_options(corpus, d.background.as_deref()).iter())
                 .flat_map(|o| o.candidates())
                 .map(|c| format!("{} ({})", c.name, c.index))
                 .collect::<Vec<_>>()
@@ -359,6 +394,9 @@ pub fn spec_to_draft(corpus: &Corpus, spec: &BuildSpec) -> anyhow::Result<Draft>
         }
         d.choices.push(chosen);
     }
+    // Background equipment prompt slots come last, matching the
+    // apply-side ordinal scheme.
+    d.choices.extend(bg_eq_choices);
     if let Some(unused) = pool.iter().find(|(_, used)| !*used).map(|(w, _)| *w) {
         bail!(
             "proficiency pick {unused:?} matches no {} proficiency option",
@@ -430,18 +468,21 @@ pub fn spec_from_draft(corpus: &Corpus, draft: &Draft) -> Option<BuildSpec> {
     // Draft.choices mirrors the wizard's pending_options order:
     // equipment prompts first, then class proficiency prompts, then
     // trait proficiency prompts.
-    let equip_n = class.starting_equipment_options.len();
     let trait_prompts =
         super::trait_proficiency_prompts(corpus, draft.race.as_deref(), draft.subrace.as_deref());
     let bg_prompts = super::background_proficiency_prompts(corpus, draft.background.as_deref());
-    for (oi, opt) in class
+    let bg_eq = super::background_equipment_options(corpus, draft.background.as_deref());
+    // (prompt, grants-equipment) pairs in `draft.choices` slot order.
+    let prompts: Vec<(&crate::database::options::ChoiceOption, bool)> = class
         .starting_equipment_options
         .iter()
-        .chain(class.proficiency_choices.iter())
-        .chain(trait_prompts.iter())
-        .chain(bg_prompts.iter())
-        .enumerate()
-    {
+        .map(|o| (o, true))
+        .chain(class.proficiency_choices.iter().map(|o| (o, false)))
+        .chain(trait_prompts.iter().map(|o| (o, false)))
+        .chain(bg_prompts.iter().map(|o| (o, false)))
+        .chain(bg_eq.iter().map(|o| (o, true)))
+        .collect();
+    for (oi, (opt, is_equip)) in prompts.into_iter().enumerate() {
         let cands = opt.candidates();
         let Some(picked) = draft.choices.get(oi) else {
             continue;
@@ -450,7 +491,7 @@ pub fn spec_from_draft(corpus: &Corpus, draft: &Draft) -> Option<BuildSpec> {
             let Some(c) = cands.get(ci) else {
                 continue;
             };
-            if oi < equip_n {
+            if is_equip {
                 spec.choices.equipment.push(c.index.clone());
             } else {
                 // skills and tools pool together in the resolver and
@@ -603,6 +644,10 @@ pub fn spec_from_sheet(corpus: &Corpus, c: &Character) -> Option<BuildSpec> {
         .backgrounds
         .iter()
         .find(|b| b.name.eq_ignore_ascii_case(&background));
+    // Specs carry the background INDEX; the sheet only kept its name.
+    if let Some(b) = bg_row {
+        spec.background = b.index.clone();
+    }
     let bg_skills: Vec<String> = bg_row
         .map(|b| {
             b.starting_proficiencies
@@ -678,7 +723,11 @@ pub fn spec_from_sheet(corpus: &Corpus, c: &Character) -> Option<BuildSpec> {
     {
         *fixed_qty.entry(norm(&e.equipment.name)).or_default() += e.quantity;
     }
-    for opt in &class_row.starting_equipment_options {
+    for opt in class_row.starting_equipment_options.iter().chain(
+        bg_row
+            .into_iter()
+            .flat_map(|b| b.starting_equipment_options.iter()),
+    ) {
         let need = usize::try_from(opt.choose.max(1)).unwrap_or(1);
         let mut taken = 0usize;
         for cand in opt.candidates() {
@@ -2128,7 +2177,7 @@ mod tests {
                 "classes": [{"class": "fighter", "levels": 15, "subclass": "champion"}],
                 "scores": {"str": 15, "dex": 12, "con": 14, "int": 8, "wis": 12, "cha": 8},
                 "choices": {"skills": ["athletics", "perception"],
-                            "equipment": ["chain-mail", "longsword", "crossbow-light", "dungeoneers-pack"]},
+                            "equipment": ["chain-mail", "longsword", "crossbow-light", "dungeoneers-pack", "emblem"]},
                 "progression": {"hp": "fixed", "levels": [
                     {"level": 4, "asi": {"str": 2}},
                     {"level": 6, "asi": {"str": 2}},
@@ -2174,7 +2223,8 @@ mod tests {
             "scores": {"str": 8, "dex": 10, "con": 14, "int": 8, "wis": 15, "cha": 13},
             "choices": {"skills": ["medicine", "religion"],
                         "equipment": ["mace", "scale mail", "crossbow-light",
-                                      "priests-pack", "emblem"]},
+                                      "priests-pack", "emblem",
+                                      "amulet"]},
             "spells": {"cantrips": ["sacred flame", "spare the dying", "thaumaturgy",
                                     "guidance", "resistance",
                                     "fire bolt", "mage hand", "minor illusion",
@@ -2226,7 +2276,7 @@ mod tests {
         "scores": {"str": 8, "dex": 14, "con": 12, "int": 16, "wis": 13, "cha": 10},
         "choices": {
             "skills": ["arcana", "history"],
-            "equipment": ["quarterstaff", "component-pouch", "scholars-pack"]
+            "equipment": ["quarterstaff", "component-pouch", "scholars-pack", "emblem"]
         },
         "spells": {
             "cantrips": ["fire-bolt", "light", "mage-hand", "prestidigitation"],
@@ -2260,7 +2310,7 @@ mod tests {
                 "choices": {"ability_bonuses": ["dex", "con"],
                             "skills": ["sleight of hand", "intimidation",
                                        "deception", "persuasion", "performance"],
-                            "equipment": ["rapier", "diplomats-pack", "lute"],
+                            "equipment": ["rapier", "diplomats-pack", "lute", "emblem"],
                             "tools": ["lute", "lyre", "viol"]},
                 "spells": {"cantrips": ["vicious mockery", "minor illusion"],
                            "known": ["healing word", "sleep", "charm person",
@@ -2303,7 +2353,7 @@ mod tests {
                 "choices": {"ability_bonuses": ["wis", "con"],
                             "skills": ["sleight of hand", "intimidation",
                                        "deception", "persuasion", "insight"],
-                            "equipment": ["rapier", "diplomats-pack", "lute"],
+                            "equipment": ["rapier", "diplomats-pack", "lute", "emblem"],
                             "tools": ["lute", "lyre", "viol"]},
                 "spells": {"cantrips": ["vicious mockery", "minor illusion", "guidance",
                                         "thaumaturgy", "sacred flame", "spare the dying"],
@@ -2373,7 +2423,7 @@ mod tests {
                 "scores": {"str": 16, "dex": 8, "con": 14, "int": 8, "wis": 10, "cha": 16},
                 "choices": {
                     "skills": ["athletics", "persuasion"],
-                    "equipment": ["longsword", "shield", "javelin", "explorers-pack", "emblem"]
+                    "equipment": ["longsword", "shield", "javelin", "explorers-pack", "emblem", "amulet"]
                 },
                 "progression": {"hp": "fixed"}
             }"#,
@@ -2401,7 +2451,7 @@ mod tests {
                 "scores": {"str": 8, "dex": 14, "con": 14, "int": 16, "wis": 10, "cha": 8},
                 "choices": {
                     "skills": ["arcana", "history"],
-                    "equipment": ["quarterstaff", "component-pouch", "scholars-pack"],
+                    "equipment": ["quarterstaff", "component-pouch", "scholars-pack", "emblem"],
                     "purchases": ["leather-armor", "shield"]
                 },
                 "spells": {
@@ -2494,7 +2544,7 @@ mod tests {
             "choices": {
                 "skills": ["athletics", "intimidation"],
                 "languages": ["draconic"],
-                "equipment": ["chain-mail", "longsword", "handaxe", "explorers-pack"]
+                "equipment": ["chain-mail", "longsword", "handaxe", "explorers-pack", "emblem"]
             },
             "progression": {"hp": "fixed"}
         }"#,
@@ -2519,7 +2569,7 @@ mod tests {
             "choices": {
                 "skills": ["athletics", "intimidation"],
                 "languages": ["draconic", "thieves' cant", "undercommon"],
-                "equipment": ["chain-mail", "longsword", "handaxe", "explorers-pack"]
+                "equipment": ["chain-mail", "longsword", "handaxe", "explorers-pack", "emblem"]
             },
             "progression": {"hp": "fixed", "levels": [{"level": 4, "feat": "grappler"}]}
         }"#,
@@ -2556,7 +2606,7 @@ mod tests {
             "scores": {"str": 14, "dex": 12, "con": 14, "int": 15, "wis": 12, "cha": 8},
             "choices": {
                 "skills": ["athletics", "perception"],
-                "equipment": ["chain-mail", "longsword", "handaxe", "explorers-pack"]
+                "equipment": ["chain-mail", "longsword", "handaxe", "explorers-pack", "emblem"]
             },
             "spells": {
                 "cantrips": ["fire-bolt", "light", "mage-hand"],
@@ -2621,7 +2671,7 @@ mod tests {
             "scores": {"str": 8, "dex": 14, "con": 14, "int": 15, "wis": 10, "cha": 15},
             "choices": {
                 "skills": ["arcana", "history"],
-                "equipment": ["quarterstaff", "component-pouch", "scholars-pack"]
+                "equipment": ["quarterstaff", "component-pouch", "scholars-pack", "emblem"]
             },
             "spells": {
                 "cantrips": ["fire-bolt", "light", "mage-hand"],
@@ -2655,7 +2705,7 @@ mod tests {
             "scores": {"str": 8, "dex": 12, "con": 14, "int": 10, "wis": 11, "cha": 16},
             "choices": {
                 "skills": ["arcana", "deception"],
-                "equipment": ["crossbow-light", "crossbow-bolt", "dagger", "component-pouch", "dungeoneers-pack"]
+                "equipment": ["crossbow-light", "crossbow-bolt", "dagger", "component-pouch", "dungeoneers-pack", "emblem"]
             },
             "spells": {
                 "cantrips": ["eldritch-blast", "minor-illusion"],
@@ -2726,7 +2776,7 @@ mod tests {
             "scores": {"str": 8, "dex": 12, "con": 14, "int": 10, "wis": 11, "cha": 16},
             "choices": {
                 "skills": ["arcana", "deception"],
-                "equipment": ["crossbow-light", "crossbow-bolt", "dagger", "component-pouch", "dungeoneers-pack"]
+                "equipment": ["crossbow-light", "crossbow-bolt", "dagger", "component-pouch", "dungeoneers-pack", "emblem"]
             },
             "spells": {
                 "cantrips": ["eldritch-blast", "minor-illusion"],
@@ -2823,7 +2873,7 @@ mod tests {
             "scores": {"str": 8, "dex": 14, "con": 12, "int": 14, "wis": 13, "cha": 10},
             "choices": {
                 "skills": ["arcana", "history"],
-                "equipment": ["quarterstaff", "component-pouch", "scholars-pack"]
+                "equipment": ["quarterstaff", "component-pouch", "scholars-pack", "emblem"]
             },
             "spells": {
                 "cantrips": ["fire-bolt", "light", "mage-hand", "prestidigitation"],
@@ -2869,7 +2919,7 @@ mod tests {
             "scores": {"str": 8, "dex": 12, "con": 14, "int": 10, "wis": 11, "cha": 16},
             "choices": {
                 "skills": ["arcana", "deception"],
-                "equipment": ["crossbow-light", "crossbow-bolt", "dagger", "component-pouch", "dungeoneers-pack"]
+                "equipment": ["crossbow-light", "crossbow-bolt", "dagger", "component-pouch", "dungeoneers-pack", "emblem"]
             },
             "spells": {
                 "cantrips": ["eldritch-blast", "minor-illusion"],
@@ -2967,7 +3017,7 @@ mod tests {
             "scores": {"str": 8, "dex": 12, "con": 14, "int": 10, "wis": 11, "cha": 18},
             "choices": {
                 "skills": ["arcana", "deception"],
-                "equipment": ["crossbow-light", "crossbow-bolt", "dagger", "component-pouch", "dungeoneers-pack"]
+                "equipment": ["crossbow-light", "crossbow-bolt", "dagger", "component-pouch", "dungeoneers-pack", "emblem"]
             },
             "spells": {
                 "cantrips": ["eldritch-blast", "minor-illusion", "mage-hand", "prestidigitation"],
@@ -3014,7 +3064,7 @@ mod tests {
             "scores": {"str": 8, "dex": 12, "con": 14, "int": 10, "wis": 11, "cha": 17},
             "choices": {
                 "skills": ["arcana", "deception"],
-                "equipment": ["crossbow-light", "crossbow-bolt", "dagger", "component-pouch", "dungeoneers-pack"]
+                "equipment": ["crossbow-light", "crossbow-bolt", "dagger", "component-pouch", "dungeoneers-pack", "emblem"]
             },
             "spells": {
                 "cantrips": ["eldritch-blast", "minor-illusion", "mage-hand", "prestidigitation"],
@@ -3069,7 +3119,7 @@ mod tests {
             "classes": [{"class": "fighter", "levels": 4, "subclass": "champion"}],
             "scores": {"str": 15, "dex": 12, "con": 14, "int": 8, "wis": 12, "cha": 8},
             "choices": {"skills": ["athletics", "perception"],
-                        "equipment": ["chain-mail", "longsword", "crossbow-light", "dungeoneers-pack"]COLS},
+                        "equipment": ["chain-mail", "longsword", "crossbow-light", "dungeoneers-pack", "emblem"]COLS},
             "progression": {"hp": "fixed", "levels": [{"level": 4, "feat": "skill-expert"}]}
         }"#;
         let unnamed = spec(&base.replace("COLS", ""));
@@ -3117,7 +3167,7 @@ mod tests {
             "choices": {"ability_bonuses": ["dex", "con"],
                         "skills": ["sleight of hand", "intimidation",
                                    "deception", "persuasion", "performance"],
-                        "equipment": ["rapier", "diplomats-pack", "lute"],
+                        "equipment": ["rapier", "diplomats-pack", "lute", "emblem"],
                         "tools": ["lute", "lyre", "viol"]},
             "spells": {"cantrips": ["vicious mockery", "minor illusion"],
                        "known": ["healing word", "sleep", "charm person",
@@ -3147,7 +3197,7 @@ mod tests {
             "scores": {"str": 8, "dex": 14, "con": 14, "int": 10, "wis": 11, "cha": 16},
             "choices": {
                 "skills": ["arcana", "persuasion"],
-                "equipment": ["crossbow-light", "crossbow-bolt", "component-pouch", "dungeoneers-pack"]
+                "equipment": ["crossbow-light", "crossbow-bolt", "component-pouch", "dungeoneers-pack", "emblem"]
             },
             "spells": {
                 "cantrips": ["fire-bolt", "light", "mage-hand", "prestidigitation"],
@@ -3183,7 +3233,7 @@ mod tests {
             "scores": {"str": 8, "dex": 12, "con": 14, "int": 15, "wis": 12, "cha": 8},
             "choices": {
                 "skills": ["arcana", "history"],
-                "equipment": ["quarterstaff", "component-pouch", "scholars-pack"]
+                "equipment": ["quarterstaff", "component-pouch", "scholars-pack", "emblem"]
             },
             "spells": {"cantrips": ["fire-bolt", "light", "mage-hand"],
                        "known": ["magic-missile", "shield", "detect-magic",
@@ -3212,7 +3262,7 @@ mod tests {
             "classes": [{"class": "sorcerer", "levels": 3, "subclass": "draconic"}],
             "scores": {"str": 8, "dex": 14, "con": 14, "int": 10, "wis": 11, "cha": 16},
             "choices": {"skills": ["arcana", "persuasion"],
-                        "equipment": ["crossbow-light", "crossbow-bolt", "component-pouch", "dungeoneers-pack"]},
+                        "equipment": ["crossbow-light", "crossbow-bolt", "component-pouch", "dungeoneers-pack", "emblem"]},
             "spells": {"cantrips": ["fire-bolt", "light", "mage-hand", "prestidigitation"],
                        "known": ["shield", "mage-armor", "burning-hands", "thunderwave"]},
             "progression": {"hp": "fixed"}
@@ -3249,7 +3299,7 @@ mod tests {
             "classes": [{"class": "sorcerer", "levels": 1, "subclass": "draconic"}],
             "scores": {"str": 8, "dex": 16, "con": 14, "int": 10, "wis": 11, "cha": 14},
             "choices": {"skills": ["arcana", "persuasion"],
-                        "equipment": ["crossbow-light", "crossbow-bolt", "component-pouch", "dungeoneers-pack"]},
+                        "equipment": ["crossbow-light", "crossbow-bolt", "component-pouch", "dungeoneers-pack", "emblem"]},
             "spells": {"cantrips": ["fire-bolt", "light", "mage-hand", "prestidigitation"],
                        "known": ["shield", "mage-armor"]},
             "progression": {"hp": "fixed"}
@@ -3276,7 +3326,7 @@ mod tests {
             "classes": [{"class": "sorcerer", "levels": 5, "subclass": "draconic"}],
             "scores": {"str": 8, "dex": 14, "con": 14, "int": 10, "wis": 11, "cha": 16},
             "choices": {"skills": ["arcana", "persuasion"],
-                        "equipment": ["crossbow-light", "crossbow-bolt", "component-pouch", "dungeoneers-pack"]},
+                        "equipment": ["crossbow-light", "crossbow-bolt", "component-pouch", "dungeoneers-pack", "emblem"]},
             "spells": {"cantrips": ["fire-bolt", "light", "mage-hand", "prestidigitation", "acid-splash"],
                        "known": ["shield", "mage-armor", "burning-hands", "thunderwave", "web", "haste"]},
             "progression": {"hp": "fixed", "levels": [{"level": 4, "asi": {"cha": 2}}]}
@@ -3350,7 +3400,7 @@ mod tests {
             "classes": [{"class": "fighter", "levels": 5, "subclass": "champion"}],
             "scores": {"str": 16, "dex": 14, "con": 14, "int": 10, "wis": 12, "cha": 10},
             "choices": {"skills": ["athletics", "intimidation"],
-                        "equipment": ["chain-mail", "longsword", "handaxe", "explorers-pack"]},
+                        "equipment": ["chain-mail", "longsword", "handaxe", "explorers-pack", "emblem"]},
             "progression": {"hp": "fixed", "levels": [{"level": 4, "asi": {"str": 2}}]}
         }"#,
         );
@@ -3392,7 +3442,7 @@ mod tests {
             "classes": [{"class": "sorcerer", "levels": 2, "subclass": "draconic"}],
             "scores": {"str": 8, "dex": 14, "con": 14, "int": 10, "wis": 11, "cha": 16},
             "choices": {"skills": ["arcana", "persuasion"],
-                        "equipment": ["crossbow-light", "crossbow-bolt", "component-pouch", "dungeoneers-pack"]},
+                        "equipment": ["crossbow-light", "crossbow-bolt", "component-pouch", "dungeoneers-pack", "emblem"]},
             "spells": {"cantrips": ["fire-bolt", "light", "mage-hand", "prestidigitation"],
                        "known": ["shield", "mage-armor", "burning-hands"]},
             "progression": {"hp": "fixed"}

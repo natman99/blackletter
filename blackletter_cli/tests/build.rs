@@ -16,7 +16,7 @@ const ZARA: &str = r#"{
   "choices": {
     "skills": ["arcana", "history"],
     "languages": ["elven", "infernal", "celestial"],
-    "equipment": ["quarterstaff", "component-pouch", "scholars-pack"]
+    "equipment": ["quarterstaff", "component-pouch", "scholars-pack", "emblem"]
   },
   "spells": {
     "cantrips": ["fire bolt", "light", "mage hand", "prestidigitation"],

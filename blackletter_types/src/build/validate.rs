@@ -261,6 +261,33 @@ pub fn validate_spec(corpus: &Corpus, spec: &BuildSpec) -> Vec<String> {
                 ));
             }
         }
+        for opt in &super::background_equipment_options(corpus, Some(&spec.background)) {
+            let cands = opt.candidates();
+            let need = usize::try_from(opt.choose).unwrap_or(0);
+            let mut chosen = 0;
+            for (si, want) in spec.choices.equipment.iter().enumerate() {
+                if used[si] || chosen == need {
+                    continue;
+                }
+                if cands.iter().any(|c| cand_match(c, want)) {
+                    used[si] = true;
+                    chosen += 1;
+                }
+            }
+            if chosen != need {
+                errs.push(format!(
+                    "background equipment prompt {:?} (choose {need}) matched {chosen} of the given picks \
+                     [{}]; options: {}",
+                    opt.desc,
+                    spec.choices.equipment.join(", "),
+                    cands
+                        .iter()
+                        .map(|c| format!("{} ({})", c.name, c.index))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ));
+            }
+        }
         for (want, u) in spec.choices.equipment.iter().zip(&used) {
             if !*u {
                 errs.push(format!(

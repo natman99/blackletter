@@ -140,6 +140,32 @@ fn grant_item(c: &mut Character, item: Item) {
     }
 }
 
+/// Grant one starting-equipment reference by index: the mundane
+/// equipment table first, then the magic-items table (the hermit's
+/// potion of healing is a magic item the equipment rows do not carry).
+/// Magic items arrive as plain inventory: name + description, no
+/// cost/weight bookkeeping, no roll.
+#[cfg(feature = "serde")]
+fn grant_equipment_ref(corpus: &Corpus, c: &mut Character, index: &str, quantity: i64) {
+    if let Some(eq) = corpus.item(index)
+        && let Ok(mut item) = Item::try_from_database(eq.clone())
+    {
+        item.quantity = quantity.max(1) as i32;
+        item.equipped = eq.armor_class.is_some();
+        grant_item(c, item);
+        return;
+    }
+    if let Some(mi) = corpus.magic_item(index) {
+        let item = Item {
+            name: mi.name.clone(),
+            description: mi.desc.join("\n"),
+            quantity: quantity.max(1) as i32,
+            ..Default::default()
+        };
+        grant_item(c, item);
+    }
+}
+
 /// The multiset of a race's ability-score increases: fixed row bonuses,
 /// subrace bonuses, and one bonus per CHOSEN option slot (rows are
 /// uniform per slot; the first option's size stands in). TCE's
@@ -381,14 +407,10 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
     // The background's fixed kit lands in the inventory like the class's
     // (the Background sheet object's `equipment` strings stay display
     // fiction). Quantities come from the row, same as the class kit.
+    // A kit entry may name a MAGIC item (the hermit's potion of
+    // healing): the equipment table misses, the magic-items table hits.
     for entry in &bg_db.starting_equipment {
-        if let Some(eq) = corpus.item(&entry.equipment.index)
-            && let Ok(mut item) = Item::try_from_database(eq.clone())
-        {
-            item.quantity = entry.quantity.max(1) as i32;
-            item.equipped = eq.armor_class.is_some();
-            grant_item(&mut c, item);
-        }
+        grant_equipment_ref(corpus, &mut c, &entry.equipment.index, entry.quantity);
     }
     c.gold = bg.gold;
     c.background = Some(bg);
@@ -500,20 +522,32 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
         }
     }
 
+    // Background equipment choices (entertainer's musical instrument):
+    // granted like the class's equipment options, occupying
+    // `draft.choices` slots after the background proficiency prompts.
+    let bg_eq = background_equipment_options(corpus, Some(bi));
+    let bg_eq_base = bg_base + bg_prompts.len();
+    for (i, opt) in bg_eq.iter().enumerate() {
+        let Some(selected) = draft.choices.get(bg_eq_base + i) else {
+            continue;
+        };
+        let cands = opt.candidates();
+        for ci_idx in selected {
+            let Some(cand) = cands.get(*ci_idx) else {
+                continue;
+            };
+            grant_equipment_ref(corpus, &mut c, &cand.index, cand.quantity);
+        }
+    }
+
     // Starting equipment: the fixed package, then the chosen alternatives.
     // Armor and shields arrive WORN — a created character is assumed to
     // wear what it picked (equip/unequip remains live on the sheet).
     for entry in &class_db.starting_equipment {
-        if let Some(eq) = corpus.item(&entry.equipment.index)
-            && let Ok(mut item) = Item::try_from_database(eq.clone())
-        {
-            // The class row's per-entry quantity (Sorcerer's dagger x2)
-            // is the purchase count; the item row's own quantity field
-            // is unrelated (packaging, e.g. rations bundles).
-            item.quantity = entry.quantity.max(1) as i32;
-            item.equipped = eq.armor_class.is_some();
-            grant_item(&mut c, item);
-        }
+        // The class row's per-entry quantity (Sorcerer's dagger x2) is
+        // the purchase count; the item row's own quantity field is
+        // unrelated (packaging, e.g. rations bundles).
+        grant_equipment_ref(corpus, &mut c, &entry.equipment.index, entry.quantity);
     }
     for (i, opt) in class_db.starting_equipment_options.iter().enumerate() {
         let Some(selected) = draft.choices.get(choice_index_for(class_db, i, false)) else {
@@ -524,13 +558,7 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
             let Some(cand) = cands.get(*ci_idx) else {
                 continue;
             };
-            if let Some(eq) = corpus.item(&cand.index)
-                && let Ok(mut item) = Item::try_from_database(eq.clone())
-            {
-                item.quantity = cand.quantity.max(1) as i32;
-                item.equipped = eq.armor_class.is_some();
-                grant_item(&mut c, item);
-            }
+            grant_equipment_ref(corpus, &mut c, &cand.index, cand.quantity);
         }
     }
 
@@ -586,6 +614,21 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
         let have = draft
             .choices
             .get(bg_base + i)
+            .map(|s| opt.counted_selections(s))
+            .unwrap_or(0);
+        let need = usize::try_from(opt.choose).unwrap_or(0);
+        anyhow::ensure!(
+            have == need,
+            "unanswered choice: {} ({have}/{need})",
+            opt.desc
+        );
+    }
+    let bg_eq = background_equipment_options(corpus, Some(bi));
+    let bg_eq_base = bg_base + bg_prompts.len();
+    for (i, opt) in bg_eq.iter().enumerate() {
+        let have = draft
+            .choices
+            .get(bg_eq_base + i)
             .map(|s| opt.counted_selections(s))
             .unwrap_or(0);
         let need = usize::try_from(opt.choose).unwrap_or(0);
@@ -712,10 +755,36 @@ pub fn background_proficiency_prompts(
     corpus: &Corpus,
     background: Option<&str>,
 ) -> Vec<crate::database::options::ChoiceOption> {
-    background
-        .and_then(|b| corpus.background(b))
+    background_row(corpus, background)
         .map(|b| b.proficiency_choices.clone())
         .unwrap_or_default()
+}
+
+/// The background row's "choose an item" equipment grants
+/// (entertainer's musical instrument), ordered in `draft.choices`
+/// immediately after the background proficiency prompts.
+pub fn background_equipment_options(
+    corpus: &Corpus,
+    background: Option<&str>,
+) -> Vec<crate::database::options::ChoiceOption> {
+    background_row(corpus, background)
+        .map(|b| b.starting_equipment_options.clone())
+        .unwrap_or_default()
+}
+
+/// Resolve a background reference: index first, name as fallback
+/// (sheets and older specs sometimes carry the display name).
+fn background_row<'a>(
+    corpus: &'a Corpus,
+    background: Option<&str>,
+) -> Option<&'a crate::database::background::Background> {
+    let b = background?;
+    corpus.background(b).or_else(|| {
+        corpus
+            .backgrounds
+            .iter()
+            .find(|r| r.name.eq_ignore_ascii_case(b))
+    })
 }
 
 /// Apply one chosen candidate from a proficiency prompt: skill refs
@@ -1888,8 +1957,9 @@ pub(crate) mod tests {
         d.scores = [Some(8), Some(15), Some(14), Some(13), Some(12), Some(10)];
         // Wizard has three equipment prompts (quarterstaff/dagger, pouch/
         // focus, scholar/explorer pack) then the skill choice: pick
-        // Arcana + History there.
-        d.choices = vec![vec![0], vec![0], vec![0], vec![0, 1]];
+        // Arcana + History there. The acolyte adds a holy-symbol
+        // equipment prompt last: take the emblem.
+        d.choices = vec![vec![0], vec![0], vec![0], vec![0, 1], vec![1]];
         d.cantrips = vec!["fire-bolt".into(), "light".into(), "mage-hand".into()];
         d.known = vec![
             "magic-missile".into(),
@@ -1938,6 +2008,27 @@ pub(crate) mod tests {
                     equipment_category: None,
                 }),
             }],
+            starting_equipment_options: vec![ChoiceOption {
+                desc: "Choose a musical instrument".into(),
+                choose: 1,
+                kind: "equipment".into(),
+                from: Some(OptionSet {
+                    set_type: "options_array".into(),
+                    options: vec![
+                        OptionItem {
+                            item_type: "reference".into(),
+                            item: Some(Reference::new("lute", "Lute")),
+                            ..Default::default()
+                        },
+                        OptionItem {
+                            item_type: "reference".into(),
+                            item: Some(Reference::new("flute", "Flute")),
+                            ..Default::default()
+                        },
+                    ],
+                    equipment_category: None,
+                }),
+            }],
             language_options: None,
             starting_equipment: vec![],
             starting_gold: None,
@@ -1947,22 +2038,87 @@ pub(crate) mod tests {
         let mut d = wizard_draft();
         d.background = Some("test-gamer".into());
         // Wizard prompts: 3 equipment + 1 class proficiency + 0 trait
-        // prompts, so the background prompt sits at ordinal 4.
-        d.choices = vec![vec![0], vec![0], vec![0], vec![0, 1], vec![1]];
+        // prompts, then the background proficiency prompt (slot 4) and
+        // the background equipment prompt (slot 5).
+        d.choices = vec![vec![0], vec![0], vec![0], vec![0, 1], vec![1], vec![0]];
         let c = build_character(&corpus, &d).expect("gamer builds");
         assert!(
             c.proficiencies.has("playing-card-set"),
             "the picked gaming set lands on the sheet"
         );
         assert!(!c.proficiencies.has("dice-set"), "only the pick lands");
-        // The prompt must be answered like every other one.
+        assert!(
+            c.inventory.0.values().any(|i| i.name == "Lute"),
+            "the picked instrument lands in the inventory"
+        );
+        // Both prompts must be answered like every other one.
         let mut d2 = d;
+        d2.choices.pop();
+        let e = build_character(&corpus, &d2).unwrap_err().to_string();
+        assert!(
+            e.contains("unanswered choice: Choose a musical instrument"),
+            "{e}"
+        );
         d2.choices.pop();
         let e = build_character(&corpus, &d2).unwrap_err().to_string();
         assert!(
             e.contains("unanswered choice: Choose a type of gaming set"),
             "{e}"
         );
+    }
+
+    /// A background's fixed kit may name a MAGIC item — the hermit's
+    /// potion of healing is not in the mundane equipment table. The
+    /// grant path falls back to the magic-items table.
+    #[test]
+    fn background_kit_can_reference_a_magic_item() {
+        use crate::database::background::Background;
+        use crate::database::reference::Edition;
+        use crate::database::reference::Reference;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en");
+        let mut corpus = Corpus::load(&dir, Edition::Y2014).expect("vendored corpus loads");
+        corpus.backgrounds.push(Background {
+            index: "test-hermit".into(),
+            name: "Test Hermit".into(),
+            starting_proficiencies: vec![],
+            proficiency_choices: vec![],
+            language_options: None,
+            starting_equipment: vec![
+                crate::database::background::EquipmentEntry {
+                    equipment: crate::database::background::Ref {
+                        index: "herbalism-kit".into(),
+                        name: "Herbalism kit".into(),
+                        url: String::new(),
+                    },
+                    quantity: 1,
+                },
+                crate::database::background::EquipmentEntry {
+                    equipment: crate::database::background::Ref {
+                        index: "potion-of-healing".into(),
+                        name: "Potion of healing".into(),
+                        url: String::new(),
+                    },
+                    quantity: 1,
+                },
+            ],
+            starting_gold: None,
+            feature: None,
+            starting_equipment_options: vec![],
+        });
+        let corpus = Arc::new(corpus);
+        let mut d = wizard_draft();
+        d.background = Some("test-hermit".into());
+        let c = build_character(&corpus, &d).expect("hermit builds");
+        assert!(
+            c.inventory.0.values().any(|i| i.name == "Herbalism Kit"),
+            "the mundane kit item lands"
+        );
+        let potion = c
+            .inventory
+            .0
+            .values()
+            .find(|i| i.name == "Potion of Healing");
+        assert!(potion.is_some(), "the magic item lands in inventory");
     }
 
     /// TCE "Customizing Your Origin" (p.8): the draft may reassign the
@@ -1976,7 +2132,7 @@ pub(crate) mod tests {
         d.race = Some("half-elf".into());
         d.subrace = None;
         // Half-elf adds a Skill Versatility prompt after the wizard's.
-        d.choices = vec![vec![0], vec![0], vec![0], vec![0, 1], vec![0, 1]];
+        d.choices = vec![vec![0], vec![0], vec![0], vec![0, 1], vec![0, 1], vec![1]];
         d.custom_origin_bonuses = vec![
             AbilityScoreBonus {
                 score: Score::Int,
@@ -2014,7 +2170,7 @@ pub(crate) mod tests {
         let mut d = wizard_draft();
         d.race = Some("half-elf".into());
         d.subrace = None;
-        d.choices = vec![vec![0], vec![0], vec![0], vec![0, 1], vec![0, 1]];
+        d.choices = vec![vec![0], vec![0], vec![0], vec![0, 1], vec![0, 1], vec![1]];
         // Right sizes, but two increases land on Int.
         d.custom_origin_bonuses = vec![
             AbilityScoreBonus {
@@ -2241,6 +2397,7 @@ pub(crate) mod tests {
                     "component-pouch",
                     "scholars-pack",
                     "quarterstaff",
+                    "emblem",
                 ]
                 .map(String::from)
                 .to_vec(),
@@ -2323,9 +2480,14 @@ pub(crate) mod tests {
             choices: Choices {
                 skills: ["arcana", "persuasion"].map(String::from).to_vec(),
                 languages: ["elven", "dwarven", "orc"].map(String::from).to_vec(),
-                equipment: ["quarterstaff", "component-pouch", "dungeoneers-pack"]
-                    .map(String::from)
-                    .to_vec(),
+                equipment: [
+                    "quarterstaff",
+                    "component-pouch",
+                    "dungeoneers-pack",
+                    "emblem",
+                ]
+                .map(String::from)
+                .to_vec(),
                 ..Default::default()
             },
             spells: SpellPicks {
@@ -2341,9 +2503,14 @@ pub(crate) mod tests {
         let rec = spec_from_sheet(&c, &sheet).expect("reconstructable");
         assert_eq!(
             rec.choices.equipment,
-            ["quarterstaff", "component-pouch", "dungeoneers-pack"]
-                .map(String::from)
-                .to_vec(),
+            [
+                "quarterstaff",
+                "component-pouch",
+                "dungeoneers-pack",
+                "emblem"
+            ]
+            .map(String::from)
+            .to_vec(),
             "fixed-package dagger never a pick; one match per prompt"
         );
         let sheet2 = execute_build(&c, &rec, Some(7)).expect("reconstruction rebuilds");

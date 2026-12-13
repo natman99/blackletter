@@ -543,7 +543,7 @@ mod tests {
             scores,
             choices: crate::build::Choices {
                 skills: ["arcana", "history"].map(String::from).to_vec(),
-                equipment: ["quarterstaff", "component-pouch", "scholars-pack"]
+                equipment: ["quarterstaff", "component-pouch", "scholars-pack", "emblem"]
                     .map(String::from)
                     .to_vec(),
                 ..Default::default()
