@@ -73,7 +73,10 @@ verbatim; a paraphrase silently becomes the rules text users see.
    explicit meter row never materializes.
 6. **Feature-granted spells ride the feature row** (level-gated spell groups, with
    the always-prepared flag where the rule says so) — not a separate grant, so
-   they prune when the feature goes.
+   they prune when the feature goes. Feat rows carry the same `spells` seam
+   (2026-12-13): `refresh_feature_spell_grants` matches held names against the
+   Feats table too, so a feat like Telekinetic grants its cantrip with
+   `from_feature` provenance (the prereq `index` there is total character level).
 7. **Companion/minion definitions** are pack rows too (`5e-SRD-Companions.json`):
    `stat_block: "Own"` for formula-backed creatures or
    `{"Monster": "<index>"}` for monster-backed ones, plus typed `command` and
