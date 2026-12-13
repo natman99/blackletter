@@ -86,6 +86,10 @@ enum Step {
     Name,
     Race,
     Subrace,
+    /// The race row's CHOSEN ability-score bonuses (variant human's two
+    /// +1s, half-elf's two free +1s): the row's `ability_bonus_options`,
+    /// collected into `draft.ability_bonuses` for `build_character`.
+    AbilityBonuses,
     Class,
     Background,
     Scores,
@@ -105,6 +109,7 @@ impl Step {
             Step::Name => "name",
             Step::Race => "race",
             Step::Subrace => "subrace",
+            Step::AbilityBonuses => "ability bonuses",
             Step::Class => "class",
             Step::Background => "background",
             Step::Scores => "ability scores",
@@ -206,6 +211,18 @@ impl WizardView {
         opts
     }
 
+    /// The race row's chosen-bonus prompt (variant human, half-elf,
+    /// variant tiefling...): absent for races with fixed bonuses.
+    fn ability_bonus_options(
+        &self,
+    ) -> Option<blackletter_types::database::race::AbilityBonusOptions> {
+        self.draft
+            .race
+            .as_deref()
+            .and_then(|ri| self.corpus.race(ri))
+            .and_then(|r| r.ability_bonus_options.clone())
+    }
+
     /// Rebuild the step list after race/class picks: subrace step appears
     /// only for subrace-bearing races; one Choice step per class option.
     fn rebuild_steps(&mut self) {
@@ -216,6 +233,9 @@ impl WizardView {
             && !r.subraces.is_empty()
         {
             steps.push(Step::Subrace);
+        }
+        if self.ability_bonus_options().is_some_and(|o| o.choose > 0) {
+            steps.push(Step::AbilityBonuses);
         }
         steps.push(Step::Class);
         steps.push(Step::Background);
@@ -361,6 +381,13 @@ impl WizardView {
             Step::Class => self.open_picker(PickKind::Class, window, cx),
             Step::Background => self.open_picker(PickKind::Background, window, cx),
             Step::Scores => self.say("↑/↓ pick · ←/→ cycle the array · backspace clears", cx),
+            Step::AbilityBonuses => {
+                let need = self.ability_bonus_options().map(|o| o.choose).unwrap_or(0);
+                self.say(
+                    format!("choose {need} — j/k move · space toggles · enter confirms"),
+                    cx,
+                );
+            }
             Step::Choice(i) => {
                 let opts = self.pending_options();
                 match opts.get(i) {
@@ -486,6 +513,8 @@ impl WizardView {
                 PickKind::Race => {
                     self.draft.race = Some(index);
                     self.draft.subrace = None;
+                    // Chosen bonuses belong to the old race's option set.
+                    self.draft.ability_bonuses.clear();
                     self.rebuild_steps();
                     self.say("race chosen", cx);
                     self.advance(window, cx);
@@ -586,6 +615,10 @@ impl WizardView {
     fn move_sel(&mut self, dir: isize, cx: &mut Context<Self>) {
         let last = match self.step() {
             Step::Scores => 5,
+            Step::AbilityBonuses => self
+                .ability_bonus_options()
+                .map(|o| o.from.options.len().saturating_sub(1))
+                .unwrap_or(0),
             Step::Spells => self.total_slots().saturating_sub(1),
             Step::Choice(i) => {
                 let opts = self.pending_options();
@@ -643,6 +676,46 @@ impl WizardView {
     }
 
     // ---- choice steps ----
+
+    fn toggle_ability_bonus(&mut self, cx: &mut Context<Self>) {
+        let Some(opts) = self.ability_bonus_options() else {
+            return;
+        };
+        let Some(o) = opts.from.options.get(self.sel) else {
+            return;
+        };
+        let index = o.ability_score.index.clone();
+        let name = o.ability_score.name.clone();
+        match self.draft.ability_bonuses.iter().position(|s| *s == index) {
+            Some(p) => {
+                self.draft.ability_bonuses.remove(p);
+                self.say(format!("{name} unselected"), cx);
+            }
+            None => {
+                if self.draft.ability_bonuses.len() as i64 >= opts.choose {
+                    self.say(
+                        format!(
+                            "only {} bonus(es) — space unselects another first",
+                            opts.choose
+                        ),
+                        cx,
+                    );
+                    return;
+                }
+                self.draft.ability_bonuses.push(index);
+                self.say(
+                    format!(
+                        "{name} +{} · {} of {} selected",
+                        o.bonus,
+                        self.draft.ability_bonuses.len(),
+                        opts.choose
+                    ),
+                    cx,
+                );
+            }
+        }
+        cx.notify();
+    }
 
     fn toggle_choice(&mut self, cx: &mut Context<Self>) {
         let Step::Choice(i) = self.step() else {
@@ -710,6 +783,12 @@ impl WizardView {
         }
         if self.steps.contains(&Step::Subrace) && self.draft.subrace.is_none() {
             m.push("subrace".into());
+        }
+        if self.steps.contains(&Step::AbilityBonuses) {
+            let need = self.ability_bonus_options().map(|o| o.choose).unwrap_or(0);
+            if self.draft.ability_bonuses.len() as i64 != need {
+                m.push("ability bonuses".into());
+            }
         }
         if self.draft.class.is_none() {
             m.push("class".into());
@@ -1095,6 +1174,59 @@ impl Render for WizardView {
                     )
                     .child(self.scrollable(div()).children(rows))
             }
+            Step::AbilityBonuses => {
+                let opts = self.ability_bonus_options().unwrap_or_default();
+                let rows: Vec<_> = opts
+                    .from
+                    .options
+                    .iter()
+                    .enumerate()
+                    .map(|(j, o)| {
+                        let picked = self
+                            .draft
+                            .ability_bonuses
+                            .contains(&o.ability_score.index);
+                        let cursor = j == self.sel;
+                        div()
+                            .id(("bonus", j))
+                            .px_2()
+                            .py_0()
+                            .rounded_sm()
+                            .flex()
+                            .gap_3()
+                            .when(cursor, |d| d.bg(theme::raised()))
+                            .on_click(cx.listener(move |this, _, _window, _cx| {
+                                this.sel = j;
+                            }))
+                            .child(div().w(gpui::px(24.)).child(if picked { "x" } else { "" }))
+                            .child(
+                                div()
+                                    .w(gpui::px(110.))
+                                    .text_color(theme::faint())
+                                    .child(o.ability_score.name.clone()),
+                            )
+                            .child(div().w(gpui::px(50.)).child(format!("+{}", o.bonus)))
+                    })
+                    .collect();
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_lg()
+                            .child(format!("Racial ability bonuses — choose {}", opts.choose)),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme::faint())
+                            .child("j/k move · space toggles · enter confirms"),
+                    )
+                    .child(self.scrollable(div()).children(rows))
+            }
             Step::Choice(i) => {
                 let opts = self.pending_options();
                 let opt = opts.get(i).cloned().unwrap_or_default();
@@ -1211,6 +1343,27 @@ impl Render for WizardView {
                             this.say("assign all six scores first", cx);
                         }
                     }
+                    Step::AbilityBonuses => {
+                        let need = this.ability_bonus_options().map(|o| o.choose).unwrap_or(0);
+                        let got = this.draft.ability_bonuses.len() as i64;
+                        if got == need {
+                            this.advance(window, cx);
+                        } else if got > need {
+                            this.say(
+                                format!(
+                                    "too many: {got} selected, only {need} needed — space unselects"
+                                ),
+                                cx,
+                            );
+                        } else {
+                            this.say(
+                                format!(
+                                    "not enough yet: {got} of {need} selected — j/k move, space toggles a row, then enter"
+                                ),
+                                cx,
+                            );
+                        }
+                    }
                     Step::Choice(i) => {
                         let opts = this.pending_options();
                         let need = opts.get(i).map(|o| o.choose).unwrap_or(0);
@@ -1281,6 +1434,8 @@ impl Render for WizardView {
                 }
                 if matches!(this.step(), Step::Choice(_)) {
                     this.toggle_choice(cx);
+                } else if matches!(this.step(), Step::AbilityBonuses) {
+                    this.toggle_ability_bonus(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &WizardCycleDown, _window, cx| {
@@ -1424,6 +1579,12 @@ fn summary(corpus: &Corpus, draft: &Draft) -> Vec<String> {
             .map(|s| format!(" ({})", s.name))
             .unwrap_or_default();
         out.push(format!("Race: {}{sub}", r.name));
+        if !draft.ability_bonuses.is_empty() {
+            out.push(format!(
+                "Racial bonus picks: {}",
+                draft.ability_bonuses.join(", ")
+            ));
+        }
     }
     if let Some(c) = draft.class.as_deref().and_then(|i| corpus.class(i)) {
         out.push(format!("Class: {} (d{}, level 1)", c.name, c.hit_die));
@@ -1452,6 +1613,110 @@ mod tests {
         use blackletter_types::database::reference::Edition;
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en");
         Arc::new(Corpus::load(&dir, Edition::Y2014).expect("vendored corpus loads"))
+    }
+
+    /// A race whose bonuses are a CHOICE (half-elf in the SRD; variant
+    /// human in the pack) must get an ability-bonus step: without it the
+    /// draft never fills `ability_bonuses` and `build_character` refuses
+    /// to create the sheet ("offers 2 ability bonus choice(s)").
+    #[gpui::test]
+    fn a_choice_bonus_race_gets_an_ability_bonuses_step(cx: &mut gpui::TestAppContext) {
+        use crate::autosave::Autosave;
+        use crate::session::Session;
+        cx.update(|cx| {
+            cx.bind_keys(crate::root::keybindings());
+            cx.bind_keys(crate::sheet_view::keybindings());
+            cx.bind_keys(crate::field::field_keys(crate::dungeon_view::FIELD_CTX));
+            cx.bind_keys(crate::picker::picker_keys());
+            cx.bind_keys(crate::form::form_keys());
+            cx.bind_keys(wizard_keys());
+            Autosave::init(cx);
+        });
+        let window = cx.add_window(|_, cx| {
+            crate::root::RootView::new(
+                cx,
+                Session::default(),
+                None,
+                Some(test_corpus()),
+                Library::default(),
+                None,
+                None,
+            )
+        });
+        window
+            .update(cx, |view, window, cx| window.focus(view.focus_handle(), cx))
+            .unwrap();
+        cx.simulate_keystrokes(window.into(), "ctrl-shift-n");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "H a l e enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "h a l f - e enter");
+        cx.run_until_parked();
+        let root = window.root(cx).unwrap();
+        let wiz = root
+            .read_with(cx, |r, _| r.wizard().cloned())
+            .expect("wizard open");
+        assert_eq!(
+            wiz.read_with(cx, |w, _| w.step()),
+            Step::AbilityBonuses,
+            "half-elf's chosen +1s get their own step after race"
+        );
+        // Enter with nothing selected holds the step.
+        cx.simulate_keystrokes(window.into(), "enter");
+        cx.run_until_parked();
+        assert_eq!(
+            wiz.read_with(cx, |w, _| w.step()),
+            Step::AbilityBonuses,
+            "the step gates on the pick count"
+        );
+        // Toggle two scores: STR, then j to DEX.
+        cx.simulate_keystrokes(window.into(), "space j space");
+        cx.run_until_parked();
+        assert_eq!(
+            wiz.read_with(cx, |w, _| w.draft.ability_bonuses.clone()),
+            vec!["str".to_string(), "dex".to_string()],
+        );
+        // A third toggle is refused (choose 2).
+        cx.simulate_keystrokes(window.into(), "j space");
+        cx.run_until_parked();
+        assert_eq!(
+            wiz.read_with(cx, |w, _| w.draft.ability_bonuses.len()),
+            2,
+            "choose 2 means choose 2"
+        );
+        cx.simulate_keystrokes(window.into(), "enter");
+        cx.run_until_parked();
+        assert_eq!(wiz.read_with(cx, |w, _| w.step()), Step::Class);
+
+        // Finish the walk: class, background, array, prompts, spells.
+        cx.simulate_keystrokes(window.into(), "w i z enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "a c o enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(
+            window.into(),
+            "right down right down right down right down right down right enter",
+        );
+        cx.run_until_parked();
+        // Half-elf adds a Skill Versatility prompt after the class's own
+        // prompts: three equipment (1 each), wizard skills (2), versatility (2).
+        cx.simulate_keystrokes(
+            window.into(),
+            "space enter space enter space enter space j space enter space j space enter",
+        );
+        cx.run_until_parked();
+        assert_eq!(wiz.read_with(cx, |w, _| w.step()), Step::Spells);
+        cx.simulate_keystrokes(window.into(), "enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(
+            window.into(),
+            "f i r e enter l i g h t enter m a g e enter m a g i c enter s h i e l d enter d e t e c t enter b u r n i n g enter c h a r m enter f e a t h e r enter enter enter",
+        );
+        cx.run_until_parked();
+        assert!(
+            root.read_with(cx, |r, _| r.wizard().is_none()),
+            "the half-elf creates: the chosen bonuses reached the draft"
+        );
     }
 
     /// Drives the wizard exactly like the live check: open via
