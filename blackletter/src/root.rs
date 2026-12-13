@@ -1447,8 +1447,11 @@ impl RootView {
             .hover(|d| d.text_color(theme::accent_hover()))
             .on_click(cx.listener(move |this, _, window, cx| match label {
                 "Sheet" => this.set_mode(Mode::Sheet, window, cx),
+                "Dungeon" => this.set_mode(Mode::Dungeon, window, cx),
                 "Wiki" => this.set_mode(Mode::Wiki, window, cx),
-                _ => this.set_mode(Mode::Dungeon, window, cx),
+                // The catch-all used to be Dungeon, so clicking the
+                // Workshop tab opened the dungeon tracker.
+                _ => this.set_mode(Mode::Workshop, window, cx),
             }))
             .child(div().flex_1().flex().items_center().child(label))
             .child(
