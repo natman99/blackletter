@@ -1285,6 +1285,7 @@ impl SheetView {
     }
 
     fn change_level(&mut self, delta: i64, cx: &mut Context<Self>) {
+        let corpus = self.corpus.clone();
         let changed = self.doc.try_edit(|c| {
             let Some(class) = c.classes.classes.get_mut(self.class_sel) else {
                 return Err(());
@@ -1304,6 +1305,25 @@ impl SheetView {
             } else {
                 None
             };
+            // Peeling below the archetype level must un-pick the
+            // subclass: the ledger revoked its features, but a stale
+            // subclass string left on the class entry suppressed the
+            // level-up overlay's archetype step forever after (live
+            // repro 2026-12-12: fighter 3 → `-` → `+` skipped the
+            // martial archetype pick).
+            if delta < 0
+                && let Some(corpus) = &corpus
+                && let Some(cl) = c.classes.classes.get(self.class_sel)
+                && !cl.subclass.is_empty()
+            {
+                let below_archetype = corpus
+                    .levels_for(&cl.class.index().to_string(), Some(&cl.subclass))
+                    .first()
+                    .is_some_and(|l| i64::from(l.level) > next);
+                if below_archetype {
+                    c.classes.classes[self.class_sel].subclass = String::new();
+                }
+            }
             c.sync_proficiency_bonus();
             c.sync_spell_slots();
             Ok(revoked)
@@ -6389,6 +6409,45 @@ mod tests {
             let c = &view.read(cx).doc().character;
             assert_eq!(c.classes[0].get_level(), 4);
             assert_eq!(c.ability_scores.str.base, 12, "STR +2 from the ASI");
+        });
+    }
+
+    #[gpui::test]
+    fn level_down_past_the_archetype_unpicks_the_subclass(cx: &mut TestAppContext) {
+        let (window, root) = open_sheet_with(cx, Some(test_corpus()));
+        let view = sheet(cx, &root);
+        cx.simulate_keystrokes(window.into(), "= enter enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "= enter enter enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(
+                view.read(cx).doc().character.classes[0].subclass,
+                "champion",
+                "archetype picked at 3"
+            );
+        });
+        // `-` peels L3: the ledger revokes the champion grants, and the
+        // archetype pick must be cleared with them (the bug: a stale
+        // subclass string suppressed the overlay's archetype step
+        // forever after a level-down).
+        cx.simulate_keystrokes(window.into(), "-");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let c = &view.read(cx).doc().character;
+            assert_eq!(c.classes[0].get_level(), 2);
+            assert_eq!(c.classes[0].subclass, "", "the archetype pick revoked");
+        });
+        // L2 -> L3 again: the overlay prompts the archetype once more.
+        cx.simulate_keystrokes(window.into(), "= enter enter enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let c = &view.read(cx).doc().character;
+            assert_eq!(c.classes[0].get_level(), 3);
+            assert_eq!(
+                c.classes[0].subclass, "champion",
+                "the archetype step re-appeared"
+            );
         });
     }
 
