@@ -2131,7 +2131,9 @@ impl SheetView {
             | PickKind::Class
             | PickKind::Background
             | PickKind::Subrace
-            | PickKind::Character => {
+            | PickKind::Character
+            | PickKind::Ability
+            | PickKind::Subclass => {
                 unreachable!("on_new_custom rejects these kinds")
             }
         };
@@ -2174,6 +2176,8 @@ impl SheetView {
             PickKind::Race => "race",
             PickKind::Class | PickKind::Background | PickKind::Subrace => "entry",
             PickKind::Character => "character",
+            PickKind::Ability => "ability",
+            PickKind::Subclass => "subclass",
         };
         if saved {
             self.report(
@@ -2391,7 +2395,7 @@ impl SheetView {
                 // Wizard-only kinds; the sheet never opens these pickers.
                 self.report("that picker belongs to the creation wizard", cx);
             }
-            PickKind::Character => {
+            PickKind::Character | PickKind::Ability | PickKind::Subclass => {
                 // Root-owned: the character switcher never reaches the sheet.
                 self.report("the character picker is handled by the app root", cx);
             }
@@ -2497,7 +2501,7 @@ impl SheetView {
                 self.report(format!("added trait {name}"), cx);
             }
             PickKind::Class | PickKind::Background | PickKind::Subrace => (),
-            PickKind::Character => (),
+            PickKind::Character | PickKind::Ability | PickKind::Subclass => (),
             PickKind::Feature => {
                 let Some(feat) = lib.features.get(&name).cloned() else {
                     self.report("library entry vanished", cx);
@@ -6121,7 +6125,9 @@ fn form_specs(kind: PickKind) -> Vec<(&'static str, String)> {
         | PickKind::Class
         | PickKind::Background
         | PickKind::Subrace
-        | PickKind::Character => Vec::new(),
+        | PickKind::Character
+        | PickKind::Ability
+        | PickKind::Subclass => Vec::new(),
     }
 }
 

@@ -266,7 +266,7 @@ impl WizardView {
         else {
             return out;
         };
-        let mut push = |index: &str, bonus: i64, out: &mut Vec<AbilityScoreBonus>| {
+        let push = |index: &str, bonus: i64, out: &mut Vec<AbilityScoreBonus>| {
             if let Some(pos) = Score::ALL_STR.iter().position(|k| *k == index) {
                 out.push(AbilityScoreBonus {
                     score: Score::ALL[pos],

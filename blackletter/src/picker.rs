@@ -50,6 +50,10 @@ pub enum PickKind {
     Subrace,
     /// Owner-supplied rows (campaign characters): see `with_rows`.
     Character,
+    /// Planner cursor edits: the six ability scores (owner-supplied
+    /// rows) and a class's subclass options (owner-supplied rows).
+    Ability,
+    Subclass,
 }
 
 impl PickKind {
@@ -65,6 +69,8 @@ impl PickKind {
             PickKind::Background => "background",
             PickKind::Subrace => "subrace",
             PickKind::Character => "character",
+            PickKind::Ability => "ability",
+            PickKind::Subclass => "subclass",
         }
     }
 }
@@ -286,7 +292,7 @@ fn srd_rows(corpus: &Corpus, kind: PickKind) -> Vec<PickRow> {
     };
     let join = |v: &[String]| v.join("\n\n");
     match kind {
-        PickKind::Character => Vec::new(),
+        PickKind::Character | PickKind::Ability | PickKind::Subclass => Vec::new(),
         PickKind::Spell => corpus
             .spells
             .iter()
@@ -495,7 +501,7 @@ fn custom_rows(lib: &Library, kind: PickKind) -> Vec<PickRow> {
         detail,
     };
     match kind {
-        PickKind::Character => Vec::new(),
+        PickKind::Character | PickKind::Ability | PickKind::Subclass => Vec::new(),
         PickKind::Spell => lib
             .spells
             .values()

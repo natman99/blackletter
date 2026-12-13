@@ -4,8 +4,9 @@
 //! it) renders as a level-by-level rail; `f` forks the spec into an
 //! ephemeral branch, `+`/`-` walk the branch's total level, `j`/`k`
 //! move the rail cursor, and on the branch the cursor edits choices:
-//! `a` sets an ASI (repeat cycles the ability), `t` swaps that level's
-//! ASI for a feat (repeat cycles feats), `s` cycles the subclass.
+//! `a` opens an ability picker for the cursor level's ASI, `t` a feat
+//! picker (swapping that level's ASI), `s` a subclass picker for the
+//! cursor class entry.
 //! `r` re-executes the branch on a BACKGROUND executor (the GUI thread
 //! never builds) and the meaningful-changes diff lands side-by-side;
 //! invalid edits surface as the validator's own error, naming valid
@@ -113,6 +114,11 @@ pub struct PlannerView {
     /// beside the sheet file), and the current base-vs-pins mismatches.
     assert_path: Option<std::path::PathBuf>,
     assert_broken: Vec<String>,
+    /// Cursor-edit picker (ASI target, feat, subclass). `a`/`t`/`s`
+    /// open one; the choice lands on the cursor level (ruling
+    /// 2026-12-13: pickers replace the old repeat-to-cycle keys, which
+    /// were unusable once the corpus grew past a handful of rows).
+    picker: Option<gpui::Entity<crate::picker::Picker>>,
     /// Hands the committed character back to the owner (the sheet,
     /// through one undo snapshot).
     on_commit: CommitFn,
@@ -141,6 +147,7 @@ impl PlannerView {
             sel: 0,
             assert_path: None,
             assert_broken: Vec::new(),
+            picker: None,
             on_commit: Box::new(on_commit),
         }
     }
@@ -639,120 +646,199 @@ impl PlannerView {
         self.say("branch edited — r re-executes", cx);
     }
 
-    /// `a`: make the cursor level an ASI. First press fills +2 to the
-    /// highest base; repeats cycle the target ability (str→dex→…).
-    fn edit_asi(&mut self, cx: &mut Context<Self>) {
+    /// Focus the planner *before* the closing picker entity is
+    /// released: gpui clears window focus when the focused entity is
+    /// dropped, and that drop lands after the update frame (the
+    /// wizard's picker-close finding — reclaiming afterwards loses).
+    fn on_picker_done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        self.picker = None;
+        cx.notify();
+    }
+
+    fn show_picker(
+        &mut self,
+        picker: gpui::Entity<crate::picker::Picker>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.picker = Some(picker.clone());
+        window.focus(&picker.read(cx).focus_handle(cx), cx);
+        self.say("type to filter · ↑/↓ move · enter picks · esc closes", cx);
+        cx.notify();
+    }
+
+    /// Index of the cursor level's `LevelChoice`, creating it if the
+    /// spec hasn't recorded that level yet.
+    fn ensure_level(branch: &mut BuildSpec, level: i64) -> usize {
+        if !branch.progression.levels.iter().any(|lc| lc.level == level) {
+            branch
+                .progression
+                .levels
+                .push(blackletter_types::build::LevelChoice {
+                    level,
+                    ..Default::default()
+                });
+            branch.progression.levels.sort_by_key(|lc| lc.level);
+        }
+        branch
+            .progression
+            .levels
+            .iter()
+            .position(|lc| lc.level == level)
+            .unwrap()
+    }
+
+    /// `a`: open a picker over the six abilities; the pick makes the
+    /// cursor level an ASI +2 to that score.
+    fn open_asi_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(branch) = self.branch.clone() else {
             self.say("f forks a branch first", cx);
             return;
         };
-        let Some((pos, lvl)) = self.cursor_class() else {
+        let Some((_pos, lvl)) = self.cursor_class() else {
             return;
         };
         let level = self.sel as i64 + 1;
-        let class_name = branch.classes[pos].class.clone();
+        let class_name = branch.classes[_pos].class.clone();
         if !corpus_asi_at(&self.corpus, &class_name, lvl) {
             self.say(format!("{class_name} {lvl} grants no ASI"), cx);
             return;
         }
-        let mut branch = branch;
-        if !branch.progression.levels.iter().any(|lc| lc.level == level) {
-            branch
-                .progression
-                .levels
-                .push(blackletter_types::build::LevelChoice {
-                    level,
-                    ..Default::default()
-                });
-            branch.progression.levels.sort_by_key(|lc| lc.level);
-        }
-        let li = branch
-            .progression
-            .levels
+        let rows: Vec<(String, String, String)> = blackletter_types::sheet::Score::ALL_STR
             .iter()
-            .position(|lc| lc.level == level)
-            .unwrap();
-        let lc = &mut branch.progression.levels[li];
-        lc.feat = None;
-        let order = ["str", "dex", "con", "int", "wis", "cha"];
-        let next = lc
-            .asi
-            .keys()
-            .next()
-            .and_then(|k| order.iter().position(|s| *s == k.as_str()))
-            .map(|i| order[(i + 1) % order.len()].to_string())
-            .unwrap_or_else(|| {
-                branch
-                    .scores
-                    .iter()
-                    .max_by_key(|(_, v)| **v)
-                    .map(|(k, _)| k.clone())
-                    .unwrap_or_else(|| "str".to_string())
-            });
-        lc.asi = [(next.clone(), 2)].into_iter().collect();
-        self.branch = Some(branch);
-        self.touch_branch(cx);
-        self.say(format!("level {level}: ASI +2 {}", next.to_uppercase()), cx);
+            .map(|k| {
+                let base = branch.scores.get(*k).copied().unwrap_or(0);
+                (
+                    (*k).to_string(),
+                    k.to_uppercase(),
+                    format!("base {base} → {} with +2", base + 2),
+                )
+            })
+            .collect();
+        let planner = cx.entity().downgrade();
+        let picker = cx.new(|cx| {
+            crate::picker::Picker::with_rows(
+                crate::picker::PickKind::Ability,
+                rows,
+                move |outcome, window, cx| match outcome {
+                    crate::picker::PickerOutcome::Chosen(index) => {
+                        planner
+                            .update(cx, |v, cx| v.apply_asi(level, index, window, cx))
+                            .ok();
+                    }
+                    crate::picker::PickerOutcome::Cancelled => {
+                        planner
+                            .update(cx, |v, cx| v.on_picker_done(window, cx))
+                            .ok();
+                    }
+                },
+                cx,
+            )
+        });
+        self.show_picker(picker, window, cx);
     }
 
-    /// `t`: swap the cursor level's ASI for a feat; repeats cycle
-    /// through the corpus feats. Prereq violations surface on `r` as
-    /// the validator's own message, naming what's wrong.
-    fn edit_feat(&mut self, cx: &mut Context<Self>) {
+    fn apply_asi(
+        &mut self,
+        level: i64,
+        index: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_picker_done(window, cx);
+        let Some(mut branch) = self.branch.clone() else {
+            return;
+        };
+        let li = Self::ensure_level(&mut branch, level);
+        let lc = &mut branch.progression.levels[li];
+        lc.feat = None;
+        lc.asi = [(index.clone(), 2)].into_iter().collect();
+        self.branch = Some(branch);
+        self.touch_branch(cx);
+        self.say(
+            format!("level {level}: ASI +2 {}", index.to_uppercase()),
+            cx,
+        );
+    }
+
+    /// `t`: open a picker over the corpus feats; the pick swaps the
+    /// cursor level's ASI for that feat. Prereq violations surface on
+    /// `r` as the validator's own message, naming what's wrong.
+    fn open_feat_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(branch) = self.branch.clone() else {
             self.say("f forks a branch first", cx);
             return;
         };
-        let Some((pos, lvl)) = self.cursor_class() else {
+        let Some((_pos, lvl)) = self.cursor_class() else {
             return;
         };
         let level = self.sel as i64 + 1;
-        let class_name = branch.classes[pos].class.clone();
+        let class_name = branch.classes[_pos].class.clone();
         if !corpus_asi_at(&self.corpus, &class_name, lvl) {
             self.say(format!("{class_name} {lvl} grants no ASI/feat"), cx);
             return;
         }
-        let mut feats: Vec<String> = self.corpus.feats.iter().map(|f| f.name.clone()).collect();
-        feats.sort();
-        feats.dedup();
-        if feats.is_empty() {
+        if self.corpus.feats.is_empty() {
             self.say("corpus has no feats", cx);
             return;
         }
-        let mut branch = branch;
-        if !branch.progression.levels.iter().any(|lc| lc.level == level) {
-            branch
-                .progression
-                .levels
-                .push(blackletter_types::build::LevelChoice {
-                    level,
-                    ..Default::default()
-                });
-            branch.progression.levels.sort_by_key(|lc| lc.level);
-        }
-        let li = branch
-            .progression
-            .levels
-            .iter()
-            .position(|lc| lc.level == level)
-            .unwrap();
-        let lc = &mut branch.progression.levels[li];
-        lc.asi.clear();
-        let next = lc
-            .feat
-            .as_ref()
-            .and_then(|f| feats.iter().position(|c| c == f))
-            .map(|i| feats[(i + 1) % feats.len()].clone())
-            .unwrap_or_else(|| feats[0].clone());
-        lc.feat = Some(next.clone());
-        self.branch = Some(branch);
-        self.touch_branch(cx);
-        self.say(format!("level {level}: feat {next}"), cx);
+        let planner = cx.entity().downgrade();
+        let picker = cx.new(|cx| {
+            crate::picker::Picker::new(
+                crate::picker::PickKind::Feat,
+                self.corpus.clone(),
+                None,
+                move |outcome, window, cx| match outcome {
+                    crate::picker::PickerOutcome::Chosen(index) => {
+                        planner
+                            .update(cx, |v, cx| v.apply_feat(level, index, window, cx))
+                            .ok();
+                    }
+                    crate::picker::PickerOutcome::Cancelled => {
+                        planner
+                            .update(cx, |v, cx| v.on_picker_done(window, cx))
+                            .ok();
+                    }
+                },
+                cx,
+            )
+        });
+        self.show_picker(picker, window, cx);
     }
 
-    /// `s`: cycle the cursor level's class entry through its corpus
-    /// subclass options.
-    fn edit_subclass(&mut self, cx: &mut Context<Self>) {
+    fn apply_feat(
+        &mut self,
+        level: i64,
+        index: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_picker_done(window, cx);
+        let Some(mut branch) = self.branch.clone() else {
+            return;
+        };
+        // The spec records feats by NAME; the picker answers with the
+        // row index.
+        let name = self
+            .corpus
+            .feats
+            .iter()
+            .find(|f| f.index == index)
+            .map(|f| f.name.clone())
+            .unwrap_or(index);
+        let li = Self::ensure_level(&mut branch, level);
+        let lc = &mut branch.progression.levels[li];
+        lc.asi.clear();
+        lc.feat = Some(name.clone());
+        self.branch = Some(branch);
+        self.touch_branch(cx);
+        self.say(format!("level {level}: feat {name}"), cx);
+    }
+
+    /// `s`: open a picker over the cursor class entry's corpus subclass
+    /// options (race-gated options filtered out).
+    fn open_subclass_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(branch) = self.branch.clone() else {
             self.say("f forks a branch first", cx);
             return;
@@ -760,14 +846,13 @@ impl PlannerView {
         let Some((pos, _)) = self.cursor_class() else {
             return;
         };
-        let mut branch = branch;
         let class_name = branch.classes[pos].class.clone();
         let Some(options) = self.corpus.class(&class_name).map(|c| {
             c.subclasses
                 .iter()
                 .filter(|s| {
                     // Race-gated subclasses (bladesinging: "Elf or
-                    // Half-Elf") only cycle for eligible races.
+                    // Half-Elf") only pick for eligible races.
                     race_prereq_ok(
                         &self.corpus,
                         &s.index,
@@ -775,7 +860,26 @@ impl PlannerView {
                         branch.subrace.as_deref(),
                     )
                 })
-                .map(|s| s.index.clone())
+                .map(|s| {
+                    // The class row only references subclasses; the
+                    // prerequisite prose lives on the full row.
+                    let prereq = self
+                        .corpus
+                        .subclasses
+                        .iter()
+                        .find(|r| r.index == s.index)
+                        .map(|r| r.prerequisite.clone())
+                        .unwrap_or_default();
+                    (
+                        s.index.clone(),
+                        s.name.clone(),
+                        if prereq.is_empty() {
+                            String::new()
+                        } else {
+                            format!("Prerequisite: {prereq}")
+                        },
+                    )
+                })
                 .collect::<Vec<_>>()
         }) else {
             return;
@@ -784,20 +888,44 @@ impl PlannerView {
             self.say(format!("{class_name} has no subclasses"), cx);
             return;
         }
-        let next = match branch.classes[pos].subclass.as_deref() {
-            Some(c) => {
-                let i = options.iter().position(|o| o == c).map_or(0, |i| i + 1);
-                options[i % options.len()].clone()
-            }
-            None => options[0].clone(),
+        let planner = cx.entity().downgrade();
+        let picker = cx.new(|cx| {
+            crate::picker::Picker::with_rows(
+                crate::picker::PickKind::Subclass,
+                options,
+                move |outcome, window, cx| match outcome {
+                    crate::picker::PickerOutcome::Chosen(index) => {
+                        planner
+                            .update(cx, |v, cx| v.apply_subclass(pos, index, window, cx))
+                            .ok();
+                    }
+                    crate::picker::PickerOutcome::Cancelled => {
+                        planner
+                            .update(cx, |v, cx| v.on_picker_done(window, cx))
+                            .ok();
+                    }
+                },
+                cx,
+            )
+        });
+        self.show_picker(picker, window, cx);
+    }
+
+    fn apply_subclass(
+        &mut self,
+        pos: usize,
+        index: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_picker_done(window, cx);
+        let Some(mut branch) = self.branch.clone() else {
+            return;
         };
-        branch.classes[pos].subclass = Some(next.clone());
+        branch.classes[pos].subclass = Some(index.clone());
         self.branch = Some(branch);
         self.touch_branch(cx);
-        self.say(
-            format!("{class_name} subclass -> {next} (r re-executes)"),
-            cx,
-        );
+        self.say(format!("{index} subclass set (r re-executes)"), cx);
     }
 
     // ---- assertions (Phase 1 task 5) ----
@@ -1095,7 +1223,7 @@ impl Render for PlannerView {
             }
         };
 
-        div()
+        let base = div()
             .size_full()
             .flex()
             .flex_col()
@@ -1110,9 +1238,11 @@ impl Render for PlannerView {
             .on_action(cx.listener(|this, _: &PlannerLevelDown, _, cx| this.bump_level(-1, cx)))
             .on_action(cx.listener(|this, _: &PlannerUp, _, cx| this.move_sel(-1, cx)))
             .on_action(cx.listener(|this, _: &PlannerDown, _, cx| this.move_sel(1, cx)))
-            .on_action(cx.listener(|this, _: &PlannerAsi, _, cx| this.edit_asi(cx)))
-            .on_action(cx.listener(|this, _: &PlannerFeat, _, cx| this.edit_feat(cx)))
-            .on_action(cx.listener(|this, _: &PlannerSubclass, _, cx| this.edit_subclass(cx)))
+            .on_action(cx.listener(|this, _: &PlannerAsi, w, cx| this.open_asi_picker(w, cx)))
+            .on_action(cx.listener(|this, _: &PlannerFeat, w, cx| this.open_feat_picker(w, cx)))
+            .on_action(
+                cx.listener(|this, _: &PlannerSubclass, w, cx| this.open_subclass_picker(w, cx)),
+            )
             .on_action(cx.listener(|this, _: &PlannerPin, _, cx| this.pin_assertions(cx)))
             .on_action(cx.listener(|this, _: &PlannerUnpin, _, cx| this.unpin_assertions(cx)))
             .child(
@@ -1183,7 +1313,29 @@ impl Render for PlannerView {
                     .text_sm()
                     .text_color(theme::faint())
                     .child(self.status.clone()),
-            )
+            );
+        // The picker overlay lives OUTSIDE the key-context div: gpui
+        // walks ancestor contexts for unmatched keys, so the planner's
+        // single-letter chords fire mid-typing otherwise (the "t" in
+        // "int" reopened the feat picker — caught by test). Same
+        // ruling as the wizard's Task 4.2 overlay.
+        div()
+            .relative()
+            .size_full()
+            .child(base)
+            .when_some(self.picker.clone(), |d, p| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(theme::scrim())
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .pt(gpui::px(56.))
+                        .child(p),
+                )
+            })
     }
 }
 
@@ -1337,7 +1489,10 @@ mod tests {
     }
 
     fn planner_with(cx: &mut TestAppContext, c: Arc<Corpus>) -> gpui::WindowHandle<PlannerView> {
-        cx.update(|cx| cx.bind_keys(planner_keys()));
+        cx.update(|cx| {
+            cx.bind_keys(planner_keys());
+            cx.bind_keys(crate::picker::picker_keys());
+        });
         let window = cx.add_window(|_, cx| {
             PlannerView::new(
                 c.clone(),
@@ -1412,6 +1567,12 @@ mod tests {
             press(&view, "j", cx);
         }
         press(&view, "t", cx);
+        // `t` opens the feat picker; enter takes the highlighted row.
+        assert!(
+            view.read_with(cx, |p, _| p.picker.is_some()).unwrap(),
+            "t opened the feat picker"
+        );
+        press(&view, "enter", cx);
         view.update(cx, |p, _, _| {
             let b = p.branch.clone().unwrap();
             let lc = b
@@ -1420,7 +1581,7 @@ mod tests {
                 .iter()
                 .find(|lc| lc.level == 4)
                 .unwrap();
-            assert_eq!(lc.feat.as_deref(), Some("Grappler"), "feat cycle landed");
+            assert_eq!(lc.feat.as_deref(), Some("Grappler"), "feat pick landed");
             assert!(lc.asi.is_empty(), "ASI cleared by the feat");
         })
         .unwrap();
@@ -1436,18 +1597,44 @@ mod tests {
             );
         })
         .unwrap();
-        // Subclass cycling on the same branch. The SRD publishes one
-        // wizard school (Evocation), so the cycle wraps onto itself —
-        // what must be visible is that the edit landed and reported.
+        // `a` on the same level: the ability picker replaces the feat
+        // with +2 to the filtered pick.
+        press(&view, "a", cx);
+        assert!(
+            view.read_with(cx, |p, _| p.picker.is_some()).unwrap(),
+            "a opened the ability picker"
+        );
+        press(&view, "i n t enter", cx);
+        view.update(cx, |p, _, _| {
+            let b = p.branch.clone().unwrap();
+            let lc = b
+                .progression
+                .levels
+                .iter()
+                .find(|lc| lc.level == 4)
+                .unwrap();
+            assert_eq!(lc.asi.get("int").copied(), Some(2), "ability pick landed");
+            assert!(lc.feat.is_none(), "the feat cleared by the ASI");
+        })
+        .unwrap();
+        // Subclass picking on the same branch. The SRD publishes one
+        // wizard school (Evocation), so the picker has one row — what
+        // must be visible is that the pick landed and reported.
         press(&view, "s", cx);
+        assert!(
+            view.read_with(cx, |p, _| p.picker.is_some()).unwrap(),
+            "s opened the subclass picker"
+        );
+        press(&view, "enter", cx);
         view.update(cx, |p, _, _| {
             let b = p.branch.clone().unwrap();
             assert_eq!(b.classes[0].subclass.as_deref(), Some("evocation"));
             assert!(
-                p.status.contains("subclass -> evocation"),
-                "cycle reported: {}",
+                p.status.contains("subclass set"),
+                "pick reported: {}",
                 p.status
             );
+            assert!(p.picker.is_none(), "the picker closed on the pick");
         })
         .unwrap();
     }
