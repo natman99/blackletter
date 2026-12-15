@@ -827,8 +827,15 @@ impl RootView {
                 cx,
             )
         });
+        let handle = view.read(cx).focus_handle(cx);
         self.wizard = Some(view);
         self.set_mode(Mode::Workshop, window, cx);
+        // set_mode early-returns when the mode is unchanged (e.g. ctrl-
+        // shift-n pressed while the Workshop tab is already open), and
+        // that early return skips its focus handoff — the wizard would
+        // render with the keyboard parked elsewhere (live probe: every
+        // keystroke logged ctx=[]). Hand it focus unconditionally.
+        window.focus(&handle, cx);
         self.set_status("new character wizard", cx);
     }
 
@@ -2332,6 +2339,20 @@ mod tests {
         assert!(
             root.read_with(cx, |r, _| r.wizard().is_some()),
             "ctrl-shift-n opens the wizard while the Planner holds focus"
+        );
+        // …and the wizard must HOLD the keyboard: set_mode early-returns
+        // when the mode is unchanged (already Workshop), skipping its
+        // focus handoff, so the wizard rendered with focus parked on the
+        // Planner (live probe: every keystroke logged ctx=[]).
+        let focused = window
+            .update(cx, |_, window, cx| window.focused(cx))
+            .unwrap();
+        let wizard_handle = root
+            .read_with(cx, |r, cx| r.wizard().unwrap().read(cx).focus_handle(cx));
+        assert_eq!(
+            focused.as_ref(),
+            Some(&wizard_handle),
+            "the wizard holds window focus after ctrl-shift-n from the Planner"
         );
     }
 }
