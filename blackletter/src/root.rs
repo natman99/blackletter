@@ -799,6 +799,11 @@ impl RootView {
         self.wizard.as_ref()
     }
 
+    #[cfg(test)]
+    pub fn planner(&self) -> Option<&Entity<crate::planner_view::PlannerView>> {
+        self.planner.as_ref()
+    }
+
     /// Open the new-character wizard (ctrl-shift-n).
     fn on_new_character(&mut self, _: &NewCharacter, window: &mut Window, cx: &mut Context<Self>) {
         let Some(corpus) = self.corpus.clone() else {
@@ -2261,6 +2266,72 @@ mod tests {
             root.read_with(cx, |r, _| r.workshop_tab()),
             WorkshopTab::Staging,
             "[ walks backwards"
+        );
+    }
+
+    /// Live-GUI finding (2026-12-14 probe): ctrl-shift-n opened the
+    /// wizard from the Sheet tab but did nothing from the Workshop's
+    /// Planner sub-tab, where the Planner entity holds focus. This
+    /// mirrors that exact sequence — the chord must reach the root's
+    /// NewCharacter handler no matter which view has the keyboard.
+    #[gpui::test]
+    fn ctrl_shift_n_opens_the_wizard_from_the_planner(cx: &mut gpui::TestAppContext) {
+        use crate::autosave::Autosave;
+        use crate::session::Session;
+        cx.update(|cx| {
+            cx.bind_keys(keybindings());
+            cx.bind_keys(crate::sheet_view::keybindings());
+            cx.bind_keys(crate::field::field_keys(crate::dungeon_view::FIELD_CTX));
+            cx.bind_keys(crate::picker::picker_keys());
+            cx.bind_keys(crate::form::form_keys());
+            cx.bind_keys(crate::wizard::wizard_keys());
+            cx.bind_keys(crate::planner_view::planner_keys());
+            Autosave::init(cx);
+        });
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en");
+        let corpus = std::sync::Arc::new(
+            blackletter_types::database::corpus::Corpus::load(
+                &dir,
+                blackletter_types::database::reference::Edition::Y2014,
+            )
+            .expect("vendored corpus loads"),
+        );
+        let window = cx.add_window(|_, cx| {
+            RootView::new(
+                cx,
+                Session {
+                    mode: crate::session::StoredMode::Workshop,
+                    ..Session::default()
+                },
+                None,
+                Some(corpus),
+                Library::default(),
+                None,
+                None,
+            )
+        });
+        window
+            .update(cx, |view, window, cx| {
+                view.init_theme(window);
+                // Mirror main.rs's startup path for a restored workshop
+                // session: sheet + planner built, keyboard on the
+                // Planner — no ctrl-4 chord involved.
+                view.ensure_sheet(window, cx);
+                view.ensure_planner(window, cx);
+            })
+            .unwrap();
+        let root = window.root(cx).unwrap();
+        assert_eq!(root.read_with(cx, |r, _| r.mode()), Mode::Workshop);
+        assert!(
+            root.read_with(cx, |r, _| r.planner().is_some()),
+            "the Planner is built and focused on workshop restore"
+        );
+        // The chord that silently died in the live probe.
+        cx.simulate_keystrokes(window.into(), "ctrl-shift-n");
+        cx.run_until_parked();
+        assert!(
+            root.read_with(cx, |r, _| r.wizard().is_some()),
+            "ctrl-shift-n opens the wizard while the Planner holds focus"
         );
     }
 }
