@@ -1583,7 +1583,7 @@ fn apply_named_features(
             c.meters.meters.insert(m.name.clone(), m.clone());
             effects.push(crate::feature::Effect::Meter(m));
         }
-        c.add_feature(crate::feature::Feature {
+        c.add_feature(crate::feature::Feature { roll_triggers: Vec::new(),
             name: row.name.clone(),
             source: Some(crate::sheet::source::Source::Single("corpus pack".into())),
             effects,

@@ -100,6 +100,7 @@ fn spell() {
         prepared: false,
         casting_ability: None,
         from_feature: None,
+        zone_tags: Vec::new(),
         name: "Magic Missile".to_string(),
         desc: "Goes boom".to_string(),
         range: "12 toes".to_string(),

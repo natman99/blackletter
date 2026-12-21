@@ -211,7 +211,7 @@ impl Character {
             if self.has_grant(name) {
                 self.merge_feature_meters(name, &effects);
             } else {
-                self.add_feature(Feature {
+                self.add_feature(Feature { roll_triggers: Vec::new(),
                     name: name.clone(),
                     source: Some(Source::Single("SRD (2014)".into())),
                     effects,
@@ -286,7 +286,7 @@ impl Character {
                         self.merge_feature_meters(&f.name, &effects);
                         continue;
                     }
-                    self.add_feature(Feature {
+                    self.add_feature(Feature { roll_triggers: Vec::new(),
                         name: f.name.clone(),
                         source: Some(Source::Single("SRD (2014)".into())),
                         effects,
@@ -780,7 +780,7 @@ mod tests {
         let mut c = fighter(2);
         // Level-1 grants come from creation (the wizard), not level-up.
         for f in corpus.level_features("fighter", 1) {
-            c.add_feature(Feature {
+            c.add_feature(Feature { roll_triggers: Vec::new(),
                 name: f.name.clone(),
                 source: Some(Source::Single("SRD (2014)".into())),
                 effects: Vec::new(),

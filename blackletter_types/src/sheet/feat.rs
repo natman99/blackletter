@@ -72,7 +72,7 @@ impl Feat {
 
     /// Add an effect to this feat, creating the wrapped feature if needed.
     pub fn add(&mut self, effect: Effect) {
-        self.feature.get_or_insert_with(|| Feature {
+        self.feature.get_or_insert_with(|| Feature { roll_triggers: Vec::new(),
             name: self.name.clone(),
             source: self.source.clone(),
             effects: vec![],

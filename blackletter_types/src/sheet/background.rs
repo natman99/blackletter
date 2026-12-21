@@ -93,7 +93,7 @@ impl TryFrom<crate::database::background::Background> for Background {
                 None => continue,
             }
         }
-        let feature = value.feature.map(|f| Feature {
+        let feature = value.feature.map(|f| Feature { roll_triggers: Vec::new(),
             name: f.name,
             source: Some(Source::Single("5e-SRD-Backgrounds".to_string())),
             effects: Vec::new(),

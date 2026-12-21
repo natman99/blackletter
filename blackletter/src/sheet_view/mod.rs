@@ -1211,7 +1211,7 @@ impl SheetView {
                     .map_or_else(Vec::new, |m| {
                         vec![blackletter_types::feature::Effect::Meter(m)]
                     });
-                    c.add_feature(blackletter_types::feature::Feature {
+                    c.add_feature(blackletter_types::feature::Feature { roll_triggers: Vec::new(),
                         name: f.name.clone(),
                         source: Some(blackletter_types::sheet::source::Source::Single(
                             "SRD (2014)".into(),
@@ -2101,7 +2101,7 @@ impl SheetView {
                 if let Some(m) = meter {
                     effects.push(blackletter_types::sheet::feature::Effect::Meter(m));
                 }
-                let feat = blackletter_types::feature::Feature {
+                let feat = blackletter_types::feature::Feature { roll_triggers: Vec::new(),
                     name: name.clone(),
                     source: None,
                     effects,
@@ -2274,7 +2274,7 @@ impl SheetView {
             }
             PickKind::Feature => {
                 let db = corpus.feature(index)?;
-                c.add_feature(blackletter_types::feature::Feature {
+                c.add_feature(blackletter_types::feature::Feature { roll_triggers: Vec::new(),
                     name: db.name.clone(),
                     source: None,
                     effects: vec![],
@@ -2404,7 +2404,7 @@ impl SheetView {
                     self.report("corpus entry vanished", cx);
                     return;
                 };
-                let feat = blackletter_types::feature::Feature {
+                let feat = blackletter_types::feature::Feature { roll_triggers: Vec::new(),
                     name: db.name.clone(),
                     source: Some(srd()),
                     effects: vec![],
@@ -7967,7 +7967,7 @@ mod tests {
                         },
                     ),
                 );
-                c.features.inner.push(Feature {
+                c.features.inner.push(Feature { roll_triggers: Vec::new(),
                     name: "Test Charge".into(),
                     source: None,
                     effects: vec![Effect::Meter(c.meters.meters["test_charge"].clone())],

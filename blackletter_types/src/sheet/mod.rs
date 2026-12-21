@@ -2096,7 +2096,7 @@ mod tests {
         Feat {
             name: name.to_string(),
             desc: String::new(),
-            feature: Some(crate::feature::Feature {
+            feature: Some(crate::feature::Feature { roll_triggers: Vec::new(),
                 name: name.to_string(),
                 source: None,
                 effects,
@@ -2151,12 +2151,12 @@ mod tests {
     fn test_granted_proficiency_is_a_union() {
         use crate::feature::{Effect, Feature};
         let mut sheet = Character::default();
-        sheet.add_feature(Feature {
+        sheet.add_feature(Feature { roll_triggers: Vec::new(),
             name: "Feature A".to_string(),
             source: None,
             effects: vec![Effect::AddProficiency(skills::Skill::Perception)],
         });
-        sheet.add_feature(Feature {
+        sheet.add_feature(Feature { roll_triggers: Vec::new(),
             name: "Feature B".to_string(),
             source: None,
             effects: vec![Effect::AddProficiency(skills::Skill::Perception)],
@@ -2174,7 +2174,7 @@ mod tests {
     fn test_granted_expertise_doubles() {
         use crate::feature::{Effect, Feature};
         let mut sheet = Character::default();
-        sheet.add_feature(Feature {
+        sheet.add_feature(Feature { roll_triggers: Vec::new(),
             name: "Expert".to_string(),
             source: None,
             effects: vec![
@@ -2337,7 +2337,7 @@ mod tests {
         use crate::feature::{Effect, Feature};
         use crate::sheet::roll::Advantage;
         let mut sheet = Character::default();
-        sheet.add_feature(Feature {
+        sheet.add_feature(Feature { roll_triggers: Vec::new(),
             name: "Expert".to_string(),
             source: None,
             effects: vec![
@@ -2490,7 +2490,7 @@ mod tests {
         c.sync_proficiency_bonus();
         let mut meter = Meter::new("restore_balance".into(), 0, RestoreTime::default());
         meter.pb_scaled = true;
-        c.add_feature(crate::feature::Feature {
+        c.add_feature(crate::feature::Feature { roll_triggers: Vec::new(),
             name: "Restore Balance".into(),
             source: None,
             effects: vec![crate::feature::Effect::Meter(meter)],
@@ -2554,7 +2554,7 @@ mod tests {
                 uses: 6,
             },
         ];
-        c.add_feature(crate::feature::Feature {
+        c.add_feature(crate::feature::Feature { roll_triggers: Vec::new(),
             name: "Rage".into(),
             source: None,
             effects: vec![crate::feature::Effect::Meter(meter)],
@@ -2589,7 +2589,7 @@ mod tests {
         c.ability_scores.get_mut(&Score::Cha).base = 16;
         let mut meter = Meter::new("Bardic Inspiration".into(), 1, RestoreTime::default());
         meter.ability_scaled = Some(Score::Cha);
-        c.add_feature(crate::feature::Feature {
+        c.add_feature(crate::feature::Feature { roll_triggers: Vec::new(),
             name: "Bardic Inspiration (d6)".into(),
             source: None,
             effects: vec![crate::feature::Effect::Meter(meter)],
@@ -2640,7 +2640,7 @@ mod tests {
                     uses: 3,
                 },
             ];
-            crate::feature::Feature {
+            crate::feature::Feature { roll_triggers: Vec::new(),
                 name: "Channel Divinity (Cleric)".into(),
                 source: None,
                 effects: vec![crate::feature::Effect::Meter(m)],
@@ -2663,7 +2663,7 @@ mod tests {
                     uses: 3,
                 },
             ];
-            crate::feature::Feature {
+            crate::feature::Feature { roll_triggers: Vec::new(),
                 name: "Channel Divinity (Paladin)".into(),
                 source: None,
                 effects: vec![crate::feature::Effect::Meter(m)],
@@ -2766,7 +2766,7 @@ mod tests {
             ("Combat Superiority (4 uses)", 4),
             ("Combat Superiority (5 uses)", 5),
         ] {
-            c.add_feature(crate::feature::Feature {
+            c.add_feature(crate::feature::Feature { roll_triggers: Vec::new(),
                 name: name.into(),
                 source: None,
                 effects: vec![crate::feature::Effect::Meter(Meter::new(
@@ -2979,7 +2979,7 @@ mod tests {
         );
         let mut meter = Meter::new("Sorcery Point".into(), 2, RestoreTime::default());
         meter.level_scaled = Some("sorcerer".into());
-        c.add_feature(crate::feature::Feature {
+        c.add_feature(crate::feature::Feature { roll_triggers: Vec::new(),
             name: "Font of Magic".into(),
             source: None,
             effects: vec![crate::feature::Effect::Meter(meter)],
@@ -3023,7 +3023,7 @@ mod tests {
         let mut dice = Meter::new("Psionic Energy Die".into(), 0, RestoreTime::default());
         dice.pb_scaled = true;
         dice.pb_multiple = 2;
-        c.add_feature(crate::feature::Feature {
+        c.add_feature(crate::feature::Feature { roll_triggers: Vec::new(),
             name: "Psionic Power".into(),
             source: None,
             effects: vec![crate::feature::Effect::Meter(dice)],
@@ -3040,7 +3040,7 @@ mod tests {
         let mut light = Meter::new("Healing Light".into(), 2, RestoreTime::default());
         light.level_scaled = Some("the-celestial".into());
         light.scale_offset = 1;
-        c.add_feature(crate::feature::Feature {
+        c.add_feature(crate::feature::Feature { roll_triggers: Vec::new(),
             name: "Healing Light".into(),
             source: None,
             effects: vec![crate::feature::Effect::Meter(light)],

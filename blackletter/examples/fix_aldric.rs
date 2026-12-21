@@ -101,7 +101,7 @@ fn main() -> anyhow::Result<()> {
             effects.push(Effect::Custom(desc));
         }
         effects.push(Effect::Meter(meter.clone()));
-        c.features.inner.push(Feature {
+        c.features.inner.push(Feature { roll_triggers: Vec::new(),
             name: "Font of Magic".into(),
             source: Some(Source::Single("SRD".into())),
             effects,
@@ -121,7 +121,7 @@ fn main() -> anyhow::Result<()> {
             })
             .map(|d| join(&d.desc))
             .unwrap_or_default();
-        c.features.inner.push(Feature {
+        c.features.inner.push(Feature { roll_triggers: Vec::new(),
             name: "Metamagic".into(),
             source: Some(Source::Single("SRD".into())),
             effects: if desc.is_empty() {

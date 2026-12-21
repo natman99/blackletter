@@ -177,7 +177,7 @@ impl HasSource for Item {
 impl Item {
     pub fn add(&mut self, feature: Effect) {
         if self.feature.is_none() {
-            self.feature = Some(Feature {
+            self.feature = Some(Feature { roll_triggers: Vec::new(),
                 name: self.name.clone(),
                 source: self.source().cloned(),
                 effects: vec![],

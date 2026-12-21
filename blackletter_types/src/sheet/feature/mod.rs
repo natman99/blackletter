@@ -19,6 +19,9 @@ use crate::{
     spells::Spell,
 };
 
+pub mod triggers;
+pub use triggers::{RollTrigger, RollTriggerWindow};
+
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
@@ -28,6 +31,11 @@ pub struct Feature {
     pub name: String,
     pub source: Option<Source>,
     pub effects: Vec<Effect>,
+    /// When this feature may fire as a reaction (VTT plan Phase 0).
+    /// Authored on corpus/pack rows or library overrides — never
+    /// inferred from prose. Empty = not a roll trigger.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub roll_triggers: Vec<triggers::RollTrigger>,
 }
 
 /// SRD features named "X (N uses)" are limited-use resources (Action
@@ -216,6 +224,31 @@ pub struct AbilityScoreBonus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn features_predate_roll_triggers() {
+        // Phase 0 back-compat: feature JSON saved before roll_triggers
+        // existed loads with no triggers.
+        let f = Feature {
+            name: "Riposte".into(),
+            source: None,
+            effects: vec![],
+            roll_triggers: vec![RollTrigger {
+                window: RollTriggerWindow::OnAttackAgainstYou,
+                cost_meter: None,
+            }],
+        };
+        let mut json = serde_json::to_value(&f).expect("feature serializes");
+        let obj = json.as_object_mut().expect("feature is an object");
+        obj.remove("roll_triggers");
+        let loaded: Feature = serde_json::from_value(json).expect("legacy feature loads");
+        assert!(loaded.roll_triggers.is_empty());
+        // And the tagged form round-trips.
+        let back: Feature =
+            serde_json::from_value(serde_json::to_value(&f).unwrap()).unwrap();
+        assert_eq!(back, f);
+    }
 
     #[test]
     fn test_effect_display() {

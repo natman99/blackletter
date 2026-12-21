@@ -141,13 +141,13 @@ fn main() {
     // Effect::Meter grant wiring materializes it into live meters.
     let mut restore_balance = Meter::new("restore_balance".into(), 0, RestoreTime::default());
     restore_balance.pb_scaled = true;
-    c.add_feature(blackletter_types::feature::Feature {
+    c.add_feature(blackletter_types::feature::Feature { roll_triggers: Vec::new(),
         name: "Restore Balance".into(),
         source: None,
         effects: vec![blackletter_types::feature::Effect::Meter(restore_balance)],
     });
     for name in ["Metamagic: Heightened Spell", "Metamagic: Quickened Spell"] {
-        c.features.inner.push(blackletter_types::feature::Feature {
+        c.features.inner.push(blackletter_types::feature::Feature { roll_triggers: Vec::new(),
             name: name.into(),
             source: None,
             effects: Vec::new(),
