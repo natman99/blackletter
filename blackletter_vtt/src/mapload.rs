@@ -47,7 +47,10 @@ impl TableMap {
 }
 
 /// Look for a map file at startup: `BLACKLETTER_MAP=path.uvtt` or
-/// `scratch/vtt-local/map.(uvtt|dd2vtt)`.
+/// `scratch/vtt-local/map.(uvtt|dd2vtt)`, then the committed demo
+/// fixture in `test-assets/` (scratch/ is gitignored, so a fresh
+/// clone would otherwise always land in the sketch fallback — and
+/// grading (`g`) has nothing to grade without a backdrop quad).
 #[must_use]
 pub fn discover_map() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("BLACKLETTER_MAP") {
@@ -56,10 +59,12 @@ pub fn discover_map() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    for name in ["map.uvtt", "map.dd2vtt"] {
-        let p = PathBuf::from("scratch/vtt-local").join(name);
-        if p.exists() {
-            return Some(p);
+    for dir in ["scratch/vtt-local", "test-assets"] {
+        for name in ["map.uvtt", "map.dd2vtt"] {
+            let p = PathBuf::from(dir).join(name);
+            if p.exists() {
+                return Some(p);
+            }
         }
     }
     None
