@@ -6,6 +6,7 @@ ataxia_agent/.env
 .*.txt
 .worktrees/
 /*.json
+.calmw/*
 
 # throwaway build output and stale logs, kept out of the repo root
 scratch/*
