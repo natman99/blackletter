@@ -38,6 +38,8 @@ facet. Values with spaces need quotes.
 | `cost:` / `weight:` | max, `<=50` or `50` |
 | `ac:` / `speed:` | min, `>=18` or `18` |
 | `die:` (`hitdie:`) | hit-die sides, e.g. `d10` or `10` |
+| `cr:` | challenge rating: `3`, `1/2`, `<=1/2`, `>=10`, `1..3` (fractions `1/8 1/4 1/3 1/2 3/4`) |
+| `type:` | creature type or subtype, lowercase, repeatable (`undead`, `dragon`, `devil`) |
 | `owned:` / `eligible:` | `yes` / `no` — **sheet lenses**, see below |
 
 Examples:
@@ -47,6 +49,7 @@ kind:spell level:<=2 concentration:yes "fire"
 kind:feat prereq:str13
 kind:magic item attunement:no rarity:rare
 kind:monster size:huge speed:>=40
+kind:monster cr:1..3 type:undead
 owned:yes kind:monster
 ```
 

@@ -191,6 +191,8 @@ pub fn parse_dsl(s: &str) -> Result<WikiFilter, DslError> {
             "attunement" | "attune" => q.attunement = parse_tri(key, val)?,
             "size" => push_unique(&mut q.sizes, lower(val)),
             "speed" => q.min_speed = Some(parse_min(val)?),
+            "cr" => q.cr = Some(parse_cr_range(val)?),
+            "type" => push_unique(&mut q.creature_types, lower(val)),
             "die" | "hitdie" => {
                 let lv = lower(val);
                 let v = lv.trim_start_matches('d');
@@ -206,7 +208,7 @@ pub fn parse_dsl(s: &str) -> Result<WikiFilter, DslError> {
                     "unknown filter `{other}:` (try kind:, level:, class:, school:, cast:, \
                      conc:, ritual:, comp:, dmg:, dc:, attack:, range:, duration:, prereq:, \
                      category:, weapon:, wrange:, armor:, property:, cost:, weight:, ac:, \
-                     rarity:, attunement:, size:, speed:, die:)"
+                     rarity:, attunement:, size:, speed:, die:, cr:, type:)"
                 )));
             }
         }
@@ -356,6 +358,22 @@ pub fn print_filter(f: &WikiFilter) -> String {
     for d in &q.hit_dice {
         parts.push(format!("die:{d}"));
     }
+    if let Some((lo, hi)) = q.cr {
+        let lo_s = super::facets::cr_label(lo);
+        let hi_s = super::facets::cr_label(hi);
+        if lo_s == hi_s {
+            parts.push(format!("cr:{lo_s}"));
+        } else if lo == 0.0 {
+            parts.push(format!("cr:<={hi_s}"));
+        } else if hi == 30.0 {
+            parts.push(format!("cr:>={lo_s}"));
+        } else {
+            parts.push(format!("cr:{lo_s}..{hi_s}"));
+        }
+    }
+    for t in &q.creature_types {
+        parts.push(format!("type:{t}"));
+    }
     for t in &f.text {
         parts.push(if t.contains(' ') {
             format!("\"{t}\"")
@@ -427,6 +445,28 @@ fn parse_range(val: &str) -> Result<(u8, u8), DslError> {
     Ok((n, n))
 }
 
+/// CR range: `3`, `<=1/2`, `>=10`, `1..3`, `1/4..2`. Fractions are
+/// the book's own (`1/8`, `1/4`, `1/3`, `1/2`, `3/4`); `>=` tops out
+/// at the highest printed CR (30).
+fn parse_cr_range(val: &str) -> Result<(f64, f64), DslError> {
+    let bad = || DslError::new(format!("bad cr `{val}` (try 3, 1/2, <=1/2, >=10, 1..3)"));
+    let v = val.trim();
+    if let Some(r) = v.strip_prefix("<=") {
+        return Ok((0.0, super::facets::parse_cr(r.trim()).ok_or_else(bad)?));
+    }
+    if let Some(r) = v.strip_prefix(">=") {
+        return Ok((super::facets::parse_cr(r.trim()).ok_or_else(bad)?, 30.0));
+    }
+    if let Some((a, b)) = v.split_once("..") {
+        return Ok((
+            super::facets::parse_cr(a.trim()).ok_or_else(bad)?,
+            super::facets::parse_cr(b.trim()).ok_or_else(bad)?,
+        ));
+    }
+    let n = super::facets::parse_cr(v).ok_or_else(bad)?;
+    Ok((n, n))
+}
+
 fn parse_max(val: &str) -> Result<f64, DslError> {
     let v = val.trim().trim_start_matches("<=").trim();
     v.parse()
@@ -493,6 +533,24 @@ mod tests {
         assert_eq!(f.facets.max_cost_gp, Some(25.0));
         assert_eq!(f.facets.min_ac, Some(15));
         assert_eq!(f.facets.min_speed, Some(30));
+    }
+
+    #[test]
+    fn cr_and_type_forms() {
+        let f = parse_dsl("kind:monster cr:1..3 type:undead").unwrap();
+        assert_eq!(f.facets.cr, Some((1.0, 3.0)));
+        assert_eq!(f.facets.creature_types, vec!["undead"]);
+        assert_eq!(print_filter(&f), "kind:monster cr:1..3 type:undead");
+        // Fractions parse and print as the books spell them.
+        let f = parse_dsl("cr:1/4").unwrap();
+        assert_eq!(f.facets.cr, Some((0.25, 0.25)));
+        assert_eq!(print_filter(&f), "cr:1/4");
+        let f = parse_dsl("cr:<=1/2").unwrap();
+        assert_eq!(print_filter(&f), "cr:<=1/2");
+        let f = parse_dsl("cr:>=10").unwrap();
+        assert_eq!(print_filter(&f), "cr:>=10");
+        assert!(parse_dsl("cr:abc").is_err());
+        assert!(parse_dsl("cr:1/0").is_err());
     }
 
     #[test]

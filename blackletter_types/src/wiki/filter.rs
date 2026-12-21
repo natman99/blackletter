@@ -53,6 +53,12 @@ pub struct FacetQuery {
     pub min_speed: Option<i64>,
     // --- class ---
     pub hit_dice: Vec<i64>,
+    // --- monster ---
+    /// Inclusive CR bounds, parsed from `cr:1..3`, `cr:<=1/2`, `cr:3`.
+    pub cr: Option<(f64, f64)>,
+    /// Creature types (OR within the key); matches subtype too, so
+    /// `type:devil` finds the pit fiend's "devil (pit fiend)" line.
+    pub creature_types: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -319,6 +325,37 @@ fn matches_parts(kind: WikiKind, hay: &str, facets: &FacetBag, f: &WikiFilter) -
             };
             q.hit_dice.is_empty() || q.hit_dice.contains(&c.hit_die)
         }
+        WikiKind::Monster => {
+            let Some(m) = &facets.monster else {
+                return true;
+            };
+            if let Some((lo, hi)) = q.cr {
+                // A row with no CR (custom block missing the field)
+                // never satisfies a CR range.
+                if m.cr <= 0.0 || m.cr < lo - 0.01 || m.cr > hi + 0.01 {
+                    return false;
+                }
+            }
+            if !q.creature_types.is_empty()
+                && !q
+                    .creature_types
+                    .iter()
+                    .any(|t| t == &m.r#type || t == &m.subtype)
+            {
+                return false;
+            }
+            // Race-side facets apply to monsters too: they carry a
+            // size and a walking speed.
+            if !q.sizes.is_empty() && !q.sizes.contains(&m.size) {
+                return false;
+            }
+            if let Some(min) = q.min_speed
+                && !m.walk_speed.is_some_and(|s| s >= min)
+            {
+                return false;
+            }
+            true
+        }
         _ => true,
     }
 }
@@ -484,5 +521,61 @@ mod tests {
             ..Default::default()
         };
         assert!(!names(&ix, &apply(&ix, &f2, None)).contains(&"Grappler".to_string()));
+    }
+
+    #[test]
+    fn monster_cr_and_type_facets() {
+        let (c, l) = fixture();
+        let ix = WikiIndex::build(&c, &l, None);
+        // cr:1..3 type:undead — the VTT encounter-preset query.
+        let f = WikiFilter {
+            kinds: vec![WikiKind::Monster],
+            facets: FacetQuery {
+                cr: Some((1.0, 3.0)),
+                creature_types: vec!["undead".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let hits = names(&ix, &apply(&ix, &f, None));
+        assert!(hits.contains(&"Wight".to_string())); // CR 3 undead
+        assert!(hits.contains(&"Ghast".to_string())); // CR 2 undead
+        assert!(!hits.contains(&"Zombie".to_string())); // CR 1/4 undead
+        assert!(!hits.contains(&"Pit Fiend".to_string())); // CR 20 fiend
+        assert!(!hits.contains(&"Ogre".to_string())); // CR 2 giant
+        // Fractional CR: cr:1/4 finds the zombie.
+        let f14 = WikiFilter {
+            kinds: vec![WikiKind::Monster],
+            facets: FacetQuery {
+                cr: Some((0.25, 0.25)),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(names(&ix, &apply(&ix, &f14, None)).contains(&"Zombie".to_string()));
+        // Subtype match: type:devil finds the pit fiend (type fiend,
+        // subtype devil).
+        let fdev = WikiFilter {
+            kinds: vec![WikiKind::Monster],
+            facets: FacetQuery {
+                creature_types: vec!["devil".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(names(&ix, &apply(&ix, &fdev, None)).contains(&"Pit Fiend".to_string()));
+        // Size/speed facets now gate monsters too (previously pass-through).
+        let fsize = WikiFilter {
+            kinds: vec![WikiKind::Monster],
+            facets: FacetQuery {
+                sizes: vec!["huge".into()],
+                min_speed: Some(40),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let hits = names(&ix, &apply(&ix, &fsize, None));
+        assert!(hits.contains(&"Hill Giant".to_string())); // huge, 40 ft walk
+        assert!(!hits.contains(&"Young White Dragon".to_string())); // large, not huge
     }
 }

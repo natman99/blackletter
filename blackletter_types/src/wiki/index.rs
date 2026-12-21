@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use super::{
     entry::{WikiEntry, WikiId, WikiKind, WikiRef, attunement_required},
     facets::{
-        ClassFacets, FacetBag, FeatFacets, FeatureFacets, ItemFacets, MagicItemFacets, RaceFacets,
-        SpellFacets, casting_bucket, duration_bucket, range_bucket,
+        ClassFacets, FacetBag, FeatFacets, FeatureFacets, ItemFacets, MagicItemFacets,
+        MonsterFacets, RaceFacets, SpellFacets, casting_bucket, duration_bucket, range_bucket,
     },
 };
 use crate::campaign::{CampaignIndex, fold_name, link_target_base};
@@ -388,7 +388,16 @@ impl<'a> WikiIndex<'a> {
                 WikiKind::Monster,
                 m.index,
                 layer_of(&m.index),
-                FacetBag::default(),
+                FacetBag {
+                    monster: Some(MonsterFacets {
+                        cr: m.challenge_rating,
+                        r#type: m.r#type.to_ascii_lowercase(),
+                        subtype: m.subtype.to_ascii_lowercase(),
+                        size: m.size.to_ascii_lowercase(),
+                        walk_speed: m.speed.get("walk").and_then(|s| s.as_ft()),
+                    }),
+                    ..Default::default()
+                },
                 Vec::new()
             );
         }

@@ -191,6 +191,57 @@ pub struct ClassFacets {
     pub caster: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MonsterFacets {
+    /// Challenge rating as the corpus float (1/8 = 0.125, etc.).
+    pub cr: f64,
+    /// Creature type, lowercase ("undead"); subtype kept alongside so
+    /// `type:devil` finds the pit fiend too.
+    pub r#type: String,
+    pub subtype: String,
+    pub size: String,
+    /// Walking speed in feet; None when the block spells no walk.
+    pub walk_speed: Option<i64>,
+}
+
+/// CR as the books print it: fractions for the low end, integers
+/// above. Mirrors the stat-block line so chip labels and DSL text
+/// agree.
+#[must_use]
+pub fn cr_label(cr: f64) -> String {
+    for (v, s) in [
+        (0.125, "1/8"),
+        (0.25, "1/4"),
+        (1.0 / 3.0, "1/3"),
+        (0.5, "1/2"),
+        (0.75, "3/4"),
+    ] {
+        if (cr - v).abs() < 0.01 {
+            return s.to_string();
+        }
+    }
+    if cr.fract() == 0.0 {
+        format!("{}", cr as i64)
+    } else {
+        format!("{cr}")
+    }
+}
+
+/// Parse a CR token: `3`, `0`, `1/2`, `1/3`, `3/4`, `1/4`, `1/8`.
+#[must_use]
+pub fn parse_cr(s: &str) -> Option<f64> {
+    let t = s.trim();
+    if let Some((a, b)) = t.split_once('/') {
+        let a: f64 = a.trim().parse().ok()?;
+        let b: f64 = b.trim().parse().ok()?;
+        if b == 0.0 {
+            return None;
+        }
+        return Some(a / b);
+    }
+    t.parse().ok()
+}
+
 /// The per-row facet bag: exactly one group is filled, matching the
 /// row's kind (custom rows fill the same groups as their corpus twins).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -202,6 +253,7 @@ pub struct FacetBag {
     pub magic_item: Option<MagicItemFacets>,
     pub race: Option<RaceFacets>,
     pub class: Option<ClassFacets>,
+    pub monster: Option<MonsterFacets>,
 }
 
 #[cfg(test)]

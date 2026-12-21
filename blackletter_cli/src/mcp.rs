@@ -58,7 +58,7 @@ const MAX_LIMIT: usize = 200;
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct WikiQueryRequest {
     #[schemars(
-        description = "filter DSL: bare words are substring matches; key: filters are kind:spell|feat|feature|item|magic item|race|subrace|class|subclass|background|trait|condition, level:1 or level:<=3, class:wizard, school:evocation, conc:yes, ritual:yes, cast:action|bonus-action|reaction|longer, comp:v|s|m, dmg:fire, dc:con, attack:attack|save|neither, range:self|touch|short|long, duration:instant|concentration|timed, prereq:str13 or prereq:none, category:, weapon:, wrange:, armor:, property:, cost:<=500, weight:<=50, ac:>=15, rarity:rare, attunement:yes, size:medium, speed:>=30, die:8"
+        description = "filter DSL: bare words are substring matches; key: filters are kind:spell|feat|feature|item|magic item|race|subrace|class|subclass|background|trait|condition, level:1 or level:<=3, class:wizard, school:evocation, conc:yes, ritual:yes, cast:action|bonus-action|reaction|longer, comp:v|s|m, dmg:fire, dc:con, attack:attack|save|neither, range:self|touch|short|long, duration:instant|concentration|timed, prereq:str13 or prereq:none, category:, weapon:, wrange:, armor:, property:, cost:<=500, weight:<=50, ac:>=15, rarity:rare, attunement:yes, size:medium, speed:>=30, die:8, cr:1..3 or cr:1/2 or cr:<=1/4, type:undead"
     )]
     pub query: String,
     #[serde(default)]

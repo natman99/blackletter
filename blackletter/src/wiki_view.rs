@@ -22,7 +22,7 @@ use blackletter_types::sheet::Score;
 use blackletter_types::sheet::spells::SpellType;
 use blackletter_types::wiki::entry::WikiEntry;
 use blackletter_types::wiki::facets::{
-    AttackFilter, CastingBucket, DurationBucket, RangeBucket, Tri,
+    AttackFilter, CastingBucket, DurationBucket, RangeBucket, Tri, cr_label, parse_cr,
 };
 use blackletter_types::wiki::{
     Lens, OwnedIndex, SheetContext, SheetLens, SourceLayer, WikiFilter, WikiIndex, WikiKind,
@@ -177,6 +177,11 @@ pub enum Group {
     Attunement,
     Sizes,
     HitDice,
+    /// Monster challenge rating (dynamic: every CR the corpus carries).
+    ChallengeRating,
+    /// Monster creature types (dynamic; subtype included, so `devil`
+    /// finds the pit fiend).
+    CreatureTypes,
     /// Sheet-aware lenses: `owned` / `eligible` against the open sheet.
     Sheet,
 }
@@ -207,6 +212,8 @@ impl Group {
             Group::Attunement => "attunement",
             Group::Sizes => "size",
             Group::HitDice => "hit die",
+            Group::ChallengeRating => "cr",
+            Group::CreatureTypes => "type",
             Group::Sheet => "sheet",
         }
     }
@@ -263,7 +270,13 @@ impl Group {
             Group::Sizes => s(&["tiny", "small", "medium", "large", "huge"]),
             Group::HitDice => s(&["6", "8", "10", "12"]),
             Group::Sheet => s(&["owned", "eligible"]),
-            Group::Schools | Group::Classes | Group::Properties => return None,
+            // CR and creature-type vocabularies come from the index,
+            // so pack monsters extend them automatically.
+            Group::Schools
+            | Group::Classes
+            | Group::Properties
+            | Group::ChallengeRating
+            | Group::CreatureTypes => return None,
         })
     }
 }
@@ -477,6 +490,8 @@ impl WikiView {
         let mut schools = Vec::new();
         let mut classes = Vec::new();
         let mut properties = Vec::new();
+        let mut crs: Vec<f64> = Vec::new();
+        let mut types = Vec::new();
         for r in me.index.rows() {
             if let Some(sp) = &r.facets.spell {
                 schools.push(sp.school.clone());
@@ -490,11 +505,31 @@ impl WikiView {
             if let Some(it) = &r.facets.item {
                 properties.extend(it.properties.iter().cloned());
             }
+            if let Some(m) = &r.facets.monster {
+                if m.cr > 0.0 && !crs.iter().any(|c| (c - m.cr).abs() < 0.01) {
+                    crs.push(m.cr);
+                }
+                if !m.r#type.is_empty() {
+                    types.push(m.r#type.clone());
+                }
+                if !m.subtype.is_empty() {
+                    types.push(m.subtype.clone());
+                }
+            }
         }
+        // CR chips sort by value, printed as the books spell them
+        // (1/8, 1/4, 1/2, 1, 2, ...) — lexicographic would put 10
+        // before 2.
+        crs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         me.dynamic_values = vec![
             (Group::Schools, sorted(schools)),
             (Group::Classes, sorted(classes)),
             (Group::Properties, sorted(properties)),
+            (
+                Group::ChallengeRating,
+                crs.iter().map(|c| cr_label(*c)).collect(),
+            ),
+            (Group::CreatureTypes, sorted(types)),
         ];
         // Land on spells: an unfiltered 1.5k-row list is noise.
         me.filter.kinds = vec![WikiKind::Spell];
@@ -778,6 +813,9 @@ impl WikiView {
         if show(&[WikiKind::Class]) {
             out.push(HitDice);
         }
+        if show(&[WikiKind::Monster]) {
+            out.extend([ChallengeRating, CreatureTypes, Sizes]);
+        }
         // The lens chips only exist with a sheet in hand (no dead chips).
         if has_sheet {
             out.push(Sheet);
@@ -817,6 +855,10 @@ impl WikiView {
             Group::Rarities => q.rarities.iter().any(|v| v == value),
             Group::Sizes => q.sizes.iter().any(|v| v == value),
             Group::HitDice => q.hit_dice.iter().any(|d| d.to_string() == value),
+            Group::ChallengeRating => q.cr.is_some_and(|(lo, hi)| {
+                parse_cr(value).is_some_and(|v| lo - 0.01 <= v && v <= hi + 0.01)
+            }),
+            Group::CreatureTypes => q.creature_types.iter().any(|v| v == value),
             Group::Sheet => matches!(
                 (self.filter.lens, value),
                 (Some(Lens::Owned), "owned") | (Some(Lens::Eligible), "eligible")
@@ -877,6 +919,20 @@ impl WikiView {
             Group::Rarities => toggle_str(&mut q.rarities, value),
             Group::Sizes => toggle_str(&mut q.sizes, value),
             Group::HitDice => toggle_num(&mut q.hit_dice, value),
+            Group::ChallengeRating => {
+                // Chips toggle exact-CR pins; a range typed in the DSL
+                // bar clears when one of its endpoint chips is clicked.
+                let want = parse_cr(value).unwrap_or(0.0);
+                q.cr = match q.cr {
+                    Some((lo, hi))
+                        if (lo - want).abs() < 0.01 || (hi - want).abs() < 0.01 =>
+                    {
+                        None
+                    }
+                    _ => Some((want, want)),
+                };
+            }
+            Group::CreatureTypes => toggle_str(&mut q.creature_types, value),
             Group::Sheet => {
                 // One lens at a time; clicking the active one clears.
                 let want = if value == "owned" {
@@ -3646,6 +3702,42 @@ mod tests {
             // Re-clicking a multi-select chip clears it.
             v.toggle(Group::Levels, "3", cx);
             assert!(v.filter.facets.levels.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn monster_cr_and_type_chips_gate_the_monster_list(cx: &mut TestAppContext) {
+        let view = cx.add_window(|_window, cx| {
+            let library = cx.new(|_| Library::default());
+            WikiView::new(corpus(), library, None, None, None, cx)
+        });
+        let _ = view.update(cx, |v, _window, cx| {
+            v.select_kind(WikiKind::Monster, cx);
+            // The CR vocabulary is dynamic and numeric-sorted: fractions
+            // first, integers ascending (lexicographic would sort 10 < 2).
+            let crs = v.values_for(Group::ChallengeRating);
+            assert!(crs.contains(&"1/4".to_string()));
+            assert!(crs.contains(&"3".to_string()));
+            assert!(crs.iter().position(|c| c == "2") < crs.iter().position(|c| c == "10"));
+            // type:undead chip.
+            v.toggle(Group::CreatureTypes, "undead", cx);
+            assert!(v.hits.iter().all(|&i| {
+                v.index.row(i).facets.monster.as_ref().unwrap().r#type == "undead"
+            }));
+            // cr:3 chip narrows to CR-3 undead (SRD: Mummy, Wight).
+            v.toggle(Group::ChallengeRating, "3", cx);
+            let mut names: Vec<String> =
+                v.hits.iter().map(|&i| v.index.row(i).name.clone()).collect();
+            names.sort();
+            assert_eq!(names, vec!["Mummy".to_string(), "Wight".to_string()]);
+            // The DSL mirror prints what the chips produced, and a
+            // re-click clears the CR pin.
+            assert_eq!(
+                print_filter(&v.filter),
+                "kind:monster cr:3 type:undead".to_string()
+            );
+            v.toggle(Group::ChallengeRating, "3", cx);
+            assert!(v.filter.facets.cr.is_none());
         });
     }
 
