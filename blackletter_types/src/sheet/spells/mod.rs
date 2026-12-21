@@ -18,6 +18,9 @@ pub use spell::{
 pub mod duration;
 pub use duration::DurationNorm;
 
+mod zones;
+pub use zones::ZoneTag;
+
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "schema", derive(JsonSchema))]

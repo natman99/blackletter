@@ -78,6 +78,12 @@ pub struct Spell {
     pub school: School,
     /// Optional: The area that the spell affects.
     pub area: Option<Area>,
+    /// Zone semantics for the table (VTT plan Phase 0). Authored on
+    /// corpus/pack rows or library overrides — never inferred from
+    /// prose by the engine. Empty = the spell is not a persistent
+    /// zone (the overwhelming SRD default).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub zone_tags: Vec<super::ZoneTag>,
     /// Components that the spell requires.
     pub components: Vec<Component>,
     /// Material component details (name, cost in gp, whether casting
@@ -376,6 +382,10 @@ impl Spell {
             prepared: false,
             casting_ability: None,
             from_feature: None,
+            // Zone semantics are authored, never inferred from SRD
+            // prose (rule-verification invariant): corpus rows start
+            // empty and packs/library overrides fill them in.
+            zone_tags: Vec::new(),
             name: value.name,
             desc: value.desc.join("\n"),
             range: value.range,
@@ -412,6 +422,35 @@ mod tests {
     use std::str::FromStr;
 
     use super::*;
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn spells_predate_zone_tags() {
+        // Phase 0 back-compat: spell JSON written before zone_tags
+        // existed loads with the tag list empty.
+        let mut json = serde_json::to_value(crate::sheet::spells::Spell::default())
+            .expect("spell serializes");
+        let obj = json.as_object_mut().expect("spell is an object");
+        obj.remove("zone_tags");
+        let loaded: crate::sheet::spells::Spell =
+            serde_json::from_value(json).expect("pre-zone-tag spell loads");
+        assert!(loaded.zone_tags.is_empty());
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn zone_tags_round_trip_through_serde() {
+        let mut spell = crate::sheet::spells::Spell::default();
+        spell.zone_tags = vec![
+            crate::sheet::spells::ZoneTag::DifficultTerrain,
+            crate::sheet::spells::ZoneTag::MovementHazard,
+            crate::sheet::spells::ZoneTag::Hidden,
+        ];
+        let json = serde_json::to_value(&spell).expect("spell serializes");
+        let loaded: crate::sheet::spells::Spell =
+            serde_json::from_value(json).expect("tagged spell loads");
+        assert_eq!(loaded.zone_tags, spell.zone_tags);
+    }
 
     #[test]
     fn test_school() {
