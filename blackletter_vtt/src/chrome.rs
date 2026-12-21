@@ -77,11 +77,14 @@ fn surface(p: &Palette) -> (BackgroundColor, BorderColor) {
 }
 
 /// A rail cell: fixed box with a centered faint coordinate glyph.
+/// `flex_shrink: 0` is the point — flex's default shrink of 1 is
+/// what let narrow windows squeeze the gaps between numbers.
 fn rail_cell(p: &Palette, label: String) -> impl Bundle {
     (
         Node {
             width: Val::Px(RAIL_PX * 1.6),
             height: Val::Px(RAIL_PX),
+            flex_shrink: 0.0,
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
             ..default()
@@ -95,16 +98,40 @@ fn rail_cell(p: &Palette, label: String) -> impl Bundle {
     )
 }
 
+/// Absolute insets for a full-bleed node (the root spans the window).
+fn full_bleed() -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left: Val::ZERO,
+        right: Val::ZERO,
+        top: Val::ZERO,
+        bottom: Val::ZERO,
+        ..default()
+    }
+}
+
 fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveTheme) {
     let p = &theme.palette;
 
-    // Top rail: corner box + 01..20 column headers.
+    // Every piece is pinned to a window edge (absolute), NOT flex-
+    // laid-out in a column: a flex column gives the rails' fixed
+    // cells shrink priority over the tray, so short windows push the
+    // tray off-screen and narrow windows squeeze the cell gaps. Here
+    // the rails get their size from the window (insets) and clip
+    // overflow; cells never shrink.
+
+    // Top rail: pinned to the top edge, clipped past the window.
     let top = commands
         .spawn((
             Node {
+                position_type: PositionType::Absolute,
+                left: Val::ZERO,
+                right: Val::ZERO,
+                top: Val::ZERO,
+                height: Val::Px(RAIL_PX),
                 display: Display::Flex,
                 flex_direction: FlexDirection::Row,
-                height: Val::Px(RAIL_PX),
+                overflow: Overflow::clip(),
                 border: UiRect::bottom(Val::Px(1.0)),
                 ..default()
             },
@@ -114,6 +141,7 @@ fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveTheme) {
                     Node {
                         width: Val::Px(RAIL_PX),
                         height: Val::Px(RAIL_PX),
+                        flex_shrink: 0.0,
                         justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
                         border: UiRect::right(Val::Px(1.0)),
@@ -130,27 +158,19 @@ fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveTheme) {
         ))
         .id();
 
-    // Left rail: a..z row headers.
+    // Left rail: pinned between the top rail and the tray, so it
+    // never overlaps either; letters past the window clip off.
     let left = commands
-        .spawn((
-            Node {
-                display: Display::Flex,
-                flex_direction: FlexDirection::Column,
-                width: Val::Px(RAIL_PX),
-                border: UiRect::right(Val::Px(1.0)),
-                ..default()
-            },
-            surface(p),
-        ))
-        .id();
-
-    // Middle row: the left rail hangs inside it; the rest is a
-    // transparent spacer over the table.
-    let middle = commands
         .spawn(Node {
+            position_type: PositionType::Absolute,
+            left: Val::ZERO,
+            top: Val::Px(RAIL_PX),
+            bottom: Val::Px(TRAY_PX),
+            width: Val::Px(RAIL_PX),
             display: Display::Flex,
-            flex_direction: FlexDirection::Row,
-            flex_grow: 1.0,
+            flex_direction: FlexDirection::Column,
+            overflow: Overflow::clip(),
+            border: UiRect::right(Val::Px(1.0)),
             ..default()
         })
         .id();
@@ -168,16 +188,22 @@ fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveTheme) {
         ))
         .id();
 
-    // Bottom tray: mode label + the active mode's keys.
+    // Bottom tray: pinned to the bottom edge — always visible at
+    // any window height.
     let tray = commands
         .spawn((
             Node {
+                position_type: PositionType::Absolute,
+                left: Val::ZERO,
+                right: Val::ZERO,
+                bottom: Val::ZERO,
+                height: Val::Px(TRAY_PX),
                 display: Display::Flex,
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
-                height: Val::Px(TRAY_PX),
                 padding: UiRect::horizontal(Val::Px(8.0)),
                 column_gap: Val::Px(14.0),
+                overflow: Overflow::clip(),
                 border: UiRect::top(Val::Px(1.0)),
                 ..default()
             },
@@ -192,33 +218,20 @@ fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveTheme) {
         .id();
     commands.entity(tray).add_child(keys_box);
 
-    // The UI root ties the column together, targeted at this
-    // window's camera.
+    // The UI root spans the window; children are absolute so they
+    // take their size from the window, not from each other.
     let root = commands
         .spawn((
-            Node {
-                // Full-window column: top rail, middle row, bottom tray.
-                position_type: PositionType::Absolute,
-                left: Val::ZERO,
-                right: Val::ZERO,
-                top: Val::ZERO,
-                bottom: Val::ZERO,
-                display: Display::Flex,
-                flex_direction: FlexDirection::Column,
-                ..default()
-            },
+            full_bleed(),
             UiTargetCamera(cam),
             ChromeRoot,
             // Chrome must never eat pointer events meant for the table.
             bevy::picking::Pickable::IGNORE,
         ))
         .id();
-    // The UI root ties the column together.
     commands.entity(root).add_child(top);
-    commands.entity(root).add_child(middle);
+    commands.entity(root).add_child(left);
     commands.entity(root).add_child(tray);
-    // The left rail belongs to the middle row.
-    commands.entity(middle).add_child(left);
 
     // Fill the rails: 20 column headers, 26 row headers.
     for i in 1..=20 {
@@ -234,7 +247,6 @@ fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveTheme) {
         let chip = commands.spawn(key_chip(p, key)).id();
         commands.entity(keys_box).add_child(chip);
     }
-    let _ = root;
 }
 
 /// A tray entry: `key description` in `text_dim`.
