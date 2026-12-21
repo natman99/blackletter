@@ -1,0 +1,220 @@
+# Blackletter Table — Technical Specification & Build Plan
+
+## 1. Product Vision & Design Principles
+
+**Blackletter Table** is a local-first, bring-your-own-content, self-hostable 5e Virtual Tabletop built in Rust and Bevy 0.20, sharing its mechanical core with `blackletter_types`. It replaces the fragmented "Obsidian + Roll20/Foundry + D&D Beyond" stack with a fast, keyboard-native desktop cockpit that scales seamlessly from a zero-network Discord screen share to an always-on multiplayer campaign server.
+
+### Core UX Invariants ("Aircraft HUD, Not a Video Game")
+
+* **Soft warnings, never hard locks:** Movement over speed, spent spell slots, or action-economy conflicts surface as visual badges or amber path colors, never disabled buttons. The sole hard lock is optional wall collision for players so they cannot accidentally spoil fog of war.
+* **Preview and stage, never silently mutate:** Damage, AoE hazards, and resource deductions follow a **Compute → Preview → One-Key Commit** loop so 5e interrupt windows (*Shield*, *Silvery Barbs*, resistances) are never steamrolled.
+* **No focus-stealing modals:** Triggers (Concentration DCs, expiring zones, roll requests) appear as non-blocking action chips on the HUD or status rail.
+* **Unstructured escape hatches & universal undo:** Every derived stat accepts inline ad-hoc overrides; every state mutation is an atomic command on a server-backed undo stack (`u`).
+* **Asymmetric friction:** Players get gentle guardrails and zero-install access; DMs get noclip god mode, raw number editing, and one-key overrides.
+
+### Ecosystem Boundaries (Four-Tool Split)
+
+| Component | Role | Owns | Does Not Own |
+| --- | --- | --- | --- |
+| **`blackletter_types` + `blackletter_server`** | Authoritative Core | 5e rules/grant graph, corpus packs, SQLite WAL state, permission projection, Rhai table scripts, HTTP/WS/`iroh` endpoints. | Rendering, UI layout, prose editing. |
+| **Bevy VTT (`blackletter_vtt`)** | Live Spatial Table | Dual-screen rendering, WESL fog shaders, 5-ft tactical maps, AoE zones, pathfinding, encounter staging, combat log, whispers, permission masks. | Deep multi-tab character building, long-form Markdown editing. |
+| **Blackletter (GPUI)** | Character & Corpus Workbench | Full character sheets, Workshop `BuildSpec` branching/diffing, Wiki DSL, `Staging`/`Inspector` prep, live 2-way combat sync. | Tactical battlemaps, fog shaders. |
+| **Shale (GPUI)** | Canonical Lore Vault | Campaign Markdown files, room/NPC/faction graph, block refs (`^id`), `.shq` queries, live window driving via `.shale/mcp.lock`, hunk-by-hunk review of agent edits. | Initiative, statblocks, battlemaps. |
+| **Calmwater (GPUI)** | DM Co-Pilot & Malleable Brain | Hybrid local/frontier AI assistance over MCP, post-session compaction of VTT event logs into Shale pending edits, pop-out Rhai campaign widgets. | Authoritative combat state, canonical lore storage. |
+
+---
+
+## 2. Workspace & Crate Architecture
+
+```text
+workspace/
+├── blackletter_types/       # Existing headless 5e engine (upgraded with tactical/sync metadata)
+├── blackletter_dungeon/     # Existing macro room-as-tile exploration graph (links to tactical maps)
+├── blackletter_scripting/   # Existing Rhai bindings over blackletter_types (shared by CLI + server)
+├── blackletter_protocol/    # NEW: Pure-Rust serde wire contract (ClientCommand, ServerMessage, Projection)
+├── blackletter_table/       # NEW: Pure-Rust headless VTT state machine, pathfinder, permissions
+├── blackletter_server/      # NEW: Single-writer actor loop, SQLite WAL, axum HTTP/WS, iroh P2P
+├── blackletter_web/         # NEW: Sub-100KB HTML5 Canvas/SVG player client (embedded via rust-embed)
+├── blackletter_vtt/         # NEW: Native Bevy 0.20 tabletop app (bevy ui + ui_widgets + bevy_feathers)
+├── blackletter/             # Existing GPUI character workbench (adds live WS sync + Staging/Inspector)
+└── blackletter_cli/         # Existing CLI (adds pack-manifest, encounter-check, `serve` daemon, MCP)
+
+```
+
+Notes on the existing crates:
+
+* **`blackletter_scripting`** stays the single home of Rhai type bindings over
+  `blackletter_types`. `blackletter_table`/`blackletter_server` depend on it
+  rather than defining a second Rhai host; the server adds the transactional
+  execution wrapper (caps, mutation batching) on top of it.
+* **MCP follows Shale's pattern: the CLI owns the MCP surface.**
+  `blackletter_cli mcp` (rmcp over stdio) remains the only MCP server agents
+  connect to. When a `blackletter_server` is running, the CLI binds its tools
+  over HTTP/WS to it for live table state; with no server it answers from the
+  corpus alone, exactly as today. `blackletter_server` itself exposes
+  HTTP/WS endpoints, **not** an MCP endpoint.
+* **Two separate SQLite databases.** The existing `campaign` feature in
+  `blackletter_types` is a read-only bridge over *Shale's* `shale.db`
+  (query-only, never a second writer — that contract stands unchanged).
+  The VTT event log is a **new, server-owned** database (campaign folder,
+  WAL mode) with no relationship to Shale's index.
+* **Build isolation.** Bevy, axum, and iroh live only in the leaf crates
+  (`blackletter_vtt`, `blackletter_server`, `blackletter_web`). The headless
+  crates (`blackletter_types`, `blackletter_table`, `blackletter_protocol`)
+  must stay rendering-dependency-free so `cargo test` on the engine never
+  drags the Bevy graph. If dev-loop build times degrade, split the VTT crates
+  into a sibling workspace sharing the same repo.
+
+### The Three-Tier Deployment Ladder
+
+All clients talk to a single `TableBackend` abstraction, allowing identical UI code to run in three modes:
+
+1. **Local / Discord Stream (Default):** `blackletter_vtt` spawns an in-process `blackletter_server` and two OS windows—DM Cockpit and Player Window—for HDMI TV output or Discord window capture.
+2. **Session Host:** The embedded `axum` server (HTTP/WS + `rust-embed` web client) and optional `iroh` P2P endpoint open on demand. Ad-hoc remote browser play uses a zero-config Cloudflare Quick Tunnel (`cloudflared tunnel --url http://localhost:8080`).
+3. **Always-On Daemon (`blackletter_cli serve`):** Runs `blackletter_server` headlessly on a home server or VPS with zero Bevy rendering dependencies, enabling out-of-session Blackletter sheet editing, Workshop planning, and campaign Wiki browsing.
+
+---
+
+## 3. Core Subsystems Specification
+
+### 3.1 Concurrency, Sync & Zero-Data-Loss Guarantees
+
+* **Single-Writer Actor Loop:** `TableState` is owned exclusively (`&mut TableState`) by one dedicated task—never wrapped in `Arc<RwLock<_>>`. All inputs (WS clients, `iroh` peers, local Bevy DM actions, Blackletter GPUI sync, corpus reloads) enter a single bounded `tokio::sync::mpsc` channel as typed `Command`s, execute serially, commit to disk, and fan out `StateDelta`s via `tokio::sync::broadcast`.
+* **Idempotency Keys:** Every `ClientCommand` carries a client-generated `op_id: Uuid`. The server maintains a bounded per-session ring buffer of applied `op_id`s so reconnect retries never double-apply damage or spell slots.
+* **Split Revisions (Two-Way Live Blackletter Sync):**
+  * `combat_revision`: Mutated via commutative semantic deltas (`AdjustHp { delta }`, `SetTempHp`, `SpendSlot`, `ToggleCondition`, `UseConsumable`). Never sends full sheet JSON during combat.
+  * `build_revision`: Structural edits (Workshop `BuildSpec` commits, inventory/feat changes) require Compare-and-Swap (`expected_build_revision`). On mismatch, the server rejects the write and returns current state for Blackletter's field-by-field diff.
+* **Crash-Safe Persistence:** Every accepted command writes an immutable row (`seq`, `op_id`, `payload`) to the server-owned SQLite database in WAL mode before broadcasting. Periodic human-readable JSON exports to the campaign folder use atomic `write(.tmp) → fsync → rename → fsync(dir)`.
+* **Immutable Corpus Hot-Reload:** Disk edits to `<campaign root>/corpus` are parsed, validated via `blackletter_types` checks, and Rhai-compiled into an `Arc<CorpusBundle>` on a background task. Validation failures abort cleanly without touching live state; successes submit `Command::SwapCorpus(Arc<CorpusBundle>)` between commands so torn reads are impossible.
+* **Transactional Rhai Execution:** All state-mutating Rhai scripts run exclusively on `blackletter_server` (bindings from `blackletter_scripting`) with strict `set_max_operations` and call-depth caps. Scripts emit a `Vec<TableMutation>` (or run on a scratchpad); any runtime error discards the entire batch.
+
+### 3.2 Rigid Permission, Deception & Projection Engine
+
+Every observable field resolves `(Viewer, Target, FieldKey) -> FieldPolicy<T>`:
+
+```rust
+pub enum FieldPolicy<T> {
+    Hidden,      // Omitted from projection
+    Exact,       // Real authoritative value
+    Coarse,      // Quantized (e.g., Healthy / Bloodied / Critical / Downed)
+    Frozen(T),   // Stale snapshot from last valid sight
+    Decoy(T),    // DM- or illusion-supplied fabricated value
+}
+```
+
+* **Zero-Leak Wire Invariant:** `Decoy(42)` and `Exact` (when true value is 42) serialize to the identical wire enum (`HpView::Number(42)`). No `is_decoy` metadata ever crosses the network.
+* **5-Tier Specificity Cascade (Lowest → Highest):**
+  1. Table Default (by relationship: `Self`, `Ally`, `Enemy`, `Neutral`, `PublicScreen`)
+  2. Scene / Encounter Policy
+  3. Target Actor Override
+  4. Active Effect / Mask (linked to a spell/status or dynamic server-side Rhai predicate)
+  5. Pairwise Rule (`Viewer -> Target`, e.g., Alice passed Insight on Bob)
+* **Governed Fields:** `Hp`, `TempHp`, `Ac`, `Conditions`, `Concentration`, `Initiative`, `DeathSaves`, `DisplayName`, `TokenArt`, `Size`, `Disposition`, `FullSheet`, `SpellSlots`, `Inventory`, `TokenPresence`, `ZonePresence`, `WallDoorState`.
+* **Derived-Leak Prevention:** Combat log entries pass through the same `Viewer` filter so damage totals never expose a masked HP pool.
+* **DM Ergonomics:** Masked fields display inline indicators in the DM cockpit (`7/42 [decoy: 42/42]`), and hotkey `V` cycles live **View-As Preview** (`DM / PublicScreen / Player A / Player B`).
+
+### 3.3 Spatial Maps, Zones, Pathfinding & Fog of War
+
+* **Macro-to-Micro Bridge:** `blackletter_dungeon` remains a room-as-tile exploration graph; rooms hold an optional `tactical_link` pointing to a standalone battlemap or a camera region on a floor-wide map, with automatic enemy/loot write-back when an encounter clears.
+* **Three-Tier Tactical Map Pipeline:**
+  1. **Tactical Sketch Mode:** Fast architectural room/corridor/door/terrain drawing for 20-second improv fights.
+  2. **Universal Map Import (`.dd2vtt` / `.uvtt`):** One-pass ingestion of backdrop art, grid PPI, wall polylines, portals (doors), and light sources.
+  3. **Raw Image + 2-Point Grid Align:** Fast calibration for arbitrary PNG/WebP maps.
+* **Wall Sub-Types & Senses:** Opaque walls, windows/portcullises (block movement, allow sight), one-way walls (cliffs/arrow slits), and terrain walls (pillars), paired with 5e senses (Darkvision, Blindsight, Truesight) and overhead auto-fading roofs.
+* **Spatial `Zone`s & `EffectLink`s:**
+  * Geometry: Parametric shapes (`Sphere`, `Cone`, `Line`, `Cube`, `Cylinder`, auto-populated from spell `area_of_effect`) or painted `TileMask`/polygons. Zones can parent to `Token`s for moving auras (*Spirit Guardians*, *Darkness*).
+  * Composable Tags: `DifficultTerrain`, `Obscurement(Light | Heavy)`, `MovementHazard`, `TurnTrigger`, `Visibility` (supporting camouflaged zones like *Spike Growth*).
+  * `EffectLink`: Binds zones, statuses, and permission masks to `Concentration` or `Status(EffectId)` for automatic Concentration DC prompts and one-key teardown on break/expiry.
+* **Weighted 5e A\* Pathfinding & Cover:** Configurable diagonals (`5-5-5`, `5-10-5`, Euclidean), non-stacking difficult terrain, wall/door/enemy blocking, 3D elevation distance ($\Delta z$), corner-to-corner Half (+2) / Three-Quarters (+5) cover raycasts, and live move previews with hazard rollups (`30 ft cost • 3× 2d4 piercing`).
+* **Per-Screen Fog of War (Bevy 0.20):** One shared fog mask `Handle<Image>` sampled by two map-sized `.wesl` `Material2d` quads—translucent tint + contours on the DM camera, opaque/mist on the Player camera. Per-scene `FogMode` supports **Shared Manual** (default), **Party Union LoS**, and opt-in **Per-Player LoS** (with optional shared explored terrain / restricted live tokens; per-player modes need per-viewer mask textures, not the single shared one).
+
+### 3.4 Encounters, Optional Dice, Reactions & Communication
+
+* **Spatial Encounter Presets:** Built via the `wiki` DSL (`kind:monster cr:1..3 type:undead` — the `cr:`/`type:` facets landed in the wiki engine 2026-12-21), staged on the DM camera with live party-aware math (CR/XP + action economy ratio + lethality/save checks) and inline instance overrides (HP/AC/minion tweaks). One hotkey **Activates** the encounter (grouped or individual initiative, stealth ambushes, reveal to the player camera).
+* **Optional & Physical Dice:** Every check generates a `RollSpec` resolved per player preference: **Digital RNG**, **Physical Raw-Die Face** (player types `17`, app adds modifiers & flags crits), **Physical Final Total** (`=23`), or **Announce-Only**.
+* **Roll Requests & Direct DM Rolls:** DMs can fire non-blocking `RollRequest` chips with hidden server-side DCs (showing live Pass/Fail checklists + "Roll Remaining"), **or** silently invoke `RollAs(actor_id, check, DmOnly)` against any PC's `blackletter_types` sheet. A pinned **DM Passive Strip** displays party AC and Passive Perception/Insight/Investigation.
+* **Structured `RollCard`s & Right-Click Reactions:** Right-clicking a `RollCard` queries the player's sheet for matching `RollTrigger`s (*Silvery Barbs*, *Cutting Words*, *Flash of Genius*, *Lucky*, *Bardic Inspiration*).
+  * Tracks `reactions_remaining: u8` per actor (resets on creature's turn start; gated by incapacitating conditions).
+  * Server validates 3D range, sightline raycast, spell slots, and prevents double-cast race conditions.
+  * Three-state menu badge: **Legal**, **Rule Blocker** (configurable Strict "Request DM Override" vs. Advisory warning), and **Pending DM** (stages *Silvery Barbs* without burning the slot until the DM confirms the target actually succeeded).
+  * Note: *Silvery Barbs* (TTB), *Cutting Words* / *Flash of Genius* (XGE) are non-SRD — the Phase 3 exit gate runs against the detailed corpus pack already installed on this system, not the vendored SRD.
+* **Whispers, Languages & Table Flow:** Campaign-configurable DM whisper visibility (default visible, explicitly badged in compose bar, never shown on `PublicScreen`), language-gated messages/handouts using `blackletter_types` languages, Contested Check cards, color-coded tile Pings, DM Camera Pull, Show-to-Players Handouts, and ephemeral whiteboard drawings.
+
+### 3.5 Corpus Sync, Rhai Superpowers & Distribution
+
+* **Hash-First Corpus Sync:** Server partitions `<campaign root>/corpus` into `Public` vs. `DmOnly`/`Unlockable` packs, hashes each with `blake3`, and sends a `CorpusManifest` on connect. Clients fetch only missing packs over HTTP (`GET /corpus/<hash>.json.zst`) and merge over the vendored SRD. Unlocking a secret item/lore entry pushes a `CorpusPatch` live.
+* **Rhai Table Superpowers:** Live DM `:` REPL for batch encounter operations, scripted dungeon traps/lair actions (`on_enter`, `on_round_start`, `on_interact`), dynamic permission predicates, portable `house_rules.rhai` packs, and state-aware macros.
+* **Zero-Friction Distribution:** Players default to the embedded HTML5 web client (zero OS warnings, zero installs); native binaries ship via `cargo-dist` GitHub Releases (portable zip/exe + optional `axoupdater`), with `iroh` invite tickets for zero-port-forward native P2P.
+
+### 3.6 Bevy 0.20 Keyboard-Native UI Architecture
+
+* **Pure Built-In UI:** `bevy::ui` + the `ui` feature collection (which carries `bevy::ui_widgets` and `ui_picking`) + `bevy_feathers` (versioned with Bevy, 0.20.1) with `WinitSettings::desktop_app()`. Editor widgets — `ListBox`, `Popover`, `ScrollArea`, `ModalDialog` — come from `bevy_feathers`; `EditableText`/`TextInput` are core `bevy::ui`; `Button`/`ButtonNode`-style primitives come from `bevy::ui_widgets` (the prelude `ui::Interaction`/`widget::Button` are deprecated in 0.20 — use `ui_widgets::Button` with `Hovered`/`Pressed`/`Activate` observers). Clipboard yank bindings use the `bevy_clipboard` feature's `Clipboard` resource (carried by `default_platform`).
+* **Dual-Window Mechanism (Bevy 0.20):** Two `Window`s, each with its own camera; `RenderLayers` selects what each camera draws (DM camera sees layers 0+1, Player camera sees layer 0 only). `RenderLayers` is per-camera-within-a-scene, not per-window — the window↔camera binding is explicit, and the fog quads sample per-camera mask textures. Stability/perf rules: both windows share one GPU surface set (images, fog masks, glyph atlases) via `Handle`s — no duplicated textures; the Player window renders the same scene graph minus DM-layer entities, so a session costs one scene, two cameras; `WinitSettings::desktop_app()` keeps both windows event-driven (idle windows cost ~0 CPU, which matters for the HDMI-TV case); window creation order and restore geometry are persisted so a monitor unplug never loses the cockpit.
+* **Modal Input Routing:** Hard `InputMode` state (`TableNormal`, `TextInsert`, `CommandPalette`, `MeasureAoE`, `FogBrush`) tied to `InputFocus` so text entry never leaks hotkeys and `Esc` always returns to `TableNormal`. Bottom tray dynamically renders only active keys for the current mode.
+* **UI Guardrails:** Fixed collapsible drawers (no docking), capped `/` search results (top 50), windowed combat log (last ~100 cards), explicit yank bindings (`y`) to the OS clipboard via `bevy_clipboard`.
+
+---
+
+## 4. Phased Implementation Plan
+
+### Phase 0: Shared Core Upgrades (`blackletter_types` & `blackletter_dungeon`)
+
+* `area_of_effect` is **already normalized** in the database layer (`database/spell.rs`, mirrored into sheet spells) — what remains is round-normalized `duration` (today a raw SRD string), `zone_tags`, and `roll_triggers` on spell/feature structs.
+* Add stable IDs (see ID strategy below), split `combat_revision`/`build_revision`, `unidentified`/decoy item fields, `visibility` corpus tags, `blake3` manifest hashing, and token defaults (art hash, footprint, senses, light) to `blackletter_types`.* Add optional `tactical_link` room pointers to `blackletter_dungeon`.
+* **ID strategy (decision needed before Phase 1):** the corpus is keyed on
+  5e-database slugs (`index`) and sheets reference rows by name
+  (`grants::name_eq`); the VTT needs stable IDs that survive corpus edits,
+  pack merges, and decoy renames. Options:
+  1. **Slug-as-ID, namespaced** (`pack:spell:fireball`): zero migration,
+     human-readable in logs and the Rhai REPL, but collides across packs
+     (pack-wins merge already defines precedence) and breaks when a pack
+     author renames a row.
+  2. **Content hash (blake3 of the row) as ID:** collision-free and
+     already needed for `CorpusManifest`, but any edit to a row changes
+     its ID — wrong for persistent table state that references actors.
+  3. **Opaque UUID minted at first sight, slug kept as alias:** server
+     mints a UUID the first time a row enters a campaign, persists the
+     slug↔UUID map in the event log; renames and pack upgrades re-point
+     the alias, table state never breaks. Cost: one mapping table and a
+     resolution step at load.
+  Recommendation: **(3) for table-side actor/zone references, (1) for
+  corpus-side lookups** — the wire protocol carries UUIDs, the wiki DSL
+  and Rhai REPL keep slugs, and `blackletter_types` gains only an
+  optional `id` field defaulted empty for existing sheets (pins and
+  expect files stay byte-stable).
+* **Exit Gate:** Existing Blackletter GPUI app and `blackletter_cli --suite` pass with zero regressions.
+
+### Phase 1: Authoritative Headless Engine (`blackletter_protocol`, `blackletter_table`, `blackletter_server`)
+
+* Define `ClientCommand`, `ServerMessage`, `PlayerProjection`, `RollSpec`, and `RollCard` in `blackletter_protocol`.
+* Implement `TableState`, `Encounter`, `Zone`, `EffectLink`, 5-tier `FieldPolicy` projection engine, weighted 5e A\* pathfinder, and `.dd2vtt`/`.uvtt` parser in `blackletter_table`.
+* Build the single-writer actor loop, `op_id` deduplication, server-owned SQLite WAL event log, atomic JSON exporter, and `Arc<CorpusBundle>` off-loop hot-reloader in `blackletter_server`.
+* **Exit Gate:** `proptest` deterministic simulation suite verifies zero lost updates, zero duplicate ops, zero decoy wire leaks, and exact state reconstruction from WAL replay.
+
+### Phase 2: Local Dual-Window Bevy VTT (Discord Stream / TV Playable MVP)
+
+* Stand up `blackletter_vtt` on Bevy 0.20 with `WinitSettings::desktop_app()`, two OS windows (DM camera layers 0+1, Player camera layer 0), and `InputMode`/`InputFocus` modal keybindings.
+* Implement map rendering (`.uvtt` + Tactical Sketch + 2-point image align), shared-texture `.wesl` `Material2d` fog-of-war quads, token movement with live A\* distance/hazard preview, pings, camera pull, and universal undo (`u`).
+* **Exit Gate:** Playable end-to-end local/Discord-stream session with a DM cockpit on Display 1 and a spoiler-free Player Window on Display 2.
+
+### Phase 3: Encounters, Zones, Dice, Reactions & Masks
+
+* Build spatial Encounter Presets on the DM camera with party-aware math, inline overrides, and one-key activation (wiki DSL `kind:monster cr:1..3 type:undead` presets).
+* Wire AoE brushes (auto-loaded from corpus), moving token auras, `EffectLink` concentration prompts/teardown, and corner-to-corner cover raycasts.
+* Implement optional/physical dice modes, Roll Requests, `RollAs` DM rolls, DM Passive Strip, `RollCard` right-click reaction menus (*Silvery Barbs* etc., from the installed detailed corpus pack), and the live `FieldPolicy` / `Decoy` UI with `V` View-As preview.
+* **Exit Gate:** Full combat encounter featuring *Spike Growth* movement hazards, concentration tracking, decoy HP masking, and a right-click *Silvery Barbs* resolution.
+
+### Phase 4: Networking, Thin Web Client & Two-Way Blackletter Sync
+
+* Expose `axum` HTTP/WS server with campaign-scoped bearer tokens, strict sheet ACLs, `CorpusManifest` hash sync, whispers, and language-gated chat.
+* Build and embed `blackletter_web` (HTML5 Canvas/SVG player view, token movement, roll chips, physical dice input, whispers) via `rust-embed`.
+* Add the live WebSocket sync adapter, one-key Roll/Cast bridge, and `Staging`/`Inspector` Workshop sub-tabs to Blackletter (GPUI).
+* Add `blackletter_cli serve` for always-on headless hosting.
+* **Exit Gate:** Remote browser player, native Blackletter GPUI player, and DM Bevy host stay synchronized live with zero silent overwrites and isolated character sheets.
+
+### Phase 5: Rhai Superpowers, Ecosystem Bridges & Distribution
+
+* Wire transactional Rhai execution (bindings from `blackletter_scripting`) into `blackletter_server` for the DM `:` REPL, scripted traps/lair actions, dynamic permission predicates, and `house_rules.rhai` packs.
+* Add DM Map Pin integration driving Shale over `.shale/mcp.lock` (jumping to `^id` blocks), and extend `blackletter_cli mcp` to bind its tools over HTTP to a running `blackletter_server` so Calmwater can read live encounter state, stage prep to the DM layer, and compact session event logs into Shale's pending-edit queue.
+* Add `iroh` (1.x, current stable) P2P transport for native clients, optional Party Union / Per-Player LoS fog modes, and `cargo-dist` GitHub Release workflows.
+* **Exit Gate:** Cross-platform release artifacts built automatically on git tag; live session runs cleanly across Bevy VTT, Shale, Blackletter, and Calmwater with zero-config remote player access.

@@ -10,3 +10,6 @@ ataxia_agent/.env
 # throwaway build output and stale logs, kept out of the repo root
 scratch/*
 !scratch/README.md
+
+# vendored agent reference clone (upstream: github.com/chrisgliddon/bevy-skills) — not part of the build
+blackletter_vtt/bevy-skills/
