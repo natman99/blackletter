@@ -132,6 +132,23 @@ mod tests {
     }
 
     #[test]
+    fn legacy_rooms_load_without_tactical_link() {
+        // VTT plan Phase 0 back-compat: dungeon JSON saved before
+        // tactical_link existed must load with the link absent. Built
+        // by serializing a real room and deleting the new key, so the
+        // fixture can't drift from glam's serde shape.
+        use crate::model::{FloorId, Room, RoomId};
+        let room = Room::new(RoomId(3), FloorId(0), glam::IVec2::new(1, 0), Some(RoomId(0)));
+        let mut json = serde_json::to_value(&room).expect("room serializes");
+        let obj = json.as_object_mut().expect("room is an object");
+        obj.remove("tactical_link");
+        let loaded: Room = serde_json::from_value(json).expect("legacy room loads");
+        assert_eq!(loaded.id, RoomId(3));
+        assert_eq!(loaded.position, room.position);
+        assert_eq!(loaded.tactical_link, None);
+    }
+
+    #[test]
     fn legacy_locked_doors_migrate_to_srd_lock() {
         use crate::model::{Door, Lock};
         let legacy = r#"{

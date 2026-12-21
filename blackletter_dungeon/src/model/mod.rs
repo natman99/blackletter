@@ -74,6 +74,25 @@ pub struct Room {
     pub loot: LootState,
     /// A secret room.
     pub secret: bool,
+    /// VTT bridge (VTT plan Phase 0): the tactical battlemap this room
+    /// plays out on. `serde(default)` keeps existing saves loading.
+    /// The map itself lives in the VTT side; the dungeon only holds
+    /// the pointer, so the macro graph never grows a rendering dep.
+    #[serde(default)]
+    pub tactical_link: Option<TacticalLink>,
+}
+
+/// Pointer from a dungeon room to its tactical battlemap. Either the
+/// room has its own standalone map, or it is a region (grid-rect) of a
+/// floor-wide map. Encounter write-back (enemies/loot state) flows
+/// through this link when the tactical encounter clears.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum TacticalLink {
+    /// A standalone map keyed by name/id in the VTT map store.
+    Standalone { map: String },
+    /// A rectangular region (min/max grid cells, inclusive) of a map
+    /// shared across a floor.
+    Region { map: String, min: IVec2, max: IVec2 },
 }
 
 impl Room {
@@ -92,6 +111,7 @@ impl Room {
             enemies: EnemyState::default(),
             loot: LootState::default(),
             secret: false,
+            tactical_link: None,
         }
     }
 }
