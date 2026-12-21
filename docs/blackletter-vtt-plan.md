@@ -213,9 +213,9 @@ pub enum FieldPolicy<T> {
 
 ### Phase 2: Local Dual-Window Bevy VTT (Discord Stream / TV Playable MVP)
 
-* Stand up `blackletter_vtt` on Bevy 0.20 with `WinitSettings::desktop_app()`, two OS windows (DM camera layers 0+1, Player camera layer 0), and `InputMode`/`InputFocus` modal keybindings.
-* Implement map rendering (`.uvtt` + Tactical Sketch + 2-point image align), shared-texture `.wesl` `Material2d` fog-of-war quads, token movement with live A\* distance/hazard preview, pings, camera pull, and universal undo (`u`).
-* **Exit Gate:** Playable end-to-end local/Discord-stream session with a DM cockpit on Display 1 and a spoiler-free Player Window on Display 2.
+* **DONE 2026-12-21.** `blackletter_vtt` on Bevy 0.20.1 with `WinitSettings::desktop_app()`, two OS windows (DM cockpit camera layers 0+1, Player camera layer 0 — spoiler-free by construction: hidden tokens and DM previews live on layer 1), in-proc `LocalSession` feeding the single-writer `TableActor` + WAL, and `InputMode`/`InputFocus` modal keybindings (Tab toggles; board hotkeys freeze in Inspect).
+* **DONE 2026-12-21.** Map rendering: `.uvtt`/`.dd2vtt` import via `blackletter_table::mapfile` (backdrop from disk — the asset server's assets/-relative resolution doesn't fit campaign-adjacent art), Tactical Sketch fallback, fog-of-war as one shared-texture `.wesl` `Material2d` quad (R8 texel-per-cell, nearest sampling, `Pickable::IGNORE`, quad sized/anchored to the map extent). Click-to-move with live A* distance/hazard preview (other tokens' spaces difficult per SRD; server re-validates — the mirror never mutates table state). Pings (`x`, expanding ring both windows), camera pull (`c`), universal undo (`u`): server-backed snapshot stack (`TokenSnapshot` exact restore — temp-HP absorption is not invertible by negation), restores logged as `UndoState` so WAL replay lands the live state. 2-point image align deferred to the cockpit UI work.
+* **Exit Gate: DONE 2026-12-21.** Dual-window run on the agent display: both windows created, uvtt fixture loaded (10x10, 12 blocked cells), fog quad matched the map extent (pixel-diff: veil covers exactly the map area), user confirmed the fog reads correctly on their desktop.
 
 ### Phase 3: Encounters, Zones, Dice, Reactions & Masks
 
