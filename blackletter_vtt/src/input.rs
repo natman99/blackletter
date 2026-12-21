@@ -17,7 +17,7 @@ use bevy::window::PrimaryWindow;
 
 use blackletter_protocol::commands::{ClientCommand, CommandPayload};
 use blackletter_protocol::ids::TokenId;
-use blackletter_table::grid::{Cell, DiagonalMode, Pos};
+use blackletter_table::grid::{DiagonalMode, Pos};
 use blackletter_table::path::{find_path, GridMap};
 
 use crate::mirror::{cell_to_world, CELL_PX};
@@ -64,13 +64,8 @@ pub fn mode_keys(mut mode: ResMut<InputMode>, keys: Res<ButtonInput<KeyCode>>) {
 /// actor holds the authoritative copy and re-validates on commit —
 /// the preview is advisory.
 #[must_use]
-pub fn table_grid(tokens: &[(TokenId, Pos)], from: Pos) -> GridMap {
-    let mut m = GridMap::default();
-    for x in -20..=20 {
-        for y in -20..=20 {
-            m.cells.insert(Pos(x, y), Cell::default());
-        }
-    }
+pub fn table_grid(map: &crate::mapload::TableMap, tokens: &[(TokenId, Pos)], from: Pos) -> GridMap {
+    let mut m = GridMap { cells: map.cells.clone(), mode: DiagonalMode::FiveTenFive };
     for (_id, p) in tokens {
         if *p != from {
             if let Some(c) = m.cells.get_mut(p) {
@@ -115,6 +110,7 @@ pub fn hover_preview(
     windows: Single<&Window, With<PrimaryWindow>>,
     cam: Res<crate::cam::TableCamera>,
     tokens: Query<(&crate::mirror::TokenView, &Transform)>,
+    map: Res<crate::mapload::TableMap>,
     mut preview: ResMut<MovePreview>,
     mut flag: ResMut<PreviewChanged>,
     mut last_cell: Local<Option<Pos>>,
@@ -153,7 +149,7 @@ pub fn hover_preview(
             )
         })
         .collect();
-    let grid = table_grid(&others, from);
+    let grid = table_grid(&map, &others, from);
     match find_path(&grid, DiagonalMode::FiveTenFive, from, cell, u32::MAX) {
         Ok((path, cost)) => {
             preview.path = path;
@@ -298,7 +294,7 @@ mod tests {
     #[test]
     fn preview_path_respects_speed_and_other_tokens() {
         // Straight line of 3 cells = 15 ft (within the 30-ft speed).
-        let grid = table_grid(&[], Pos(0, 0));
+        let grid = table_grid(&crate::mapload::TableMap::sketch(), &[], Pos(0, 0));
         let (path, cost) =
             find_path(&grid, DiagonalMode::FiveTenFive, Pos(0, 0), Pos(3, 0), u32::MAX).unwrap();
         assert_eq!(cost, 15);
@@ -307,7 +303,7 @@ mod tests {
         // space counts as difficult terrain): straight through it
         // costs 5+10+5 = 20; A* may route around at 15 — either is
         // legal, both are within speed.
-        let grid = table_grid(&[(TokenId::new_v4(), Pos(1, 0))], Pos(0, 0));
+        let grid = table_grid(&crate::mapload::TableMap::sketch(), &[(TokenId::new_v4(), Pos(1, 0))], Pos(0, 0));
         let (_, cost) =
             find_path(&grid, DiagonalMode::FiveTenFive, Pos(0, 0), Pos(2, 0), u32::MAX).unwrap();
         assert!(cost <= 15, "A* routes around the difficult cell: {cost}");

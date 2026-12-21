@@ -21,6 +21,7 @@ use bevy::{
 mod cam;
 mod fog;
 mod input;
+mod mapload;
 mod mirror;
 mod session;
 
@@ -65,10 +66,13 @@ fn main() {
         .insert_resource(input::MovePreview::default())
         .insert_resource(input::PreviewChanged::default())
         .insert_resource(fog::FogState::new_all_fogged())
+        .insert_resource(mapload::TableMap::sketch())
         .insert_resource(fog::FogDirty::default())
         // spawn_table queries the player window entity: order matters.
         .add_systems(Startup, (spawn_player_window, spawn_table).chain())
-        .add_systems(Startup, fog::spawn_fog)
+        // load_map first: it resizes the fog before spawn_fog builds
+        // the texture/quad from FogState.
+        .add_systems(Startup, (mapload::load_map, fog::spawn_fog).chain())
         .add_systems(
             Update,
             (

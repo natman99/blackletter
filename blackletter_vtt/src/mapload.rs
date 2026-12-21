@@ -1,0 +1,160 @@
+//! Map loading (plan §Phase 2: ".uvtt + Tactical Sketch + 2-point
+//! image align"). The `.uvtt`/`.dd2vtt` parse itself lives in
+//! `blackletter_table::mapfile` (headless, tested); this module is
+//! the app-side wiring: read the file next to the campaign, spawn
+//! the backdrop image, resize the fog to the map, and hand the
+//! blocked cells to the pathfinder grid. With no map file the table
+//! falls back to the Tactical Sketch grid (the dev field).
+//!
+//! 2-point image align (drag two grid anchors onto the art) lands
+//! with the cockpit UI work; the backdrop spawn here already carries
+//! the offset/scale the align tool will adjust.
+
+use std::path::PathBuf;
+
+use bevy::prelude::*;
+
+use blackletter_table::grid::Pos;
+use blackletter_table::grid::Cell as GridCell;
+use blackletter_table::mapfile::{self, ImportedMap};
+
+use crate::fog::FogState;
+use crate::mirror::CELL_PX;
+use crate::session::LocalTable;
+
+/// The loaded map (or the sketch fallback).
+#[derive(Resource)]
+pub struct TableMap {
+    pub cells_x: i32,
+    pub cells_y: i32,
+    pub cells: std::collections::HashMap<Pos, GridCell>,
+    pub format: Option<&'static str>,
+}
+
+impl TableMap {
+    /// The Tactical Sketch fallback: an open dev field.
+    #[must_use]
+    pub fn sketch() -> Self {
+        let mut cells = std::collections::HashMap::new();
+        for x in -crate::fog::MAP_HALF..=crate::fog::MAP_HALF {
+            for y in -crate::fog::MAP_HALF..=crate::fog::MAP_HALF {
+                cells.insert(Pos(x, y), GridCell::default());
+            }
+        }
+        Self { cells_x: 2 * crate::fog::MAP_HALF + 1, cells_y: 2 * crate::fog::MAP_HALF + 1, cells, format: None }
+    }
+}
+
+/// Look for a map file at startup: `BLACKLETTER_MAP=path.uvtt` or
+/// `scratch/vtt-local/map.(uvtt|dd2vtt)`.
+#[must_use]
+pub fn discover_map() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("BLACKLETTER_MAP") {
+        let p = PathBuf::from(p);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    for name in ["map.uvtt", "map.dd2vtt"] {
+        let p = PathBuf::from("scratch/vtt-local").join(name);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Load + spawn: backdrop quad (if the image exists), fog resized to
+/// the map extent, blocked cells into `TableMap`. Runs once.
+pub fn load_map(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    mut fog: ResMut<FogState>,
+    mut table_map: ResMut<TableMap>,
+    table: Res<LocalTable>,
+) {
+    let Some(path) = discover_map() else {
+        info!("no map file: Tactical Sketch fallback ({} cells)", table_map.cells.len());
+        return;
+    };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) => {
+            error!("map {path:?}: {e} — sketch fallback");
+            return;
+        }
+    };
+    let imported: ImportedMap = match mapfile::parse(&text) {
+        Ok(m) => m,
+        Err(e) => {
+            error!("map {path:?}: {e} — sketch fallback");
+            return;
+        }
+    };
+    info!(
+        "map loaded: {:?} {}x{} cells @ {} px/cell, {} blocked",
+        imported.format, imported.cells_x, imported.cells_y, imported.ppi, imported.blocked.len()
+    );
+
+    // Grid: fold the import into cells.
+    table_map.cells_x = imported.cells_x;
+    table_map.cells_y = imported.cells_y;
+    table_map.cells = mapfile::to_cells(&imported);
+    table_map.format = Some(match imported.format {
+        mapfile::MapFormat::Dd2vtt => "dd2vtt",
+        mapfile::MapFormat::Uvtt => "uvtt",
+    });
+
+    // Fog covers the whole map, all fogged.
+    *fog = FogState::all_fogged(imported.cells_x.max(imported.cells_y), Pos(0, 0));
+
+    // Backdrop: the image sits beside the .vtt file. Load it
+    // directly from disk (the asset server resolves paths against
+    // the binary's assets/ dir, which campaign-adjacent art is not).
+    let img_path = path.parent().unwrap().join(&imported.image);
+    if img_path.exists() {
+        let buffer = match std::fs::read(&img_path) {
+            Ok(b) => b,
+            Err(e) => {
+                error!("backdrop {img_path:?}: {e}");
+                return;
+            }
+        };
+        let img = match Image::from_buffer(
+            &buffer,
+            bevy::image::ImageType::Extension("png"),
+            bevy::image::CompressedImageFormats::NONE, // PNG/JPG decode; no GPU-compressed formats
+            true,
+            bevy::image::ImageSampler::default(),
+            bevy::asset::RenderAssetUsages::default(),
+        ) {
+            Ok(i) => i,
+            Err(e) => {
+                error!("backdrop decode {img_path:?}: {e}");
+                return;
+            }
+        };
+        let handle = images.add(img);
+        let span_x = imported.cells_x as f32 * CELL_PX;
+        let span_y = imported.cells_y as f32 * CELL_PX;
+        let mut sprite = Sprite::from_image(handle);
+        // Stretch the art over the map extent regardless of its
+        // native pixel size (the 2-point align tool adjusts this).
+        sprite.custom_size = Some(Vec2::new(span_x, span_y));
+        commands.spawn((
+            sprite,
+            // Map cells run 0..cells: center the quad on the extent.
+            Transform::from_xyz(span_x / 2.0, span_y / 2.0, -1.0),
+            crate::TABLE_LAYER,
+            Backdrop,
+        ));
+        info!("backdrop spawned from {img_path:?}");
+    } else {
+        warn!("map references {img_path:?} which does not exist: grid-only");
+    }
+    let _ = table.encounter;
+}
+
+/// Marks the backdrop sprite.
+#[derive(Component)]
+pub struct Backdrop;

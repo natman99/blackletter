@@ -23,32 +23,48 @@ use crate::mirror::CELL_PX;
 pub const MAP_HALF: i32 = 20;
 
 /// Authoritative-ish fog state (DM-authored reveals; vision from
-/// token line-of-sight lands with Phase 3's lighting work).
+/// token line-of-sight lands with Phase 3's lighting work). Sized to
+/// the loaded map (or the dev table's default extent).
 #[derive(Resource)]
 pub struct FogState {
     pub size: u32,
-    /// Row-major, index = (y + HALF) * size + (x + HALF).
+    /// World cell at the texture's (0,0) texel.
+    pub origin: Pos,
+    /// Row-major, index = (y - origin.y) * size + (x - origin.x).
     pub fogged: Vec<bool>,
 }
 
 impl FogState {
+    /// The dev-table default: a square around the origin.
     #[must_use]
     pub fn new_all_fogged() -> Self {
-        let size = (2 * MAP_HALF + 1) as u32;
-        Self { size, fogged: vec![true; (size * size) as usize] }
+        Self::all_fogged(2 * MAP_HALF + 1, Pos(-MAP_HALF, -MAP_HALF))
+    }
+
+    #[must_use]
+    pub fn all_fogged(size: i32, origin: Pos) -> Self {
+        let size = size.max(1) as u32;
+        Self { size, origin, fogged: vec![true; (size * size) as usize] }
     }
 
     #[must_use]
     pub fn idx(&self, p: Pos) -> Option<usize> {
-        if p.0.abs() > MAP_HALF || p.1.abs() > MAP_HALF {
+        let x = (p.0 - self.origin.0) as u32;
+        let y = (p.1 - self.origin.1) as u32;
+        if x >= self.size || y >= self.size {
             return None;
         }
-        Some(((p.1 + MAP_HALF) as u32 * self.size + (p.0 + MAP_HALF) as u32) as usize)
+        Some((y * self.size + x) as usize)
     }
 
     pub fn reveal(&mut self, center: Pos, radius_cells: i32) {
-        for y in center.1 - radius_cells..=center.1 + radius_cells {
-            for x in center.0 - radius_cells..=center.0 + radius_cells {
+        let hi = self.size as i32;
+        for y in (center.1 - radius_cells).max(self.origin.1)
+            ..=(center.1 + radius_cells).min(self.origin.1 + hi - 1)
+        {
+            for x in (center.0 - radius_cells).max(self.origin.0)
+                ..=(center.0 + radius_cells).min(self.origin.0 + hi - 1)
+            {
                 // Circular reveal.
                 let dx = x - center.0;
                 let dy = y - center.1;
@@ -62,7 +78,9 @@ impl FogState {
         }
     }
 
+    /// Used by tests and the Phase 3 vision pass.
     #[must_use]
+    #[allow(dead_code)]
     pub fn is_fogged(&self, p: Pos) -> bool {
         self.idx(p).is_none_or(|i| self.fogged[i])
     }
