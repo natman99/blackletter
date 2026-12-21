@@ -137,6 +137,8 @@ impl Interface {
             // VTT sync counters: not script-visible (the server owns them).
             combat_revision: _,
             build_revision: _,
+            // Token presentation is table-side; not script-visible.
+            token: _,
         } = Character::default();
 
         let armor_class = armor_class.flat;
@@ -248,6 +250,8 @@ impl Interface {
             // VTT sync counters: not script-visible (the server owns them).
             combat_revision: _,
             build_revision: _,
+            // Token presentation is table-side; not script-visible.
+            token: _,
         } = character;
 
         let armor_class = armor_class.flat;
@@ -411,6 +415,7 @@ impl Interface {
             // script scope starts at revision 0 like any new sheet.
             combat_revision: 0,
             build_revision: 0,
+            token: Default::default(),
         })
     }
 }

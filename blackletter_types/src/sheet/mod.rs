@@ -172,6 +172,45 @@ pub struct Character {
     /// the Compare-and-Swap that makes two-way sync overwrite-free.
     #[cfg_attr(feature = "serde", serde(default))]
     pub build_revision: u64,
+    /// VTT plan Phase 0: how this character's token presents on the
+    /// table. Senses are NOT duplicated here — the sheet's `senses`
+    /// field is the single source (darkvision etc. already flow
+    /// through it); this struct holds only what the sheet otherwise
+    /// lacks.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub token: TokenDefaults,
+}
+
+/// Token presentation defaults (VTT plan Phase 0). All optional:
+/// the table falls back to race size and a generated portrait when
+/// unset, so sheets predating the field behave sanely.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+pub struct TokenDefaults {
+    /// blake3 hex of the token art file, if the owner picked one.
+    /// Content-addressed like the corpus manifest, so art syncs with
+    /// the same fetch-by-hash flow.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub art_hash: Option<String>,
+    /// Footprint override in 5-ft squares (SRD sizes give the default:
+    /// Tiny 2.5, Sm/Md 5, La 10, Hu 15, Gg 20 — the table derives it
+    /// from race size unless this says otherwise, e.g. a Small race
+    /// squeezed through a duct at 1 square).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub footprint_squares: Option<u8>,
+    /// Light the token emits: radius in feet, bright then dim
+    /// (SRD light: torch 20 ft bright, 20 more dim). `None` = none.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub light: Option<TokenLight>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+pub struct TokenLight {
+    pub bright_ft: u16,
+    pub dim_ft: u16,
 }
 
 /// One expanded-table swap: `from` is the table spell (index or name),
@@ -243,6 +282,7 @@ impl Character {
             companions: Default::default(),
             combat_revision: 0,
             build_revision: 0,
+            token: TokenDefaults::default(),
             #[cfg(feature = "serde")]
             spec: None,
             background: None,
@@ -1482,6 +1522,7 @@ impl Default for Character {
             companions: Default::default(),
             combat_revision: 0,
             build_revision: 0,
+            token: TokenDefaults::default(),
             #[cfg(feature = "serde")]
             spec: None,
             background: None,
@@ -2380,6 +2421,31 @@ mod tests {
         assert_eq!(loaded.build_revision, 0);
         assert_eq!(loaded.name, base.name);
         assert_eq!(loaded.health.current, base.health.current);
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn sheets_predate_token_defaults() {
+        // Phase 0 back-compat: a sheet without the token field loads
+        // with empty defaults (art/footprint/light all unset — the
+        // table falls back to race size and a generated portrait).
+        let mut json = serde_json::to_value(Character::default()).expect("sheet serializes");
+        let obj = json.as_object_mut().expect("sheet is an object");
+        obj.remove("token");
+        let loaded: Character = serde_json::from_value(json).expect("pre-token sheet loads");
+        assert_eq!(loaded.token.art_hash, None);
+        assert_eq!(loaded.token.footprint_squares, None);
+        assert_eq!(loaded.token.light, None);
+        // And a configured token round-trips.
+        let mut sheet = Character::default();
+        sheet.token.art_hash = Some(blake3::hash(b"portrait").to_hex().to_string());
+        sheet.token.light = Some(TokenLight {
+            bright_ft: 20,
+            dim_ft: 40,
+        });
+        let back: Character =
+            serde_json::from_value(serde_json::to_value(&sheet).unwrap()).unwrap();
+        assert_eq!(back.token, sheet.token);
     }
 
     // ---- spell slots ----
