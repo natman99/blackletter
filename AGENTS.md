@@ -13,3 +13,10 @@ matching one before doing that kind of work instead of re-deriving the commands.
 cross-tool convention find them. Scratch build output lives in `scratch/`
 (gitignored) — never commit sheets or probe dumps to the repo root.
 
+## Bevy info
+Use https://taintedcoders.com/ as a reference for modern ergonomic bevy info. I have also cloned https://github.com/chrisgliddon/bevy-skills into blackletter_vtt/ for agent's reference, feel free to clone yourself if it is missing on your system
+
+The bevy version is **0.20.1**, do not use suboptimal patterns in your memory from older bevy versions
+
+### For Calmwater
+Your skills tool doesn't yet read skills per repo, you may need to read the skill manually

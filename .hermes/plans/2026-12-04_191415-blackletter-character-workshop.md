@@ -111,7 +111,7 @@ Each phase ends green at the standard gates and gets a live-shot pass for anythi
 
 ## Risks & open questions
 
-- **Spec coverage:** does every live sheet round-trip to a `BuildSpec` (imported/hand-edited characters?). If not, Phase 1 needs a spec-reconstruction pass or a "spec-less character" degraded mode. *Check before Phase 1 task 2.*
+- **Spec coverage:** RESOLVED (2026-12-05, `713b654` + `7d78058`). `build::execute::spec_from_sheet` reconstructs a spec from any sheet whose `spec` field is empty (pre-`713b654` saves, imported sheets), unwinding ASI bumps from score bases so rebuilds don't double-count ability increases. The Planner flags the fallback with a `reconstructed` marker and the status line "spec reconstructed from the sheet — treat the rebuild as a theory" — reconstruction recovers a spec that rebuilds *a* matching character, not necessarily one that reproduces hand-edits made outside the level-up flow. That caveat is the honest limit, not a hole.
 - **Ledger completeness:** scrubber assumes per-level snapshots exist for levels 1–20; verify the ledger covers retroactive levels for pre-existing characters.
 - **Diff noise:** field-by-field diff of two branches will flood on HP/slots churn — the delta view needs a "meaningful changes" filter (AC, saves, slots, features) before it's usable.
 - **Distribution vs Monte Carlo:** keep single-attack math exact (binomial); reserve MC for multi-round rotations, and cap trials so the GUI never blocks (background executor).
