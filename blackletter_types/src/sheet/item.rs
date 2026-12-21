@@ -38,6 +38,20 @@ pub struct Item {
     /// Whether the item is worn/held in a way that makes its feature's
     /// effects count. Only equipped items contribute to `Modifiers`.
     pub equipped: bool,
+    /// VTT plan Phase 0: the item's properties are not yet known to
+    /// the character. The field is named for the exception so existing
+    /// sheets load identified (serde default false). Identification
+    /// itself is a table-side flow (SRD *Identify*: "you learn its
+    /// properties and how to use them, whether it requires attunement
+    /// to use, and how many charges it has"); the sheet only carries
+    /// the flag and the provenance.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub unidentified: bool,
+    /// How it became known ("identify", "short rest", "trial by
+    /// fire") — free text for the table log; `None` while
+    /// unidentified or for sheets that predate the field.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub identified_by: Option<String>,
 }
 
 impl Default for Item {
@@ -51,6 +65,8 @@ impl Default for Item {
             feature: None,
             to_hit: None,
             equipped: false,
+            unidentified: false,
+            identified_by: None,
         }
     }
 }
@@ -106,6 +122,9 @@ impl Item {
             source: None,
             feature,
             equipped: false,
+            // Corpus-loaded items are known equipment, not loot.
+            unidentified: false,
+            identified_by: None,
         })
     }
 
@@ -185,5 +204,38 @@ impl Item {
         }
 
         self.feature.as_mut().unwrap().effects.push(feature);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn items_predate_the_identification_fields() {
+        // Phase 0 back-compat contract: item JSON saved before
+        // unidentified/identified_by existed loads as IDENTIFIED —
+        // the default must never silently un-know a known item.
+        let item = Item::default();
+        let mut json = serde_json::to_value(&item).expect("item serializes");
+        let obj = json.as_object_mut().expect("item is an object");
+        obj.remove("unidentified");
+        obj.remove("identified_by");
+        let loaded: Item = serde_json::from_value(json).expect("legacy item loads");
+        assert!(!loaded.unidentified);
+        assert_eq!(loaded.identified_by, None);
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn unidentified_round_trips() {
+        let mut item = Item::default();
+        item.unidentified = true;
+        item.identified_by = Some("identify".into());
+        let loaded: Item =
+            serde_json::from_value(serde_json::to_value(&item).unwrap()).unwrap();
+        assert!(loaded.unidentified);
+        assert_eq!(loaded.identified_by.as_deref(), Some("identify"));
     }
 }

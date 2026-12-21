@@ -208,7 +208,7 @@ fn inventory() {
     let c = i.execute(script, None).unwrap();
     assert_eq!(
         c.inventory.0.get("cool item").unwrap(),
-        &Item {
+        &Item { unidentified: false, identified_by: None,
             name: "cool item".to_string(),
             description: "a really cool item".to_string(),
             quantity: 2,
