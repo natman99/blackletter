@@ -1,0 +1,18 @@
+[package]
+name = "blackletter_table"
+version = "0.1.0"
+edition = "2024"
+
+# Headless authoritative table model (VTT plan Phase 1): grid,
+# tokens, zones, the FieldPolicy projection engine, and the weighted
+# 5e pathfinder. No rendering deps.
+
+[dependencies]
+blackletter_types = { workspace = true, features = ["serde"] }
+blackletter_protocol = { path = "../blackletter_protocol" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = "1"

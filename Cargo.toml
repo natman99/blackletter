@@ -4,6 +4,7 @@ members = [
 	"blackletter_cli",
 	"blackletter_dungeon",
 	"blackletter_protocol",
+	"blackletter_table",
 	"blackletter_scripting",
 	"blackletter_types",
 ]

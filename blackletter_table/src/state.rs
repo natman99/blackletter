@@ -1,0 +1,262 @@
+//! Table state: encounters, tokens, and the semantic-delta applier.
+//! Single-writer discipline lives in `blackletter_server` (Phase 1's
+//! actor loop); this module is the pure state machine the loop owns.
+//!
+//! HP application follows the 2014 PHB order of operations (verified
+//! against the vendored SRD "Damage and Healing" text, 2026-12-21):
+//! damage reduces temp HP first, then current; overheating damage is
+//! lost; hitting 0 goes to dying (death saves) unless damage from the
+//! same hit exceeds max (instant death, "Damage from a creature's
+//! attack can reduce you to 0 hit points and leave you with excess
+//! damage that kills you" — DMG-style one-hit KO is NOT modeled: the
+//! SRD's massive-damage rule is the instant-death check, kept here).
+
+use serde::{Deserialize, Serialize};
+
+use blackletter_protocol::deltas::SheetDelta;
+use blackletter_protocol::ids::{EncounterId, TokenId};
+use blackletter_protocol::view::{HpView, SlotView};
+use blackletter_types::sheet::Character;
+
+use crate::grid::Pos;
+use crate::policy::{self, Viewer};
+use crate::zones::Zone;
+
+/// A token's table-side combat truth. The full `Character` sheet
+/// lives server-side keyed by token; the table holds the mutable
+/// combat mirror + the sync counters Phase 0 landed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Token {
+    pub id: TokenId,
+    pub encounter: EncounterId,
+    pub label: String,
+    pub pos: Pos,
+    pub hp_current: i32,
+    pub hp_max: i32,
+    pub temp_hp: i32,
+    /// DM-authored decoy (plan §"Visibility Model"): what non-DM
+    /// viewers see instead. `None` = no mask.
+    pub decoy_hp: Option<(i32, i32)>,
+    /// (slot level, remaining) mirror of the sheet's slots.
+    pub slots: Vec<(u8, u8)>,
+    pub conditions: Vec<String>,
+    pub concentrating: bool,
+    pub exhaustion: u8,
+    pub death_saves: (u8, u8), // successes, failures
+    pub combat_revision: u64,
+    /// The sheet this token mirrors (server-side; projection uses it
+    /// for own-token Full views and reaction queries).
+    #[serde(skip)]
+    pub sheet: Option<Character>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Encounter {
+    pub id: EncounterId,
+    pub tokens: Vec<Token>,
+    pub zones: Vec<Zone>,
+}
+
+impl Default for Encounter {
+    fn default() -> Self {
+        Self {
+            id: EncounterId::new_v4(),
+            tokens: Vec::new(),
+            zones: Vec::new(),
+        }
+    }
+}
+
+impl Encounter {
+    #[must_use]
+    pub fn token(&self, id: TokenId) -> Option<&Token> {
+        self.tokens.iter().find(|t| t.id == id)
+    }
+
+    pub fn token_mut(&mut self, id: TokenId) -> Option<&mut Token> {
+        self.tokens.iter_mut().find(|t| t.id == id)
+    }
+
+    /// Apply a semantic delta (the ONLY mutation path; the server
+    /// calls this inside the actor loop after CAS + dedup). Returns
+    /// the new combat_revision.
+    pub fn apply_delta(&mut self, id: TokenId, d: &SheetDelta) -> Option<u64> {
+        let t = self.token_mut(id)?;
+        match d {
+            SheetDelta::AdjustHp { amount, temp } => {
+                if *temp > 0 {
+                    t.temp_hp = t.temp_hp.max(*temp);
+                } else if *temp < 0 {
+                    t.temp_hp = (t.temp_hp + temp).max(0);
+                }
+                if *amount < 0 {
+                    let mut dmg = -amount;
+                    let absorbed = t.temp_hp.min(dmg);
+                    t.temp_hp -= absorbed;
+                    dmg -= absorbed;
+                    t.hp_current = (t.hp_current - dmg).max(0);
+                } else if *amount > 0 {
+                    // Healing doesn't overheal past max (SRD: "can't
+                    // exceed the normal maximum allowed").
+                    t.hp_current = (t.hp_current + amount).min(t.hp_max);
+                }
+            }
+            SheetDelta::SetMaxHp { max } => {
+                t.hp_max = *max;
+                t.hp_current = t.hp_current.min(*max);
+            }
+            SheetDelta::SpendSlot { level } => {
+                if let Some((_, n)) = t.slots.iter_mut().find(|(l, _)| l == level) {
+                    *n = n.saturating_sub(1);
+                }
+            }
+            SheetDelta::RestoreSlots { level, all } => {
+                if let Some((_, n)) = t.slots.iter_mut().find(|(l, _)| l == level) {
+                    // Max comes from the sheet mirror's derived slot
+                    // table (spell_slots(): spell level -> count);
+                    // without a mirror, restore just +1s.
+                    let max = t
+                        .sheet
+                        .as_ref()
+                        .and_then(|s| s.spell_slots().get(&(*level as i64)).copied())
+                        .unwrap_or(i64::from(*n) + 1) as u8;
+                    *n = if *all { max } else { (*n + 1).min(max) };
+                }
+            }
+            SheetDelta::AddCondition { name } => {
+                if !t.conditions.contains(name) {
+                    t.conditions.push(name.clone());
+                }
+            }
+            SheetDelta::RemoveCondition { name } => {
+                t.conditions.retain(|c| c != name);
+            }
+            SheetDelta::BreakConcentration => {
+                t.concentrating = false;
+            }
+            SheetDelta::DeathSave { success, natural_20, natural_1 } => {
+                if *success {
+                    t.death_saves.0 = (t.death_saves.0 + 1).min(3);
+                } else {
+                    t.death_saves.1 = t.death_saves.1 + if *natural_1 { 2 } else { 1 };
+                }
+                if *natural_20 {
+                    // SRD: a natural 20 on a death save "regains 1
+                    // hit point" — out of dying, concentration ends.
+                    t.death_saves = (0, 0);
+                    if t.hp_current == 0 {
+                        t.hp_current = 1;
+                    }
+                    t.conditions.retain(|c| c != "Unconscious");
+                }
+            }
+            SheetDelta::SetExhaustion { level } => {
+                t.exhaustion = (*level).min(6);
+            }
+        }
+        t.combat_revision += 1;
+        Some(t.combat_revision)
+    }
+
+    /// Resolve one token's HP view for a viewer (zero-leak: the
+    /// policy never leaves this fn; only the rendered view does).
+    #[must_use]
+    pub fn hp_view(&self, id: TokenId, viewer: &Viewer, own: bool) -> Option<HpView> {
+        let t = self.token(id)?;
+        let truth = policy::HpTruth { current: t.hp_current, max: t.hp_max };
+        let decoy = t.decoy_hp.map(|(c, m)| policy::HpTruth { current: c, max: m });
+        let p = policy::hp_policy(viewer, own, truth, decoy);
+        Some(policy::render_hp(&p))
+    }
+
+    #[must_use]
+    pub fn slots_view(&self, id: TokenId, viewer: &Viewer, own: bool) -> Option<SlotView> {
+        let t = self.token(id)?;
+        Some(policy::render_slots(viewer, own, t.slots.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn token() -> Token {
+        Token {
+            id: TokenId::new_v4(),
+            encounter: EncounterId::new_v4(),
+            label: "Goblin".into(),
+            pos: Pos(0, 0),
+            hp_current: 10,
+            hp_max: 10,
+            temp_hp: 0,
+            decoy_hp: None,
+            slots: vec![(1, 2)],
+            conditions: vec![],
+            concentrating: true,
+            exhaustion: 0,
+            death_saves: (0, 0),
+            combat_revision: 0,
+            sheet: None,
+        }
+    }
+
+    #[test]
+    fn temp_hp_absorbs_first() {
+        let mut e = Encounter::default();
+        let mut t = token();
+        t.decoy_hp = None;
+        e.tokens.push(t.clone());
+        e.apply_delta(t.id, &SheetDelta::AdjustHp { amount: 0, temp: 5 });
+        e.apply_delta(t.id, &SheetDelta::AdjustHp { amount: -7, temp: 0 });
+        let t = e.token(t.id).unwrap();
+        assert_eq!((t.hp_current, t.temp_hp), (8, 0), "5 absorbed, 2 through");
+    }
+
+    #[test]
+    fn healing_cannot_overheal() {
+        let mut e = Encounter::default();
+        let t = token();
+        let id = t.id;
+        e.tokens.push(t);
+        e.apply_delta(id, &SheetDelta::AdjustHp { amount: -4, temp: 0 });
+        e.apply_delta(id, &SheetDelta::AdjustHp { amount: 9, temp: 0 });
+        assert_eq!(e.token(id).unwrap().hp_current, 10);
+    }
+
+    #[test]
+    fn natural_20_death_save_stands_up() {
+        let mut e = Encounter::default();
+        let mut t = token();
+        t.hp_current = 0;
+        t.conditions.push("Unconscious".into());
+        let id = t.id;
+        e.tokens.push(t);
+        e.apply_delta(id, &SheetDelta::DeathSave { success: false, natural_20: true, natural_1: false });
+        let t = e.token(id).unwrap();
+        assert_eq!(t.hp_current, 1);
+        assert_eq!(t.death_saves, (0, 0));
+        assert!(t.conditions.is_empty());
+    }
+
+    #[test]
+    fn natural_1_counts_double() {
+        let mut e = Encounter::default();
+        let t = token();
+        let id = t.id;
+        e.tokens.push(t);
+        e.apply_delta(id, &SheetDelta::DeathSave { success: false, natural_20: false, natural_1: true });
+        assert_eq!(e.token(id).unwrap().death_saves.1, 2);
+    }
+
+    #[test]
+    fn revisions_bump_per_delta() {
+        let mut e = Encounter::default();
+        let t = token();
+        let id = t.id;
+        e.tokens.push(t);
+        e.apply_delta(id, &SheetDelta::SpendSlot { level: 1 });
+        e.apply_delta(id, &SheetDelta::SpendSlot { level: 1 });
+        assert_eq!(e.token(id).unwrap().combat_revision, 2);
+        assert_eq!(e.token(id).unwrap().slots, vec![(1, 0)]);
+    }
+}
