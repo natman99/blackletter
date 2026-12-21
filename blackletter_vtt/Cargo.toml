@@ -17,6 +17,10 @@ edition = "2024"
 # (bevy's own recommendation for desktop dev builds; renamed from
 # `dynamic` in the 0.20 feature taxonomy).
 bevy = { version = "0.20.1", features = ["dynamic_linking"] }
+anyhow = "1"
+blackletter_protocol = { path = "../blackletter_protocol" }
+blackletter_table = { path = "../blackletter_table" }
+blackletter_server = { path = "blackletter_server" }
 
 # Bevy's recommended dev profile: dependencies optimized (the engine is
 # where the time goes) while our own code stays unoptimized for fast

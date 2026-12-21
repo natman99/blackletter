@@ -18,22 +18,45 @@ use bevy::{
     winit::WinitSettings,
 };
 
+mod cam;
+mod mirror;
+mod session;
+
 /// The DM cockpit sees layers 0+1; the player window sees layer 0 only.
 /// (`RenderLayers::with` is not const in 0.20.1, so the DM mask is a fn.)
-const TABLE_LAYER: RenderLayers = RenderLayers::layer(0);
+pub const TABLE_LAYER: RenderLayers = RenderLayers::layer(0);
 
 fn dm_layers() -> RenderLayers {
     RenderLayers::layer(0).with(1)
 }
 
 fn main() {
+    let campaign_dir = std::path::Path::new("scratch/vtt-local");
+    let session =
+        session::LocalSession::spawn(campaign_dir).expect("local session actor starts");
     App::new()
         // Event-driven: idle windows cost ~0 CPU (the HDMI-TV / Discord
         // screen-share case runs for hours without a redraw budget).
         .insert_resource(WinitSettings::desktop_app())
         .add_plugins(DefaultPlugins)
-        .add_systems(Startup, spawn_player_window)
-        .add_systems(Update, (name_dm_window, spawn_table).chain().run_if(run_once))
+        .insert_resource(session)
+        .insert_resource(session::LocalTable {
+            encounter: blackletter_protocol::ids::EncounterId::new_v4(),
+        })
+        .insert_resource(cam::TableCamera::default())
+        // spawn_table queries the player window entity: order matters.
+        .add_systems(Startup, (spawn_player_window, spawn_table).chain())
+        .add_systems(
+            Update,
+            (
+                mirror::sync_tokens,
+                mirror::apply_outcomes,
+                cam::camera_input,
+                cam::apply_camera,
+            )
+                .chain(),
+        )
+        .add_systems(Update, name_dm_window.run_if(run_once))
         .run();
 }
 
@@ -84,19 +107,6 @@ fn spawn_table(
         },
         RenderTarget::Window(WindowRef::Entity(player)),
         TABLE_LAYER,
-    ));
-
-    // Shared table content (layer 0): both windows draw this.
-    commands.spawn((
-        Sprite::from_color(Color::srgb(0.10, 0.12, 0.16), Vec2::new(640., 480.)),
-        Transform::from_xyz(0., 0., 0.),
-        TABLE_LAYER,
-    ));
-    // DM-only marker (layer 1): the hidden trap the players never see.
-    commands.spawn((
-        Sprite::from_color(Color::srgb(0.75, 0.35, 0.10), Vec2::new(48., 48.)),
-        Transform::from_xyz(120., 0., 1.),
-        RenderLayers::layer(1),
     ));
 }
 

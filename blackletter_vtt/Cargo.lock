@@ -2105,7 +2105,11 @@ dependencies = [
 name = "blackletter_vtt"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bevy",
+ "blackletter_protocol",
+ "blackletter_server",
+ "blackletter_table",
 ]
 
 [[package]]

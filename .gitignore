@@ -14,3 +14,4 @@ scratch/*
 
 # vendored agent reference clone (upstream: github.com/chrisgliddon/bevy-skills) — not part of the build
 blackletter_vtt/bevy-skills/
+blackletter_vtt/scratch/
