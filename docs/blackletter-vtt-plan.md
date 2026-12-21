@@ -206,10 +206,10 @@ pub enum FieldPolicy<T> {
 
 ### Phase 1: Authoritative Headless Engine (`blackletter_protocol`, `blackletter_table`, `blackletter_server`)
 
-* Define `ClientCommand`, `ServerMessage`, `PlayerProjection`, `RollSpec`, and `RollCard` in `blackletter_protocol`.
-* Implement `TableState`, `Encounter`, `Zone`, `EffectLink`, 5-tier `FieldPolicy` projection engine, weighted 5e A\* pathfinder, and `.dd2vtt`/`.uvtt` parser in `blackletter_table`.
-* Build the single-writer actor loop, `op_id` deduplication, server-owned SQLite WAL event log, atomic JSON exporter, and `Arc<CorpusBundle>` off-loop hot-reloader in `blackletter_server`.
-* **Exit Gate:** `proptest` deterministic simulation suite verifies zero lost updates, zero duplicate ops, zero decoy wire leaks, and exact state reconstruction from WAL replay.
+* **DONE 2026-12-21.** `ClientCommand` (op_id envelope + split-revision CAS), `ServerMessage`/`PlayerProjection` (viewer-resolved; hidden tokens are absence, not a flag), `RollSpec`/`RollMethod`/`RollCard`, and `SheetDelta` semantic deltas (no payload variant can carry a sheet) in `blackletter_protocol`.
+* **DONE 2026-12-21.** `Encounter`/`Token` (the `TableState` mirror; semantic-delta applier with SRD temp-HP order), `Zone` (authored `ZoneTag`s, feet-based coverage), `EffectLink`, the 5-tier `FieldPolicy` projection engine (`policy.rs` — policy never crosses the wire; `Decoy(42)`/`Exact(42)` byte-identity is a test), weighted 5e A* (three diagonal modes, non-stacking difficult terrain, no corner-cutting, Δz), and the `.dd2vtt`/`.uvtt` parser in `blackletter_table`.
+* **DONE 2026-12-21.** Single-writer `TableActor` (dedup ring → CAS → WAL append before apply → apply), bounded per-session `op_id` rings + UNIQUE(op_id) schema dedup, server-owned SQLite WAL event log, atomic `write(.tmp)→fsync→rename→fsync(dir)` JSON exporter, and `Arc<CorpusBundle>` manifest-gated hot-reloader in `blackletter_server` (lives inside the `blackletter_vtt` sibling workspace — cargo requires members under the workspace dir; transport-free core so the sim runs headless).
+* **Exit Gate: DONE 2026-12-21.** `blackletter_server/tests/sim_gate.rs` — three proptest properties: zero lost updates / zero duplicate ops (per-token revision == applied-delta count; replays move nothing), zero decoy wire leaks (parsed-wire numeric compare; the fuzzer caught a substring-check false-positive), exact WAL-replay reconstruction (crash → reopen → re-seed → replay == pre-crash world + seq). Clean at 512 cases.
 
 ### Phase 2: Local Dual-Window Bevy VTT (Discord Stream / TV Playable MVP)
 
