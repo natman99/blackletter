@@ -95,6 +95,11 @@ pub struct FogMaterial {
     pub fog: Handle<Image>,
     #[uniform(2)]
     pub fog_alpha: f32,
+    /// Veil color from the active theme's `fog` token (plan §3.7:
+    /// dark themes near-black, Vellum a warm charcoal so fog edges
+    /// stay unmistakable on paper).
+    #[uniform(3)]
+    pub fog_color: Vec3,
 }
 
 impl Material2d for FogMaterial {
@@ -132,6 +137,7 @@ pub fn spawn_fog(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<FogMaterial>>,
     state: Res<FogState>,
+    theme: Res<crate::theme::ActiveTheme>,
     map: Res<crate::mapload::TableMap>,
 ) {
     let img = images.add(fog_image(&state));
@@ -139,7 +145,12 @@ pub fn spawn_fog(
     if let Some(mut img) = images.get_mut(&img) {
         img.sampler = bevy::image::ImageSampler::nearest();
     }
-    let mat = materials.add(FogMaterial { fog: img.clone(), fog_alpha: 0.92 });
+    let fog_color = crate::theme::rgb_vec3(theme.map_tokens.fog);
+    let mat = materials.add(FogMaterial {
+        fog: img.clone(),
+        fog_alpha: 0.92,
+        fog_color,
+    });
     // The quad covers exactly the fog texture's cell extent, anchored
     // at the fog origin (map cells run origin..origin+size).
     let span_x = map.cells_x as f32 * CELL_PX;

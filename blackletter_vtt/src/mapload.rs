@@ -73,6 +73,7 @@ pub fn load_map(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<grade::BackdropMaterial>>,
     theme: Res<crate::theme::ActiveTheme>,
+    grade_state: Res<grade::GradeState>,
     mut fog: ResMut<FogState>,
     mut table_map: ResMut<TableMap>,
     table: Res<LocalTable>,
@@ -109,8 +110,12 @@ pub fn load_map(
         mapfile::MapFormat::Uvtt => "uvtt",
     });
 
-    // Fog covers the whole map, all fogged.
+    // Fog covers the whole map, all fogged (BLACKLETTER_FOG=clear
+    // starts fully revealed — dev/probe hook only).
     *fog = FogState::all_fogged(imported.cells_x.max(imported.cells_y), Pos(0, 0));
+    if std::env::var("BLACKLETTER_FOG").as_deref() == Ok("clear") {
+        fog.fogged.iter_mut().for_each(|f| *f = false);
+    }
 
     // Backdrop: the image sits beside the .vtt file. Load it
     // directly from disk (the asset server resolves paths against
@@ -151,7 +156,7 @@ pub fn load_map(
         ];
         let material = materials.add(grade::BackdropMaterial {
             map: handle,
-            mode: grade::mode_code(grade::GradeMode::Original),
+            mode: grade::mode_code(grade_state.mode),
             ramp,
         });
         commands.spawn((

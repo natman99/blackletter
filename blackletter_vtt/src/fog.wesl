@@ -7,10 +7,11 @@ import bevy_sprite_render::mesh2d::{vertex_output::VertexOutput, bindings::mesh}
 
 struct FogMaterial {
     fog_alpha: f32,
+    fog_color: vec3<f32>,
 };
 
 // Bind indices match the Rust AsBindGroup derive: texture 0,
-// sampler 1, uniform 2.
+// sampler 1, uniform 2, uniform 3.
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var fog_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var fog_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<uniform> material: FogMaterial;
@@ -22,7 +23,5 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let fogged = textureSample(fog_texture, fog_sampler, in.uv).r;
     // fogged texel = 0 -> full fog; revealed texel = 1 -> clear.
     let alpha = (1.0 - fogged) * material.fog_alpha;
-    // Fog color: near-black with a faint cold tint.
-    let fog_color = vec3<f32>(0.02, 0.03, 0.05);
-    return vec4<f32>(fog_color, alpha);
+    return vec4<f32>(material.fog_color, alpha);
 }

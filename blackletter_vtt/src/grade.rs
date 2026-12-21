@@ -74,6 +74,21 @@ pub struct GradeState {
     pub mode: GradeMode,
 }
 
+impl GradeState {
+    /// Startup mode from `BLACKLETTER_GRADE=original|mute|ink`
+    /// (dev/probe hook: lets headless runs pin a mode for pixel
+    /// diffs; `g` still cycles at runtime).
+    #[must_use]
+    pub fn from_env() -> Self {
+        let mode = match std::env::var("BLACKLETTER_GRADE").ok().as_deref() {
+            Some("mute") => GradeMode::TacticalMute,
+            Some("ink") => GradeMode::InkPlate,
+            _ => GradeMode::Original,
+        };
+        Self { mode }
+    }
+}
+
 /// `g` cycles Original -> Tactical Mute -> Ink Plate and pushes the
 /// new mode onto every backdrop material (change-gated by the key).
 pub fn grade_toggle(

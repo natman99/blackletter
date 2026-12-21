@@ -10,6 +10,12 @@ use blackletter_theme::{MapTokens, Palette};
 
 use crate::grade::{self, BackdropMaterial};
 
+/// Theme token -> shader uniform color (sRGB channels, 0..1).
+#[must_use]
+pub fn rgb_vec3(c: blackletter_theme::Rgb) -> Vec3 {
+    Vec3::new(f32::from(c.0) / 255.0, f32::from(c.1) / 255.0, f32::from(c.2) / 255.0)
+}
+
 /// Named palette pair in effect for this scene.
 #[derive(Resource, Debug, Clone)]
 pub struct ActiveTheme {
@@ -26,7 +32,9 @@ pub fn theme_cycle(
     keys: Res<ButtonInput<KeyCode>>,
     mut theme: ResMut<ActiveTheme>,
     mut materials: ResMut<Assets<BackdropMaterial>>,
+    mut fog_materials: ResMut<Assets<crate::fog::FogMaterial>>,
     backdrops: Query<&MeshMaterial2d<BackdropMaterial>>,
+    fogs: Query<&MeshMaterial2d<crate::fog::FogMaterial>>,
 ) {
     if *mode != crate::input::InputMode::Table || !keys.just_pressed(KeyCode::KeyT) {
         return;
@@ -40,6 +48,12 @@ pub fn theme_cycle(
     for mat in backdrops.iter() {
         if let Some(mut m) = materials.get_mut(mat) {
             m.ramp = ramp;
+        }
+    }
+    let fog_color = rgb_vec3(theme.map_tokens.fog);
+    for mat in fogs.iter() {
+        if let Some(mut m) = fog_materials.get_mut(mat) {
+            m.fog_color = fog_color;
         }
     }
     bevy::log::info!("theme: {}", theme.name);
