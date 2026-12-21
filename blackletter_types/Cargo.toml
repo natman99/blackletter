@@ -5,6 +5,9 @@ edition = "2024"
 
 [dependencies]
 anyhow = { workspace = true }
+# VTT plan Phase 0: corpus pack manifest hashing (CorpusManifest,
+# plan §3.5). Content-addressed, non-cryptographic-speed class.
+blake3 = "1.5"
 enumflags2 = { version = "0.7.12", features = ["serde"] }
 rand = { workspace = true }
 regex = "1.12.3"

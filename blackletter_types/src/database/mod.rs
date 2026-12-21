@@ -10,6 +10,8 @@ pub mod condition;
 pub mod corpus;
 pub mod feat;
 pub mod feature;
+/// Content-addressed corpus pack manifests (VTT plan Phase 0).
+pub mod manifest;
 #[cfg(feature = "serde")]
 pub mod item;
 #[cfg(feature = "serde")]
