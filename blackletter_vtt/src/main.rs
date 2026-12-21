@@ -114,10 +114,14 @@ fn main() {
                 theme::theme_cycle,
                 chrome::retheme_chrome,
                 chrome::sync_tray,
-                // After apply_camera: rails read this frame's view.
-                chrome::sync_rails.after(crate::cam::apply_camera),
                 cam::camera_input,
                 cam::apply_camera,
+                // Last in the chain: rails read this frame's view.
+                // (The .chain() ordering supplies the edge — an
+                // explicit .after() inside a chain contradicts the
+                // chain's own set relationships and panics the
+                // schedule at init.)
+                chrome::sync_rails,
             )
                 .chain(),
         )
