@@ -50,6 +50,43 @@ pub struct Token {
     pub sheet: Option<Character>,
 }
 
+impl Token {
+    /// The undoable slice (plan §universal undo): snapshot before a
+    /// mutation, restore on undo. Exact snapshots, not inverted
+    /// deltas — temp-HP absorption is not invertible by negation.
+    #[must_use]
+    pub fn snapshot(&self) -> blackletter_protocol::commands::TokenSnapshot {
+        blackletter_protocol::commands::TokenSnapshot {
+            pos: (self.pos.0, self.pos.1),
+            hp_current: self.hp_current,
+            hp_max: self.hp_max,
+            temp_hp: self.temp_hp,
+            decoy_hp: self.decoy_hp,
+            slots: self.slots.clone(),
+            conditions: self.conditions.clone(),
+            concentrating: self.concentrating,
+            exhaustion: self.exhaustion,
+            death_saves: self.death_saves,
+        }
+    }
+
+    /// Restore the undoable slice (bumps `combat_revision`: undo is a
+    /// mutation, and CAS watchers must see it).
+    pub fn restore(&mut self, s: &blackletter_protocol::commands::TokenSnapshot) {
+        self.pos = Pos(s.pos.0, s.pos.1);
+        self.hp_current = s.hp_current;
+        self.hp_max = s.hp_max;
+        self.temp_hp = s.temp_hp;
+        self.decoy_hp = s.decoy_hp;
+        self.slots = s.slots.clone();
+        self.conditions = s.conditions.clone();
+        self.concentrating = s.concentrating;
+        self.exhaustion = s.exhaustion;
+        self.death_saves = s.death_saves;
+        self.combat_revision += 1;
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Encounter {
     pub id: EncounterId,

@@ -67,6 +67,11 @@ pub struct TableActor {
     /// One ring per session (plan's per-session buffer).
     rings: std::collections::HashMap<SessionId, DedupRing>,
     ring_capacity: usize,
+    /// Universal undo (plan §"server-backed undo stack (`u`)"): the
+    /// pre-mutation snapshot of every undoable command, newest last.
+    /// Exact snapshots, not inverted deltas (temp-HP absorption is
+    /// not invertible by negation).
+    undo_stack: Vec<(TokenId, blackletter_protocol::commands::TokenSnapshot)>,
 }
 
 /// Outcome of handling one command: what to broadcast (already
@@ -91,6 +96,7 @@ impl TableActor {
             seq,
             rings: std::collections::HashMap::new(),
             ring_capacity,
+            undo_stack: Vec::new(),
         }
     }
 
@@ -119,8 +125,83 @@ impl TableActor {
                 let enc = self.find_token_encounter(*token);
                 (enc, Some(*token))
             }
+            // Undo/Ping are table-wide: resolve to any encounter is
+            // wrong; they bypass the token-subject path.
+            CommandPayload::Undo {} | CommandPayload::Ping { .. } => (None, None),
+            CommandPayload::UndoState { token, .. } => {
+                let enc = self.find_token_encounter(*token);
+                (enc, Some(*token))
+            }
             _ => (None, None),
         };
+        // Undo/Ping have no token subject: handle them before the
+        // encounter gate.
+        match &cmd.payload {
+            CommandPayload::Ping { cell } => {
+                let seq = match wal::append(&self.log, cmd) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return Outcome::Rejected {
+                            kind: RejectKind::UnknownId,
+                            reason: format!("event log write failed: {e}"),
+                        };
+                    }
+                };
+                self.seq = seq;
+                return Outcome::Applied {
+                    seq,
+                    bodies: vec![
+                        MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                        MessageBody::Pinged { cell: *cell },
+                    ],
+                };
+            }
+            CommandPayload::Undo {} => {
+                let Some((token, prev)) = self.undo_stack.pop() else {
+                    return Outcome::Rejected {
+                        kind: RejectKind::UnknownId,
+                        reason: "nothing to undo".into(),
+                    };
+                };
+                // The restore is itself a logged command (replay sees
+                // it), with a fresh op_id so it dedups independently.
+                let restore = ClientCommand {
+                    op_id: OpId::new_v4(),
+                    expected_build_revision: None,
+                    expected_combat_revision: None,
+                    payload: CommandPayload::UndoState {
+                        token,
+                        prev: Box::new(prev.clone()),
+                    },
+                };
+                let seq = match wal::append(&self.log, &restore) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        // Put the snapshot back: the undo did not happen.
+                        self.undo_stack.push((token, prev));
+                        return Outcome::Rejected {
+                            kind: RejectKind::UnknownId,
+                            reason: format!("event log write failed: {e}"),
+                        };
+                    }
+                };
+                self.seq = seq;
+                for enc in self.world.encounters.values_mut() {
+                    if let Some(t) = enc.token_mut(token) {
+                        t.restore(&prev);
+                        break;
+                    }
+                }
+                return Outcome::Applied {
+                    seq,
+                    bodies: vec![
+                        MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                        MessageBody::Undone { op_id: cmd.op_id, token },
+                    ],
+                };
+            }
+            _ => {}
+        }
         let Some(encounter_id) = encounter else {
             return Outcome::Rejected {
                 kind: RejectKind::UnknownId,
@@ -157,9 +238,31 @@ impl TableActor {
             }
         };
         self.seq = seq;
-        // 5. Apply to the world.
+        // 5. Apply to the world. Undo restores are NOT themselves
+        // undoable (undoing an undo would loop the stack).
+        if !matches!(cmd.payload, CommandPayload::UndoState { .. }) {
+            if let Some(t) = token {
+                // Snapshot first (ends the world borrow), then push.
+                let snap = self
+                    .world
+                    .encounters
+                    .get(&encounter_id)
+                    .and_then(|e| e.token(t))
+                    .map(|t| t.snapshot());
+                if let Some(snap) = snap {
+                    self.undo_stack.push((t, snap));
+                }
+            }
+        }
         let enc = self.world.encounters.get_mut(&encounter_id).expect("just found");
         let bodies = match &cmd.payload {
+            CommandPayload::UndoState { token, prev } => {
+                enc.token_mut(*token).expect("found above").restore(prev);
+                vec![
+                    MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                    MessageBody::Undone { op_id: cmd.op_id, token: *token },
+                ]
+            }
             CommandPayload::ApplySheetDelta { token, delta } => {
                 match enc.apply_delta(*token, delta) {
                     Some(_rev) => vec![MessageBody::Applied { op_id: cmd.op_id, duplicate: false }],
@@ -234,14 +337,38 @@ impl TableActor {
         for ev in events {
             // Replay bypasses dedup/CAS (the log is the truth; those
             // gates already passed once) and re-applies directly.
-            if let CommandPayload::ApplySheetDelta { token, delta } = &ev.command.payload {
-                for enc in self.world.encounters.values_mut() {
-                    if enc.token(*token).is_some() {
-                        enc.apply_delta(*token, delta);
-                        applied += 1;
-                        break;
+            // Undo restores replay too: the log is the truth, and
+            // replaying the original + its restore lands the same
+            // final state as the live run did.
+            match &ev.command.payload {
+                CommandPayload::ApplySheetDelta { token, delta } => {
+                    for enc in self.world.encounters.values_mut() {
+                        if enc.token(*token).is_some() {
+                            enc.apply_delta(*token, delta);
+                            applied += 1;
+                            break;
+                        }
                     }
                 }
+                CommandPayload::MoveToken { token, to } => {
+                    for enc in self.world.encounters.values_mut() {
+                        if let Some(t) = enc.token_mut(*token) {
+                            t.pos = blackletter_table::grid::Pos(to.0, to.1);
+                            applied += 1;
+                            break;
+                        }
+                    }
+                }
+                CommandPayload::UndoState { token, prev } => {
+                    for enc in self.world.encounters.values_mut() {
+                        if let Some(t) = enc.token_mut(*token) {
+                            t.restore(prev);
+                            applied += 1;
+                            break;
+                        }
+                    }
+                }
+                _ => {}
             }
             // Tokens/encounters must be re-seeded by the caller's
             // snapshot + log; the sim suite seeds them identically.
@@ -378,6 +505,99 @@ mod tests {
         let t = a2.world.encounters[&enc].token(token).unwrap();
         assert_eq!(t.hp_current, 5, "replay reconstructs exact state");
         assert_eq!(t.combat_revision, 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn seed_actor(dir: &std::path::Path) -> (TableActor, SessionId, EncounterId, TokenId) {
+        std::fs::create_dir_all(dir).unwrap();
+        let conn = wal::open(&dir.join("events.db")).unwrap();
+        let mut a = TableActor::new(conn, 8);
+        let (session, enc, token) = (SessionId::new_v4(), EncounterId::new_v4(), TokenId::new_v4());
+        a.world.encounters.entry(enc).or_default().tokens.push(Token {
+            id: token,
+            encounter: enc,
+            label: "T".into(),
+            pos: blackletter_table::grid::Pos(0, 0),
+            hp_current: 10,
+            hp_max: 10,
+            temp_hp: 0,
+            decoy_hp: None,
+            slots: vec![],
+            conditions: vec![],
+            concentrating: false,
+            exhaustion: 0,
+            death_saves: (0, 0),
+            combat_revision: 0,
+            sheet: None,
+        });
+        (a, session, enc, token)
+    }
+
+    #[test]
+    fn undo_restores_exact_pre_mutation_state() {
+        let dir = std::env::temp_dir().join(format!("bl-undo-{}", OpId::new_v4()));
+        let (mut a, session, _enc, token) = seed_actor(&dir);
+        // Damage with temp HP: 5 dmg vs 3 temp + 10 current ->
+        // temp absorbs 3, current drops to 8. Negating the delta
+        // (+5) would give 13 — wrong. The snapshot restores exactly.
+        let dmg = ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            payload: CommandPayload::ApplySheetDelta {
+                token,
+                delta: SheetDelta::AdjustHp { amount: -5, temp: 3 },
+            },
+        };
+        assert!(matches!(a.handle(session, &dmg), Outcome::Applied { .. }));
+        {
+            let t = a.world.encounters.values().next().unwrap().token(token).unwrap();
+            assert_eq!((t.hp_current, t.temp_hp), (8, 0));
+        }
+        let undo = ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            payload: CommandPayload::Undo {},
+        };
+        assert!(matches!(a.handle(session, &undo), Outcome::Applied { .. }));
+        let t = a.world.encounters.values().next().unwrap().token(token).unwrap();
+        assert_eq!((t.hp_current, t.temp_hp), (10, 0), "exact snapshot restore");
+        // Undo with an empty stack rejects.
+        let undo2 = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, payload: CommandPayload::Undo {} };
+        assert!(matches!(a.handle(session, &undo2), Outcome::Rejected { .. }));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn replay_reapplies_moves_and_undo_restores() {
+        let dir = std::env::temp_dir().join(format!("bl-replay-{}", OpId::new_v4()));
+        let (mut a, session, enc, token) = seed_actor(&dir);
+        let mv = ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            payload: CommandPayload::MoveToken { token, to: (4, 2) },
+        };
+        assert!(matches!(a.handle(session, &mv), Outcome::Applied { .. }));
+        let undo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, payload: CommandPayload::Undo {} };
+        assert!(matches!(a.handle(session, &undo), Outcome::Applied { .. }));
+        // Live state: back at (0,0) via undo.
+        assert_eq!(a.world.encounters[&enc].token(token).unwrap().pos, blackletter_table::grid::Pos(0, 0));
+        // Fresh actor on the same log: move + UndoState replay to the
+        // same final state.
+        let conn = wal::open(&dir.join("events.db")).unwrap();
+        let mut a2 = TableActor::new(conn, 8);
+        a2.world.encounters.entry(enc).or_default().tokens.push(Token {
+            id: token, encounter: enc, label: "T".into(),
+            pos: blackletter_table::grid::Pos(0, 0),
+            hp_current: 10, hp_max: 10, temp_hp: 0, decoy_hp: None,
+            slots: vec![], conditions: vec![], concentrating: false,
+            exhaustion: 0, death_saves: (0, 0), combat_revision: 0, sheet: None,
+        });
+        a2.replay().unwrap();
+        assert_eq!(a2.world.encounters[&enc].token(token).unwrap().pos, blackletter_table::grid::Pos(0, 0),
+            "replay: move then restore lands the live state");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

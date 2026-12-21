@@ -70,8 +70,9 @@ pub fn sync_tokens(
 /// layer 1 entities).
 pub fn apply_outcomes(
     session: Res<crate::session::LocalSession>,
+    time: Res<Time>,
     mut q: Query<(&TokenView, &mut Transform)>,
-    commands: Commands,
+    mut commands: Commands,
 ) {
     for out in session.drain() {
         let _ = (out.seq, &out.outcome); // future toasts key on seq+outcome
@@ -84,6 +85,19 @@ pub fn apply_outcomes(
                         }
                     }
                 }
+                blackletter_protocol::messages::MessageBody::Pinged { cell } => {
+                    commands.spawn((
+                        Sprite::from_color(
+                            Color::srgba(0.95, 0.85, 0.30, 0.9),
+                            Vec2::splat(CELL_PX * 0.5),
+                        ),
+                        Transform::from_translation(
+                            cell_to_world(Pos(cell.0, cell.1)) + Vec3::Z,
+                        ),
+                        Ping { born: time.elapsed_secs() },
+                        crate::TABLE_LAYER,
+                    ));
+                }
                 blackletter_protocol::messages::MessageBody::Rejected { op_id, kind, reason } => {
                     // The cockpit's rejection toast (DM layer 1): the
                     // player window never sees rejections for commands
@@ -94,5 +108,31 @@ pub fn apply_outcomes(
                 _ => {}
             }
         }
+    }
+}
+
+/// A ping ring: spawned on `Pinged`, fades over ~1.5s, then despawns.
+/// TABLE_LAYER: both windows see it (attention is shared).
+#[derive(Component)]
+pub struct Ping {
+    pub born: f32,
+}
+
+/// Render ping rings from outcome bodies + age them out.
+pub fn ping_visuals(
+    time: Res<Time>,
+    mut commands: Commands,
+    mut pings: Query<(Entity, &mut Ping, &mut Sprite, &mut Transform)>,
+) {
+    for (e, p, mut s, mut t) in pings.iter_mut() {
+        let age = time.elapsed_secs() - p.born;
+        if age > 1.5 {
+            commands.entity(e).despawn();
+            continue;
+        }
+        // Expanding, fading ring.
+        let k = age / 1.5;
+        s.color.set_alpha(0.9 * (1.0 - k));
+        t.scale = Vec3::splat(1.0 + k * 2.5);
     }
 }

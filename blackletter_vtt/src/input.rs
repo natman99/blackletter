@@ -309,3 +309,60 @@ mod tests {
         assert!(cost <= 15, "A* routes around the difficult cell: {cost}");
     }
 }
+
+/// `u` = universal undo (sends the Undo command; the actor pops its
+/// stack). `c` = camera pull: center the shared view on the selected
+/// token (the DM's hand on the shared camera — both windows move).
+pub fn undo_and_pull(
+    mode: Res<InputMode>,
+    keys: Res<ButtonInput<KeyCode>>,
+    selection: Res<Selection>,
+    tokens: Query<(&crate::mirror::TokenView, &Transform)>,
+    session: Res<LocalSession>,
+    mut cam: ResMut<crate::cam::TableCamera>,
+) {
+    if *mode != InputMode::Table {
+        return;
+    }
+    if keys.just_pressed(KeyCode::KeyU) {
+        session.send(crate::session::SessionIn::Command(
+            session.dm_session,
+            ClientCommand {
+                op_id: blackletter_protocol::ids::OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                payload: CommandPayload::Undo {},
+            },
+        ));
+    }
+    if keys.just_pressed(KeyCode::KeyC) {
+        if let Some(sel) = selection.token {
+            if let Some((_, t)) = tokens.iter().find(|(v, _)| v.id == sel) {
+                cam.center = Vec2::new(t.translation.x, t.translation.y);
+            }
+        }
+    }
+}
+
+/// `x` pings the hovered cell (attention ring for both windows).
+pub fn ping_key(
+    mode: Res<InputMode>,
+    keys: Res<ButtonInput<KeyCode>>,
+    preview: Res<MovePreview>,
+    session: Res<LocalSession>,
+) {
+    if *mode != InputMode::Table || !keys.just_pressed(KeyCode::KeyX) {
+        return;
+    }
+    if let Some(cell) = preview.hover {
+        session.send(crate::session::SessionIn::Command(
+            session.dm_session,
+            ClientCommand {
+                op_id: blackletter_protocol::ids::OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                payload: CommandPayload::Ping { cell: (cell.0, cell.1) },
+            },
+        ));
+    }
+}

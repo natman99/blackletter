@@ -77,6 +77,42 @@ pub enum CommandPayload {
         #[serde(default)]
         whisper_to: Vec<crate::ids::SessionId>,
     },
+    // --- universal undo (plan: "every state mutation is an atomic
+    // command on a server-backed undo stack (`u`)") ---
+    /// Undo the last undoable mutation. The client asks; the actor
+    /// answers with an `UndoState` row (below) carrying the exact
+    /// prior snapshot, so WAL replay reconstructs undo without
+    /// inverting deltas (temp-HP absorption is not invertible by
+    /// negation — snapshots are exact).
+    Undo {},
+    /// Server-appended (never client-sent): restore this token to
+    /// `prev`. Lives in the log so replay sees the restore.
+    UndoState {
+        token: crate::ids::TokenId,
+        prev: Box<TokenSnapshot>,
+    },
+    /// Ephemeral attention ring at a grid cell (plan §"tile Pings").
+    Ping {
+        cell: (i32, i32),
+    },
+}
+
+/// The undoable slice of a token (everything the table mutates
+/// except the sheet mirror). Mirrors `blackletter_table::state::Token`
+/// fields; the table crate converts both ways (protocol stays
+/// dependency-free of the table crate).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TokenSnapshot {
+    pub pos: (i32, i32),
+    pub hp_current: i32,
+    pub hp_max: i32,
+    pub temp_hp: i32,
+    pub decoy_hp: Option<(i32, i32)>,
+    pub slots: Vec<(u8, u8)>,
+    pub conditions: Vec<String>,
+    pub concentrating: bool,
+    pub exhaustion: u8,
+    pub death_saves: (u8, u8),
 }
 
 /// Zone geometry: circles/squares in grid cells, centered or anchored.
@@ -126,6 +162,9 @@ mod tests {
             "place-zone",
             "end-zone",
             "say",
+            "undo",
+            "undo-state",
+            "ping",
         ];
         let payloads = [
             CommandPayload::MoveToken { token: TokenId::new_v4(), to: (1, 1) },
@@ -154,6 +193,23 @@ mod tests {
             },
             CommandPayload::EndZone { zone: ZoneId::new_v4() },
             CommandPayload::Say { text: "hi".into(), whisper_to: vec![] },
+            CommandPayload::Undo {},
+            CommandPayload::UndoState {
+                token: TokenId::new_v4(),
+                prev: Box::new(crate::commands::TokenSnapshot {
+                    pos: (0, 0),
+                    hp_current: 10,
+                    hp_max: 10,
+                    temp_hp: 0,
+                    decoy_hp: None,
+                    slots: vec![(1, 4)],
+                    conditions: vec![],
+                    concentrating: false,
+                    exhaustion: 0,
+                    death_saves: (0, 0),
+                }),
+            },
+            CommandPayload::Ping { cell: (3, 4) },
         ];
         for (tag, p) in tags.iter().zip(payloads) {
             let v: serde_json::Value = serde_json::to_value(&p).unwrap();

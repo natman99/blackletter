@@ -86,6 +86,17 @@ pub enum MessageBody {
         /// was addressed to them; PublicScreen never receives these).
         whisper: bool,
     },
+    /// An undo landed: the token was restored to its prior snapshot
+    /// (the client re-reads the token from the resulting state; the
+    /// body exists so viewers can animate/annotate).
+    Undone {
+        op_id: OpId,
+        token: TokenId,
+    },
+    /// Ephemeral attention ring at a grid cell (plan §"tile Pings").
+    Pinged {
+        cell: (i32, i32),
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
