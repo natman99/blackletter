@@ -1,0 +1,15 @@
+[package]
+name = "blackletter_protocol"
+version = "0.1.0"
+edition = "2024"
+
+# Headless wire types (VTT plan Phase 1): no rendering deps, no Bevy.
+# The wire format is serde JSON over WS; IDs are UUIDs per the plan's
+# ID strategy (table-side refs are UUIDs, corpus lookups keep slugs).
+
+[dependencies]
+serde = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

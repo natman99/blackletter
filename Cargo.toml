@@ -3,6 +3,7 @@ members = [
 	"blackletter",
 	"blackletter_cli",
 	"blackletter_dungeon",
+	"blackletter_protocol",
 	"blackletter_scripting",
 	"blackletter_types",
 ]
@@ -41,3 +42,4 @@ serde = { version = "1.0.228", features = ["derive"] }
 # in sorted order).
 serde_json = { version = "1.0.151", features = ["preserve_order"] }
 thiserror = "2.0.18"
+uuid = { version = "1.29", features = ["v4", "serde"] }

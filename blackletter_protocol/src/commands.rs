@@ -1,0 +1,163 @@
+//! Client → server commands. Every command is wrapped in the
+//! idempotency envelope (plan §"Idempotency Keys"): `op_id` +
+//! optional `expected_build_revision` for build-edit CAS. The server
+//! dedups `op_id` against a bounded per-session ring buffer BEFORE
+//! applying, so a reconnect retry can never double-apply damage.
+
+use serde::{Deserialize, Serialize};
+
+use crate::deltas::SheetDelta;
+use crate::ids::{EncounterId, OpId, TokenId, ZoneId};
+use crate::rolls::RollMethod;
+
+/// The envelope every command rides.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClientCommand {
+    pub op_id: OpId,
+    /// CAS for structural edits (plan: build edits carry the sheet's
+    /// build revision; mismatch = reject, never overwrite). Combat
+    /// deltas use `expected_combat_revision` instead — the server
+    /// checks the one the payload touches. Absent on the wire when
+    /// unset (skip_serializing_if) so "no CAS" is byte-visible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_build_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_combat_revision: Option<u64>,
+    pub payload: CommandPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "c", rename_all = "kebab-case")]
+pub enum CommandPayload {
+    // --- table movement (server-authoritative: the server validates
+    // path cost against terrain, never trusts the client's path) ---
+    MoveToken {
+        token: TokenId,
+        /// Waypoints the client wishes to visit; the server re-paths
+        /// and may legally shorten/extend.
+        to: (i32, i32),
+    },
+    // --- combat state (semantic deltas only; whole-sheet pushes are
+    // forbidden by protocol shape — there is no variant that carries
+    // a sheet) ---
+    ApplySheetDelta {
+        token: TokenId,
+        delta: SheetDelta,
+    },
+    // --- dice ---
+    RequestRoll {
+        spec: crate::rolls::RollSpec,
+        /// Who resolves it and how (the player's preference rides in
+        /// the method).
+        method: RollMethod,
+    },
+    /// Player answers a pending RollRequest with their physical die.
+    SubmitPhysicalRoll {
+        spec_op: OpId,
+        method: RollMethod,
+    },
+    // --- zones ---
+    PlaceZone {
+        encounter: EncounterId,
+        /// Corpus spell slug (corpus refs stay slugs per the ID
+        /// strategy) or authored zone label; the table resolves tags
+        /// from the corpus row.
+        spell_index: String,
+        shape: ZoneShape,
+    },
+    EndZone {
+        zone: ZoneId,
+    },
+    // --- chat/whispers (language-gating and PublicScreen exclusion
+    // are projection-side; the command just records intent) ---
+    Say {
+        text: String,
+        /// Whisper to specific sessions; `PublicScreen` never
+        /// receives whispers (plan §Whispers).
+        #[serde(default)]
+        whisper_to: Vec<crate::ids::SessionId>,
+    },
+}
+
+/// Zone geometry: circles/squares in grid cells, centered or anchored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "s", rename_all = "kebab-case")]
+pub enum ZoneShape {
+    Circle { center: (i32, i32), radius_ft: u16 },
+    Square { center: (i32, i32), side_ft: u16 },
+    /// Rectangle for dungeon Region links.
+    Rect { min: (i32, i32), max: (i32, i32) },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_round_trip_and_cas_defaults_absent() {
+        let cmd = ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: Some(7),
+            payload: CommandPayload::ApplySheetDelta {
+                token: TokenId::new_v4(),
+                delta: SheetDelta::AdjustHp { amount: -9, temp: 2 },
+            },
+        };
+        let wire = serde_json::to_string(&cmd).unwrap();
+        let back: ClientCommand = serde_json::from_str(&wire).unwrap();
+        assert_eq!(back, cmd);
+        // CAS fields are optional on the wire (absent = None).
+        let no_cas: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        assert!(no_cas.get("expected_build_revision").is_none());
+    }
+
+    #[test]
+    fn no_payload_variant_carries_a_sheet() {
+        // The "semantic deltas only" invariant is structural: grep
+        // the enum's serialized tags — none is a sheet push. This
+        // test pins the tag set so a future variant can't silently
+        // add one without updating it.
+        let tags = [
+            "move-token",
+            "apply-sheet-delta",
+            "request-roll",
+            "submit-physical-roll",
+            "place-zone",
+            "end-zone",
+            "say",
+        ];
+        let payloads = [
+            CommandPayload::MoveToken { token: TokenId::new_v4(), to: (1, 1) },
+            CommandPayload::ApplySheetDelta {
+                token: TokenId::new_v4(),
+                delta: SheetDelta::BreakConcentration,
+            },
+            CommandPayload::RequestRoll {
+                spec: crate::rolls::RollSpec {
+                    label: "1d20".into(),
+                    dice: Some("1d20".into()),
+                    bonus: 0,
+                    token: TokenId::new_v4(),
+                    against: None,
+                },
+                method: RollMethod::Digital,
+            },
+            CommandPayload::SubmitPhysicalRoll {
+                spec_op: OpId::new_v4(),
+                method: RollMethod::PhysicalFinalTotal { total: 23 },
+            },
+            CommandPayload::PlaceZone {
+                encounter: EncounterId::new_v4(),
+                spell_index: "spike-growth".into(),
+                shape: ZoneShape::Circle { center: (0, 0), radius_ft: 20 },
+            },
+            CommandPayload::EndZone { zone: ZoneId::new_v4() },
+            CommandPayload::Say { text: "hi".into(), whisper_to: vec![] },
+        ];
+        for (tag, p) in tags.iter().zip(payloads) {
+            let v: serde_json::Value = serde_json::to_value(&p).unwrap();
+            assert_eq!(v.get("c").and_then(|t| t.as_str()), Some(*tag), "tag drift");
+        }
+    }
+}

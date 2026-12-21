@@ -1,0 +1,167 @@
+//! Server → client messages. The client is a projection consumer:
+//! the server sends *viewer-resolved* state (views, cards, deltas),
+//! never raw TableState. `PlayerProjection` is the per-viewer snapshot
+//! a client renders on connect/reconnect; after that, incremental
+//! broadcasts.
+
+use serde::{Deserialize, Serialize};
+
+use crate::ids::{EncounterId, OpId, SessionId, TokenId, ZoneId};
+use crate::rolls::RollCard;
+use crate::view::{HpView, SlotView};
+
+/// What a client receives. `seq` lets a reconnecting client ask for
+/// everything after its last seen seq (the WAL's replay tail).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ServerMessage {
+    pub seq: u64,
+    pub body: MessageBody,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "m", rename_all = "kebab-case")]
+pub enum MessageBody {
+    /// First message on a session: the viewer's own identity + full
+    /// projection snapshot.
+    Welcome(Welcome),
+    /// Ack of an applied command (dedup: a replayed op_id acks with
+    /// `duplicate: true` and no state change).
+    Applied {
+        op_id: OpId,
+        #[serde(default)]
+        duplicate: bool,
+    },
+    /// Rejected command: CAS mismatch, illegal move, dedup window
+    /// miss with stale revision, etc. Reason is human text — the
+    /// client shows it; logic keys off `kind`.
+    Rejected {
+        op_id: OpId,
+        kind: RejectKind,
+        reason: String,
+    },
+    /// Per-token HP view *as this viewer may see it* (zero-leak:
+    /// already policy-resolved server-side).
+    TokenHp {
+        token: TokenId,
+        hp: HpView,
+    },
+    TokenSlots {
+        token: TokenId,
+        slots: SlotView,
+    },
+    /// Token placement/movement the viewer may see (hidden tokens are
+    /// simply absent from a PublicScreen projection — absence, not a
+    /// "hidden" flag).
+    TokenPlaced {
+        token: TokenId,
+        encounter: EncounterId,
+        pos: (i32, i32),
+        label: String,
+    },
+    TokenMoved {
+        token: TokenId,
+        from: (i32, i32),
+        to: (i32, i32),
+    },
+    TokenRemoved {
+        token: TokenId,
+    },
+    ZonePlaced {
+        zone: ZoneId,
+        encounter: EncounterId,
+        label: String,
+        shape: crate::commands::ZoneShape,
+        /// Zone tags the viewer may see (a Hidden zone is invisible
+        /// to players until detected — the row simply isn't sent).
+        tags: Vec<String>,
+    },
+    ZoneEnded {
+        zone: ZoneId,
+    },
+    Roll(RollCard),
+    Chat {
+        from: String,
+        text: String,
+        /// True when this viewer is a whisper recipient (the message
+        /// was addressed to them; PublicScreen never receives these).
+        whisper: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Welcome {
+    pub session: SessionId,
+    pub seq: u64,
+    /// Everything this viewer may currently see, resolved.
+    pub projection: PlayerProjection,
+}
+
+/// The per-viewer snapshot (plan Phase 1: `PlayerProjection`). The
+/// projection engine builds one per viewer role; a reconnecting
+/// client gets a fresh one plus the WAL tail after `seq`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PlayerProjection {
+    pub tokens: Vec<ProjectionToken>,
+    pub zones: Vec<ProjectionZone>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectionToken {
+    pub token: TokenId,
+    pub encounter: EncounterId,
+    pub pos: (i32, i32),
+    pub label: String,
+    pub hp: HpView,
+    pub slots: SlotView,
+    /// Condition names visible to this viewer.
+    pub conditions: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectionZone {
+    pub zone: ZoneId,
+    pub encounter: EncounterId,
+    pub label: String,
+    pub shape: crate::commands::ZoneShape,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RejectKind {
+    /// CAS mismatch: expected revision != current.
+    StaleRevision,
+    /// op_id seen before (inside the dedup ring): no double-apply.
+    Duplicate,
+    /// Server re-pathed or refused the move (terrain, occupancy).
+    IllegalMove,
+    /// Viewer lacks permission for the command's subject.
+    NotPermitted,
+    /// Payload references an unknown id (token/zone/encounter).
+    UnknownId,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projection_round_trips_and_defaults_empty() {
+        let w = Welcome {
+            session: SessionId::new_v4(),
+            seq: 41,
+            projection: PlayerProjection::default(),
+        };
+        let msg = ServerMessage { seq: 42, body: MessageBody::Welcome(w) };
+        let wire = serde_json::to_string(&msg).unwrap();
+        let back: ServerMessage = serde_json::from_str(&wire).unwrap();
+        assert_eq!(back, msg);
+        match &msg.body {
+            MessageBody::Welcome(w) => {
+                assert!(w.projection.tokens.is_empty());
+                assert!(w.projection.zones.is_empty());
+            }
+            _ => panic!("expected welcome"),
+        }
+    }
+}
