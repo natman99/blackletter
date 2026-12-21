@@ -1,15 +1,16 @@
-//! Camera control. Both windows view the same table through their own
-//! camera; a shared `TableCamera` resource (center + zoom) is the
-//! DM's hand on the shared view (the plan's "camera pull": what the
-//! players' window shows is the DM's camera). Zoom scales the
-//! camera's `OrthographicProjection.scale` — never world entity
-//! transforms — so world units stay canonical 1 unit = 1 px at zoom
-//! 1, and grid math, picking, and later fog shaders stay clean.
+//! Camera control (plan §"camera pull"). Two independent views:
+//! `DmCamera` is the DM's own viewport — WASD/wheel drive it freely,
+//! and the players never see it. `TableCamera` is the *broadcast*
+//! view the players' window shows; it only changes when the DM
+//! explicitly pulls (`c`). Zoom scales the camera's
+//! `OrthographicProjection.scale` — never world entity transforms —
+//! so world units stay canonical 1 unit = 1 px at zoom 1, and grid
+//! math, picking, and later fog shaders stay clean.
 
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 
-/// The shared table view state.
+/// The broadcast view: what the players' window shows.
 #[derive(Resource)]
 pub struct TableCamera {
     /// World-space center (px at zoom 1).
@@ -19,7 +20,21 @@ pub struct TableCamera {
     pub zoom: f32,
 }
 
+/// The DM's private viewport. Independent of `TableCamera` until
+/// the DM pulls (`c`).
+#[derive(Resource)]
+pub struct DmCamera {
+    pub center: Vec2,
+    pub zoom: f32,
+}
+
 impl Default for TableCamera {
+    fn default() -> Self {
+        Self { center: Vec2::ZERO, zoom: 1.0 }
+    }
+}
+
+impl Default for DmCamera {
     fn default() -> Self {
         Self { center: Vec2::ZERO, zoom: 1.0 }
     }
@@ -29,18 +44,44 @@ const ZOOM_MIN: f32 = 0.25;
 const ZOOM_MAX: f32 = 4.0;
 
 /// Wheel zooms (toward the cursor keeps center simple for now — the
-/// plan's cursor-anchored zoom is polish), WASD/arrows pan.
+/// plan's cursor-anchored zoom is polish), WASD/arrows pan. Drives
+/// the DM's private view; if the DM window (and its camera) is
+/// closed, input falls through to the broadcast view so the players'
+/// window stays controllable in solo mode.
 pub fn camera_input(
-    mut cam: ResMut<TableCamera>,
     keys: Res<ButtonInput<KeyCode>>,
     mut wheels_ev: MessageReader<MouseWheel>,
+    cams: Res<crate::chrome::TableCameras>,
+    live: Query<(), With<Camera>>,
+    dm: ResMut<DmCamera>,
+    table: ResMut<TableCamera>,
+) {
+    // Solo fallback: with the DM camera gone, keyboard drives the
+    // players' view directly. (into_inner: two field borrows through
+    // the same ResMut deref temporary won't borrow-check.)
+    let dm = dm.into_inner();
+    let table = table.into_inner();
+    if live.get(cams.dm).is_ok() {
+        drive_view(&mut dm.center, &mut dm.zoom, &keys, &mut wheels_ev);
+    } else {
+        drive_view(&mut table.center, &mut table.zoom, &keys, &mut wheels_ev);
+    }
+}
+
+/// Wheel zoom + key pan on one view (split so the DM/broadcast
+/// branch can hand either resource pair to it).
+fn drive_view(
+    center: &mut Vec2,
+    zoom: &mut f32,
+    keys: &ButtonInput<KeyCode>,
+    wheels_ev: &mut MessageReader<MouseWheel>,
 ) {
     for ev in wheels_ev.read() {
         let factor = (-ev.y * 0.001).exp2();
-        cam.zoom = (cam.zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
+        *zoom = (*zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
     }
     // Pan speed in world px, scaled by zoom so panning feels constant.
-    let step = 30.0 * cam.zoom;
+    let step = 30.0 * *zoom;
     let mut d = Vec2::ZERO;
     for k in [KeyCode::KeyA, KeyCode::ArrowLeft] {
         if keys.pressed(k) {
@@ -62,20 +103,30 @@ pub fn camera_input(
             d.y -= step;
         }
     }
-    cam.center += d;
+    *center += d;
 }
 
-/// Apply the shared view to every table camera: the camera entity's
-/// transform carries the center, the projection carries the zoom.
+/// Apply each view to its own camera: the DM camera follows
+/// `DmCamera`, the players' camera follows the broadcast
+/// `TableCamera`. A closed window's camera is gone — skip it.
 pub fn apply_camera(
-    cam: Res<TableCamera>,
-    mut q: Query<(&mut Transform, &mut Projection), With<Camera>>,
+    table: Res<TableCamera>,
+    dm: Res<DmCamera>,
+    cams: Res<crate::chrome::TableCameras>,
+    mut q: Query<(&mut Transform, &mut Projection)>,
 ) {
-    for (mut t, mut p) in q.iter_mut() {
-        t.translation.x = cam.center.x;
-        t.translation.y = cam.center.y;
+    if let Ok((mut t, mut p)) = q.get_mut(cams.dm) {
+        t.translation.x = dm.center.x;
+        t.translation.y = dm.center.y;
         if let Projection::Orthographic(ortho) = &mut *p {
-            ortho.scale = cam.zoom;
+            ortho.scale = dm.zoom;
+        }
+    }
+    if let Ok((mut t, mut p)) = q.get_mut(cams.player) {
+        t.translation.x = table.center.x;
+        t.translation.y = table.center.y;
+        if let Projection::Orthographic(ortho) = &mut *p {
+            ortho.scale = table.zoom;
         }
     }
 }

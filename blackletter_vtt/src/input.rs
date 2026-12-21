@@ -77,12 +77,14 @@ pub fn table_grid(map: &crate::mapload::TableMap, tokens: &[(TokenId, Pos)], fro
     m
 }
 
-/// Pointer -> grid cell, via the primary window's cursor position and
-/// the shared camera (window px -> world px -> cell).
+/// Pointer -> grid cell, via the primary window's cursor position
+/// and the DM's private camera (window px -> world px -> cell).
+/// Hover/preview is DM-side only, so it reads `DmCamera`, not the
+/// broadcast view.
 #[must_use]
 fn pointer_cell(
     windows: &Single<&Window, With<PrimaryWindow>>,
-    cam: &crate::cam::TableCamera,
+    cam: &crate::cam::DmCamera,
 ) -> Option<Pos> {
     let cursor = windows.cursor_position()?;
     let w = windows.resolution.width();
@@ -93,7 +95,7 @@ fn pointer_cell(
 /// The pure math: window px (origin top-left) -> grid cell under the
 /// shared camera. Split out so it is unit-testable headlessly.
 #[must_use]
-pub fn window_px_to_cell(cx: f32, cy: f32, w: f32, h: f32, cam: &crate::cam::TableCamera) -> Pos {
+pub fn window_px_to_cell(cx: f32, cy: f32, w: f32, h: f32, cam: &crate::cam::DmCamera) -> Pos {
     // Window px -> world px around the camera center (zoom scales the
     // visible world extent: window px * zoom = world px).
     let wx = cam.center.x + (cx - w / 2.0) * cam.zoom;
@@ -109,7 +111,7 @@ pub fn hover_preview(
     mode: Res<InputMode>,
     selection: Res<Selection>,
     windows: Single<&Window, With<PrimaryWindow>>,
-    cam: Res<crate::cam::TableCamera>,
+    cam: Res<crate::cam::DmCamera>,
     tokens: Query<(&crate::mirror::TokenView, &Transform)>,
     map: Res<crate::mapload::TableMap>,
     mut preview: ResMut<MovePreview>,
@@ -267,8 +269,8 @@ pub struct PreviewChanged(pub bool);
 mod tests {
     use super::*;
 
-    fn cam() -> crate::cam::TableCamera {
-        crate::cam::TableCamera { center: Vec2::ZERO, zoom: 1.0 }
+    fn cam() -> crate::cam::DmCamera {
+        crate::cam::DmCamera { center: Vec2::ZERO, zoom: 1.0 }
     }
 
     #[test]
@@ -285,10 +287,10 @@ mod tests {
     #[test]
     fn zoom_and_pan_shift_the_mapping() {
         // Zoom 2: one window px is half a world px.
-        let c = crate::cam::TableCamera { center: Vec2::ZERO, zoom: 2.0 };
+        let c = crate::cam::DmCamera { center: Vec2::ZERO, zoom: 2.0 };
         assert_eq!(window_px_to_cell(960. + CELL_PX / 2.0, 540., 1920., 1080., &c), Pos(1, 0));
         // Pan the camera 2 cells right: screen center now shows cell 2.
-        let c = crate::cam::TableCamera { center: Vec2::new(2.0 * CELL_PX, 0.0), zoom: 1.0 };
+        let c = crate::cam::DmCamera { center: Vec2::new(2.0 * CELL_PX, 0.0), zoom: 1.0 };
         assert_eq!(window_px_to_cell(960., 540., 1920., 1080., &c), Pos(2, 0));
     }
 
@@ -312,7 +314,8 @@ mod tests {
 }
 
 /// `u` = universal undo (sends the Undo command; the actor pops its
-/// stack). `c` = camera pull: center the shared view on the selected
+/// stack). `c` = camera pull: copy the DM's private view (centered
+/// on the selected token) into the broadcast view the players see.
 /// token (the DM's hand on the shared camera — both windows move).
 pub fn undo_and_pull(
     mode: Res<InputMode>,
@@ -320,7 +323,8 @@ pub fn undo_and_pull(
     selection: Res<Selection>,
     tokens: Query<(&crate::mirror::TokenView, &Transform)>,
     session: Res<LocalSession>,
-    mut cam: ResMut<crate::cam::TableCamera>,
+    mut dm: ResMut<crate::cam::DmCamera>,
+    mut broadcast: ResMut<crate::cam::TableCamera>,
 ) {
     if *mode != InputMode::Table {
         return;
@@ -337,11 +341,16 @@ pub fn undo_and_pull(
         ));
     }
     if keys.just_pressed(KeyCode::KeyC) {
+        // Pull: center the DM view on the selection (if any), then
+        // broadcast the DM's private view to the players. The
+        // players' window only ever moves when the DM pulls.
         if let Some(sel) = selection.token {
             if let Some((_, t)) = tokens.iter().find(|(v, _)| v.id == sel) {
-                cam.center = Vec2::new(t.translation.x, t.translation.y);
+                dm.center = Vec2::new(t.translation.x, t.translation.y);
             }
         }
+        broadcast.center = dm.center;
+        broadcast.zoom = dm.zoom;
     }
 }
 

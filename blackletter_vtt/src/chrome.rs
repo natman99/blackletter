@@ -7,10 +7,12 @@
 //! The rails are *live*: each one reads its own camera's transform,
 //! projection scale, and window size, so the labels scroll with the
 //! camera and one cell pitch equals one grid cell on screen
-//! (`CELL_PX * zoom`). Both windows therefore evaluate their own
-//! rails — the DM panning the cockpit does not relabel the players'
-//! rails (each camera is queried separately, even though the shared
-//! `TableCamera` normally keeps the two in step).
+//! (`CELL_PX / zoom`, bevy ortho semantics). Both windows therefore
+//! evaluate their own rails — the DM panning the cockpit does not
+//! relabel the players' rails (each camera is queried separately,
+//! and the views are independent: `DmCamera` is the DM's private
+//! viewport, `TableCamera` the broadcast view the players see,
+//! moved only by the `c` pull).
 //!
 //! Labels are the true grid coordinates (signed integers on both
 //! axes) rather than the plan's illustrative A/B/C: the tactical

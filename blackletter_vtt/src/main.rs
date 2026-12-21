@@ -77,6 +77,7 @@ fn main() {
             encounter: blackletter_protocol::ids::EncounterId::new_v4(),
         })
         .insert_resource(cam::TableCamera::default())
+        .insert_resource(cam::DmCamera::default())
         .insert_resource(input::InputMode::Table)
         .insert_resource(input::Selection::default())
         .insert_resource(input::MovePreview::default())
