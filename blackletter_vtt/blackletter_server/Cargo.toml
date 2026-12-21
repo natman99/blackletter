@@ -1,0 +1,26 @@
+[package]
+name = "blackletter_server"
+version = "0.1.0"
+edition = "2024"
+
+# Single-writer authoritative server core (VTT plan Phase 1): actor
+# loop, op_id dedup, server-owned SQLite WAL event log, atomic JSON
+# exporter, corpus hot-reloader. axum/iroh endpoints land with Phase
+# 2's transport; the core is transport-free so the proptest sim suite
+# runs headless and fast. Lives INSIDE the blackletter_vtt sibling
+# workspace (cargo requires members under the workspace dir) — the
+# o3-for-deps profile applies here, which is what the plan wants for
+# the crate that will grow axum/iroh.
+
+[dependencies]
+anyhow = "1"
+blackletter_protocol = { path = "../../blackletter_protocol" }
+blackletter_table = { path = "../../blackletter_table" }
+blackletter_types = { path = "../../blackletter_types", features = ["serde"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+proptest = "1"
