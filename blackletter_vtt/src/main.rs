@@ -19,9 +19,18 @@ use bevy::{
 };
 
 mod cam;
+mod fog;
 mod input;
 mod mirror;
 mod session;
+
+/// Registers the embedded fog shader asset.
+struct FogShaderPlugin;
+impl bevy::app::Plugin for FogShaderPlugin {
+    fn build(&self, app: &mut bevy::app::App) {
+        fog::register_fog_shader(app);
+    }
+}
 
 /// The DM cockpit sees layers 0+1; the player window sees layer 0 only.
 /// (`RenderLayers::with` is not const in 0.20.1, so the DM mask is a fn.)
@@ -44,6 +53,8 @@ fn main() {
         // screen-share case runs for hours without a redraw budget).
         .insert_resource(WinitSettings::desktop_app())
         .add_plugins(DefaultPlugins)
+        .add_plugins(bevy::sprite_render::Material2dPlugin::<fog::FogMaterial>::default())
+        .add_plugins(FogShaderPlugin)
         .insert_resource(session)
         .insert_resource(session::LocalTable {
             encounter: blackletter_protocol::ids::EncounterId::new_v4(),
@@ -53,8 +64,11 @@ fn main() {
         .insert_resource(input::Selection::default())
         .insert_resource(input::MovePreview::default())
         .insert_resource(input::PreviewChanged::default())
+        .insert_resource(fog::FogState::new_all_fogged())
+        .insert_resource(fog::FogDirty::default())
         // spawn_table queries the player window entity: order matters.
         .add_systems(Startup, (spawn_player_window, spawn_table).chain())
+        .add_systems(Startup, fog::spawn_fog)
         .add_systems(
             Update,
             (
@@ -64,6 +78,8 @@ fn main() {
                 input::hover_preview,
                 input::click_actions,
                 input::draw_preview,
+                fog::reveal_keys,
+                fog::sync_fog_texture,
                 cam::camera_input,
                 cam::apply_camera,
             )
