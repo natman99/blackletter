@@ -132,6 +132,7 @@ pub fn spawn_fog(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<FogMaterial>>,
     state: Res<FogState>,
+    map: Res<crate::mapload::TableMap>,
 ) {
     let img = images.add(fog_image(&state));
     // Nearest sampling: crisp cell edges, no blur.
@@ -139,12 +140,21 @@ pub fn spawn_fog(
         img.sampler = bevy::image::ImageSampler::nearest();
     }
     let mat = materials.add(FogMaterial { fog: img.clone(), fog_alpha: 0.92 });
-    let span = (2 * MAP_HALF + 1) as f32 * CELL_PX;
-    bevy::log::info!("fog quad spawned (span {span}, {}x{} texels)", state.size, state.size);
+    // The quad covers exactly the fog texture's cell extent, anchored
+    // at the fog origin (map cells run origin..origin+size).
+    let span_x = map.cells_x as f32 * CELL_PX;
+    let span_y = map.cells_y as f32 * CELL_PX;
+    let cx = (state.origin.0 as f32 + map.cells_x as f32 / 2.0) * CELL_PX;
+    let cy = (state.origin.1 as f32 + map.cells_y as f32 / 2.0) * CELL_PX;
+    bevy::log::info!(
+        "fog quad spawned ({span_x}x{span_y} px, {}x{} texels)",
+        state.size,
+        state.size
+    );
     commands.spawn((
-        Mesh2d(meshes.add(Rectangle::new(span, span))),
+        Mesh2d(meshes.add(Rectangle::new(span_x, span_y))),
         MeshMaterial2d(mat),
-        Transform::from_xyz(0., 0., 500.0), // above tokens, below UI
+        Transform::from_xyz(cx, cy, 500.0), // above tokens, below UI
         // The fog veil must never eat pointer events for the tokens
         // under it.
         bevy::picking::Pickable::IGNORE,
