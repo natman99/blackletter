@@ -1,30 +1,51 @@
 //! Cockpit chrome (plan §3.7, v2 fold): the drafting-table frame —
-//! pinned coordinate rails (A–Z letters, 01–20 numbers) and the
-//! bottom hotkey tray that shows only the active mode's keys. Zero
-//! gutters, 1px `border` rules, `text_faint` glyphs, all colors from
+//! coordinate rails that track the camera, and the bottom hotkey
+//! tray that shows only the active mode's keys. Zero gutters, 1px
+//! `border` rules, `text_faint` glyphs, all colors from
 //! `ActiveTheme` (the first UI consumer of the theme crate).
 //!
-//! Both windows get their own chrome: each UI root carries
-//! `UiTargetCamera` for its window's camera (0.20: UI renders to the
-//! camera, not the window). Rebuilt wholesale on theme change —
-//! cheap, and only on a keypress.
+//! The rails are *live*: each one reads its own camera's transform,
+//! projection scale, and window size, so the labels scroll with the
+//! camera and one cell pitch equals one grid cell on screen
+//! (`CELL_PX * zoom`). Both windows therefore evaluate their own
+//! rails — the DM panning the cockpit does not relabel the players'
+//! rails (each camera is queried separately, even though the shared
+//! `TableCamera` normally keeps the two in step).
+//!
+//! Labels are the true grid coordinates (signed integers on both
+//! axes) rather than the plan's illustrative A/B/C: the tactical
+//! grid runs negative for the sketch field and 0..n for imported
+//! maps, and a called-out "12, 7" has to mean one thing.
 //!
 //! Spawning uses the 0.20 `children![...]` idiom. (BSN `bsn!` scenes
 //! are static authoring templates; this UI is generated in loops from
 //! the runtime palette, so the dynamic spawners are the right tool.)
 
+use std::collections::HashMap;
+
 use bevy::prelude::*;
+use bevy::camera::RenderTarget;
 use bevy::ui::{BackgroundColor, BorderColor, UiTargetCamera};
+use bevy::window::PrimaryWindow;
 
 use blackletter_theme::Palette;
 
 use crate::input::InputMode;
+use crate::mirror::CELL_PX;
 use crate::theme::ActiveTheme;
 
 /// Rail thickness in logical px (plan: hairline frame, not a panel).
 pub const RAIL_PX: f32 = 22.0;
+/// Left rail width: a bit wider than the top rail so the letters
+/// (and two-digit rows) get breathing room on their right.
+pub const LEFT_RAIL_PX: f32 = 34.0;
 /// Tray height in logical px.
 pub const TRAY_PX: f32 = 30.0;
+/// Below this pitch (logical px), labels thin out so glyphs never
+/// overlap at far zoom.
+const MIN_LABEL_PITCH: f32 = 20.0;
+/// Pathological-zoom guard for the cell pool.
+const MAX_CELLS: usize = 240;
 
 /// Marks a window's UI root (rebuilt on theme change).
 #[derive(Component)]
@@ -42,6 +63,24 @@ pub struct ModeLabel;
 #[derive(Component)]
 pub struct TrayKeyChip;
 
+/// Which axis a rail labels.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Axis {
+    X,
+    Y,
+}
+
+/// A rail bar, bound to the camera whose viewport it tracks.
+#[derive(Component)]
+pub struct RailBar {
+    pub cam: Entity,
+    pub axis: Axis,
+}
+
+/// Marks a generated rail cell (rebuilt when the rail plan changes).
+#[derive(Component)]
+pub struct RailCell;
+
 /// The table cameras, so chrome (and friends) can target each window.
 #[derive(Resource, Debug, Clone, Copy)]
 pub struct TableCameras {
@@ -53,12 +92,6 @@ pub struct TableCameras {
 #[must_use]
 fn col(c: blackletter_theme::Rgb) -> Color {
     Color::srgb(f32::from(c.0) / 255.0, f32::from(c.1) / 255.0, f32::from(c.2) / 255.0)
-}
-
-/// Build chrome for both windows.
-pub fn spawn_chrome(mut commands: Commands, cams: Res<TableCameras>, theme: Res<ActiveTheme>) {
-    spawn_chrome_for(&mut commands, cams.dm, &theme);
-    spawn_chrome_for(&mut commands, cams.player, &theme);
 }
 
 /// Surface + hairline border for a chrome node. Rails are an
@@ -76,38 +109,10 @@ fn surface(p: &Palette) -> (BackgroundColor, BorderColor) {
     )
 }
 
-/// A rail cell: fixed box with a centered faint coordinate glyph.
-/// `flex_shrink: 0` is the point — flex's default shrink of 1 is
-/// what let narrow windows squeeze the gaps between numbers.
-fn rail_cell(p: &Palette, label: String) -> impl Bundle {
-    (
-        Node {
-            width: Val::Px(RAIL_PX * 1.6),
-            height: Val::Px(RAIL_PX),
-            flex_shrink: 0.0,
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            ..default()
-        },
-        surface(p),
-        children![(
-            Text::new(label),
-            TextFont { font_size: FontSize::Px(11.0), ..default() },
-            TextColor(col(p.text_faint)),
-        )],
-    )
-}
-
-/// Absolute insets for a full-bleed node (the root spans the window).
-fn full_bleed() -> Node {
-    Node {
-        position_type: PositionType::Absolute,
-        left: Val::ZERO,
-        right: Val::ZERO,
-        top: Val::ZERO,
-        bottom: Val::ZERO,
-        ..default()
-    }
+/// Build chrome for both windows.
+pub fn spawn_chrome(mut commands: Commands, cams: Res<TableCameras>, theme: Res<ActiveTheme>) {
+    spawn_chrome_for(&mut commands, cams.dm, &theme);
+    spawn_chrome_for(&mut commands, cams.player, &theme);
 }
 
 fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveTheme) {
@@ -116,11 +121,12 @@ fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveTheme) {
     // Every piece is pinned to a window edge (absolute), NOT flex-
     // laid-out in a column: a flex column gives the rails' fixed
     // cells shrink priority over the tray, so short windows push the
-    // tray off-screen and narrow windows squeeze the cell gaps. Here
-    // the rails get their size from the window (insets) and clip
-    // overflow; cells never shrink.
+    // tray off-screen. Here the rails get their size from the window
+    // (insets) and clip overflow; cells never shrink.
 
     // Top rail: pinned to the top edge, clipped past the window.
+    // The corner box (width = left rail) keeps the numbers aligned
+    // with the table area; cells are generated by `sync_rails`.
     let top = commands
         .spawn((
             Node {
@@ -136,10 +142,11 @@ fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveTheme) {
                 ..default()
             },
             surface(p),
+            RailBar { cam, axis: Axis::X },
             children![(
                 (
                     Node {
-                        width: Val::Px(RAIL_PX),
+                        width: Val::Px(LEFT_RAIL_PX),
                         height: Val::Px(RAIL_PX),
                         flex_shrink: 0.0,
                         justify_content: JustifyContent::Center,
@@ -159,20 +166,24 @@ fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveTheme) {
         .id();
 
     // Left rail: pinned between the top rail and the tray, so it
-    // never overlaps either; letters past the window clip off.
+    // never overlaps either; cells are generated by `sync_rails`.
     let left = commands
-        .spawn(Node {
-            position_type: PositionType::Absolute,
-            left: Val::ZERO,
-            top: Val::Px(RAIL_PX),
-            bottom: Val::Px(TRAY_PX),
-            width: Val::Px(RAIL_PX),
-            display: Display::Flex,
-            flex_direction: FlexDirection::Column,
-            overflow: Overflow::clip(),
-            border: UiRect::right(Val::Px(1.0)),
-            ..default()
-        })
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::ZERO,
+                top: Val::Px(RAIL_PX),
+                bottom: Val::Px(TRAY_PX),
+                width: Val::Px(LEFT_RAIL_PX),
+                display: Display::Flex,
+                flex_direction: FlexDirection::Column,
+                overflow: Overflow::clip(),
+                border: UiRect::right(Val::Px(1.0)),
+                ..default()
+            },
+            surface(p),
+            RailBar { cam, axis: Axis::Y },
+        ))
         .id();
 
     // Tray key container first: chips land in it, not the bar.
@@ -222,7 +233,14 @@ fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveTheme) {
     // take their size from the window, not from each other.
     let root = commands
         .spawn((
-            full_bleed(),
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::ZERO,
+                right: Val::ZERO,
+                top: Val::ZERO,
+                bottom: Val::ZERO,
+                ..default()
+            },
             UiTargetCamera(cam),
             ChromeRoot,
             // Chrome must never eat pointer events meant for the table.
@@ -233,15 +251,6 @@ fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveTheme) {
     commands.entity(root).add_child(left);
     commands.entity(root).add_child(tray);
 
-    // Fill the rails: 20 column headers, 26 row headers.
-    for i in 1..=20 {
-        let cell = commands.spawn(rail_cell(p, format!("{i:02}"))).id();
-        commands.entity(top).add_child(cell);
-    }
-    for b in b'a'..=b'z' {
-        let cell = commands.spawn(rail_cell(p, (b as char).to_string())).id();
-        commands.entity(left).add_child(cell);
-    }
     // Tray key chips for the initial mode (inside the container).
     for key in tray_keys(InputMode::Table) {
         let chip = commands.spawn(key_chip(p, key)).id();
@@ -312,6 +321,165 @@ pub fn sync_tray(
     }
 }
 
+/// The generated cell layout for one rail: first visible grid
+/// coordinate, label step (cells per label), cell pitch in logical
+/// px, cell count, and the size of the first (partially scrolled
+/// off) cell — so labels sit over their cells, not the gaps.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct RailPlan {
+    start: i32,
+    step: i32,
+    pitch: f32,
+    count: usize,
+    first_size: f32,
+}
+
+/// Per-viewport rail sync: each bar reads *its own* camera's
+/// transform + projection and its own window's size, so the two
+/// windows label independently. The plan is compared against the
+/// last frame's — cells are rebuilt only when it actually changes
+/// (a pan crossing a cell edge, a zoom tick, a resize), not per
+/// frame.
+pub fn sync_rails(
+    theme: Res<ActiveTheme>,
+    cams: Query<(&Transform, &Projection, &RenderTarget), With<Camera>>,
+    windows: Query<&Window>,
+    primary: Single<&Window, With<PrimaryWindow>>,
+    bars: Query<(Entity, &RailBar)>,
+    children_of: Query<&Children>,
+    cells: Query<(), With<RailCell>>,
+    mut plans: Local<HashMap<Entity, RailPlan>>,
+    mut commands: Commands,
+) {
+    let p = &theme.palette;
+    for (bar_entity, bar) in bars.iter() {
+        // Resolve this bar's camera -> window. Camera gone (window
+        // closed): the chrome root goes with it; skip.
+        let Ok((xf, proj, target)) = cams.get(bar.cam) else { continue };
+        let RenderTarget::Window(wref) = *target else { continue };
+        let cam_window: &Window = match wref {
+            bevy::window::WindowRef::Primary => &primary,
+            bevy::window::WindowRef::Entity(w) => match windows.get(w) {
+                Ok(w) => w,
+                Err(_) => continue,
+            },
+        };
+        let window = cam_window;
+        let Projection::Orthographic(ortho) = proj else { continue };
+        let zoom = ortho.scale;
+        // UI nodes are logical px; the window's physical size is
+        // what the projection maps to world units.
+        let sf = window.scale_factor().max(f32::EPSILON);
+        let (phys_w, phys_h) = (
+            window.physical_size().x as f32,
+            window.physical_size().y as f32,
+        );
+
+        // World extent visible: physical px * scale (Bevy ortho
+        // semantics), around the camera center.
+        let (cx, cy) = (xf.translation.x, xf.translation.y);
+        let plan = match bar.axis {
+            Axis::X => {
+                let world_left = cx - phys_w / 2.0 * zoom;
+                let pitch = CELL_PX * zoom / sf;
+                let rail_len = (phys_w / sf) - LEFT_RAIL_PX;
+                let start = world_left.div_euclid(CELL_PX) as i32;
+                let first_size = pitch - (world_left - start as f32 * CELL_PX) / sf;
+                make_plan(start, pitch, rail_len, first_size)
+            }
+            Axis::Y => {
+                // Rails read top-to-bottom; world y grows upward,
+                // so the top edge shows the highest coordinate.
+                let world_top = cy + phys_h / 2.0 * zoom;
+                let pitch = CELL_PX * zoom / sf;
+                let rail_len = (phys_h / sf) - RAIL_PX - TRAY_PX;
+                let start = world_top.div_euclid(CELL_PX) as i32;
+                // The leading cell pokes ABOVE the rail's top edge:
+                // its visible height is from its bottom (start*C)
+                // up to world_top (mirror of the X case, where the
+                // cell pokes left past the rail's left edge).
+                let first_size = (world_top - start as f32 * CELL_PX) / sf;
+                make_plan(start, pitch, rail_len, first_size)
+            }
+        };
+
+        if plans.get(&bar_entity) == Some(&plan) {
+            continue; // unchanged: no churn
+        }
+        plans.insert(bar_entity, plan);
+
+        // Rebuild this bar's cells (the corner box has no RailCell
+        // and stays). 0.20 has no despawn_descendants: despawn the
+        // marked cells individually.
+        if let Ok(children) = children_of.get(bar_entity) {
+            for child in children.iter() {
+                if cells.get(child).is_ok() {
+                    commands.entity(child).despawn();
+                }
+            }
+        }
+        for i in 0..plan.count {
+            // Cells tile one grid coordinate at a time; `step`
+            // only decides which of them carry a glyph.
+            let coord = match bar.axis {
+                Axis::X => plan.start + i as i32,
+                Axis::Y => plan.start - i as i32,
+            };
+            let label = if coord.rem_euclid(plan.step) == 0 {
+                coord.to_string()
+            } else {
+                String::new()
+            };
+            // The first cell is partially scrolled past the rail's
+            // leading edge: it shows only `first_size`, so every
+            // later label lands over its true cell.
+            let along = if i == 0 { plan.first_size } else { plan.pitch };
+            let cell = commands
+                .spawn((
+                    Node {
+                        // X cells size their width; Y cells their
+                        // height. The other axis fills the bar.
+                        width: if bar.axis == Axis::X { Val::Px(along) } else { Val::Percent(100.0) },
+                        height: if bar.axis == Axis::Y { Val::Px(along) } else { Val::Percent(100.0) },
+                        flex_shrink: 0.0,
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    RailCell,
+                    children![(
+                        Text::new(label),
+                        TextFont { font_size: FontSize::Px(11.0), ..default() },
+                        TextColor(col(p.text_faint)),
+                    )],
+                ))
+                .id();
+            commands.entity(bar_entity).add_child(cell);
+        }
+    }
+}
+
+/// Cells for `rail_len` logical px at `pitch`, with label thinning
+/// below `MIN_LABEL_PITCH` so glyphs never overlap at far zoom.
+/// `first_size` is the visible size of the leading cell (partially
+/// scrolled past the rail's leading edge); the rest are full cells.
+#[must_use]
+fn make_plan(start: i32, pitch: f32, rail_len: f32, first_size: f32) -> RailPlan {
+    let pitch = pitch.max(1.0);
+    // `step` thins *labels* only: cells always tile the rail at
+    // `pitch`, unlabeled cells just carry an empty glyph.
+    let step = (MIN_LABEL_PITCH / pitch).ceil().max(1.0) as i32;
+    let first_size = first_size.clamp(1.0, pitch);
+    let rest = ((rail_len - first_size) / pitch).ceil().max(0.0) as usize;
+    RailPlan {
+        start,
+        step,
+        pitch,
+        count: (rest + 1).min(MAX_CELLS),
+        first_size,
+    }
+}
+
 /// Rebuild all chrome when the theme changes (`t`): rails, tray, and
 /// labels re-read the palette. Cameras may be gone if a window was
 /// closed — skip those. (`despawn` is recursive for hierarchies in
@@ -335,5 +503,45 @@ pub fn retheme_chrome(
         if live.get(cam).is_ok() {
             spawn_chrome_for(&mut commands, cam, &theme);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_covers_the_rail() {
+        // 1000 logical px of rail at 50 px pitch, no scroll offset
+        // (first cell full): 20 cells cover 0..1000 exactly.
+        let plan = make_plan(0, 50.0, 1000.0, 50.0);
+        assert_eq!(plan.step, 1);
+        assert_eq!(plan.count, 20);
+        assert_eq!(plan.start, 0);
+        assert_eq!(plan.first_size, 50.0);
+    }
+
+    #[test]
+    fn plan_thins_labels_at_far_zoom() {
+        // 10 px pitch -> every other cell labeled, cells still
+        // tile the whole rail.
+        let plan = make_plan(-5, 10.0, 100.0, 10.0);
+        assert_eq!(plan.step, 2);
+        assert_eq!(plan.count, 10); // -5..4, labeled at -4,-2,0,2
+    }
+
+    #[test]
+    fn plan_offset_shrinks_the_first_cell() {
+        // Half-cell scroll: first cell shows 25 of its 50 px.
+        let plan = make_plan(0, 50.0, 100.0, 25.0);
+        assert_eq!(plan.first_size, 25.0);
+        // 25 (partial) + 50 + 50 (clipped at the rail end) covers 100.
+        assert_eq!(plan.count, 3);
+    }
+
+    #[test]
+    fn plan_clamps_pathological_zoom() {
+        let plan = make_plan(0, 1.0, 100_000.0, 0.0);
+        assert!(plan.count <= MAX_CELLS);
     }
 }

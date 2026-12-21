@@ -114,6 +114,8 @@ fn main() {
                 theme::theme_cycle,
                 chrome::retheme_chrome,
                 chrome::sync_tray,
+                // After apply_camera: rails read this frame's view.
+                chrome::sync_rails.after(crate::cam::apply_camera),
                 cam::camera_input,
                 cam::apply_camera,
             )
