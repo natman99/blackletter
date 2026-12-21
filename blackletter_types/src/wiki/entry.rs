@@ -162,6 +162,23 @@ pub enum SourceLayer {
     Campaign,
 }
 
+/// Who may see a corpus row (VTT plan Phase 0 "visibility corpus
+/// tags"). The SRD is public by definition; packs and campaign layers
+/// may mark rows DM-only so the spoiler-free Player Window can filter
+/// them out before they ever reach the second display. Default-open:
+/// a row is `Public` unless a pack sidecar says otherwise — the safe
+/// direction for existing content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+pub enum Visibility {
+    #[default]
+    Public,
+    /// DM-cockpit only: never rendered on the Player Window, never in
+    /// public search results when the filter is active.
+    DmOnly,
+}
+
 /// Globally-unique wiki identity: kind + SRD slug (or `custom:<name>`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct WikiId {

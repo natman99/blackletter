@@ -108,6 +108,19 @@ pub fn parse_dsl(s: &str) -> Result<WikiFilter, DslError> {
                     f.kinds.push(k);
                 }
             }
+            "visibility" | "vis" => {
+                // `visibility:public` = the Player Window stance (hide
+                // DM-only rows); `visibility:dm` = show DM-only too.
+                f.max_visibility = match lower(val).as_str() {
+                    "public" => Some(super::entry::Visibility::Public),
+                    "dm" | "dm-only" | "all" => None,
+                    v => {
+                        return Err(DslError::new(format!(
+                            "`{v}` is not a visibility (public, dm)"
+                        )));
+                    }
+                };
+            }
             "level" => {
                 let (lo, hi) = parse_range(val)?;
                 for l in lo..=hi {
@@ -231,6 +244,13 @@ pub fn print_filter(f: &WikiFilter) -> String {
             }
             .to_string(),
         );
+    }
+    if let Some(vis) = f.max_visibility {
+        // Only the Player Window stance prints; `None` (see-everything)
+        // is the default and stays silent.
+        if vis == super::entry::Visibility::Public {
+            parts.push("visibility:public".to_string());
+        }
     }
     let q = &f.facets;
     for l in &q.levels {

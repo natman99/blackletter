@@ -40,6 +40,7 @@ facet. Values with spaces need quotes.
 | `die:` (`hitdie:`) | hit-die sides, e.g. `d10` or `10` |
 | `cr:` | challenge rating: `3`, `1/2`, `<=1/2`, `>=10`, `1..3` (fractions `1/8 1/4 1/3 1/2 3/4`) |
 | `type:` | creature type or subtype, lowercase, repeatable (`undead`, `dragon`, `devil`) |
+| `visibility:` | `public` hides pack-tagged DM-only rows (the Player Window stance); `dm` shows everything (default). Tagged by a pack's `visibility.json` sidecar |
 | `owned:` / `eligible:` | `yes` / `no` — **sheet lenses**, see below |
 
 Examples:

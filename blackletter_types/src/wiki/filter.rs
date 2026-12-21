@@ -72,6 +72,10 @@ pub struct WikiFilter {
     /// query time against a borrowed `Character`; with no sheet in
     /// hand the filter matches nothing (the caller says why).
     pub lens: Option<Lens>,
+    /// Visibility corpus tag filter (VTT plan Phase 0). `Some(Public)`
+    /// is the Player Window's stance: DM-only rows never appear.
+    /// `None` (the default) sees everything — the DM cockpit.
+    pub max_visibility: Option<super::entry::Visibility>,
 }
 
 impl WikiFilter {
@@ -91,6 +95,14 @@ pub fn apply(
 ) -> Vec<usize> {
     let mut hits: Vec<usize> = Vec::new();
     for (i, row) in index.rows().iter().enumerate() {
+        // Visibility gate first: a DmOnly row is invisible to a
+        // Public-max query no matter what else matches (the Player
+        // Window's stance).
+        if let Some(max) = f.max_visibility {
+            if row.visibility > max {
+                continue;
+            }
+        }
         if !matches_parts(row.id.kind, &row.hay, &row.facets, f) {
             continue;
         }
@@ -120,6 +132,11 @@ pub fn apply_owned(
 ) -> Vec<usize> {
     let mut hits: Vec<usize> = Vec::new();
     for (i, row) in index.rows().iter().enumerate() {
+        if let Some(max) = f.max_visibility {
+            if row.visibility > max {
+                continue;
+            }
+        }
         if !matches_parts(row.id.kind, &row.hay, &row.facets, f) {
             continue;
         }

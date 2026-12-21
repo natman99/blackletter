@@ -28,6 +28,10 @@ pub struct WikiRow<'a> {
     /// A house rule (roadmap item 3) touched this row's index — the
     /// detail pane badges it and cites the ruling.
     pub house_ruled: bool,
+    /// Visibility corpus tag (VTT plan Phase 0): stamped from
+    /// `Corpus::visibility`; the spoiler-free Player Window filters
+    /// `DmOnly` rows out before they reach the second display.
+    pub visibility: super::entry::Visibility,
 }
 
 pub struct WikiIndex<'a> {
@@ -70,6 +74,11 @@ impl<'a> WikiIndex<'a> {
                     facets: $facets,
                     links_out: $links,
                     house_ruled: corpus.house_rules.contains_key(&idx),
+                    visibility: corpus
+                        .visibility
+                        .get(&idx)
+                        .copied()
+                        .unwrap_or_default(),
                 });
             }};
         }
@@ -573,6 +582,13 @@ impl<'a> WikiIndex<'a> {
                         facets: FacetBag::default(),
                         links_out: links_out.clone(),
                         house_ruled: corpus.house_rules.contains_key(&note.path),
+                        // Campaign notes key the same visibility map
+                        // (index = vault-relative note path).
+                        visibility: corpus
+                            .visibility
+                            .get(&note.path)
+                            .copied()
+                            .unwrap_or_default(),
                     });
                 }
             }
@@ -647,6 +663,8 @@ pub struct OwnedRow {
     pub facets: FacetBag,
     pub links_out: Vec<WikiRef>,
     pub house_ruled: bool,
+    /// Visibility corpus tag (VTT plan Phase 0), carried from `WikiRow`.
+    pub visibility: super::entry::Visibility,
 }
 
 #[derive(Debug, Clone)]
@@ -696,6 +714,7 @@ impl WikiIndex<'_> {
                     facets: r.facets.clone(),
                     links_out: r.links_out.clone(),
                     house_ruled: r.house_ruled,
+                    visibility: r.visibility,
                 })
                 .collect(),
             by_ref: self.by_ref,
@@ -1221,6 +1240,55 @@ mod tests {
         );
         let srd = ix.find(WikiKind::Spell, "acid-arrow").expect("srd row");
         assert_eq!(ix.row(srd).id.layer, super::super::entry::SourceLayer::Srd);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn visibility_tags_stamp_rows_and_gate_the_filter() {
+        use super::super::filter::apply;
+        // VTT plan Phase 0: a pack sidecar marks a row DM-only; the
+        // Player Window stance (visibility:public) must not see it,
+        // while the default (DM cockpit) sees everything.
+        let (mut c, l) = fixture();
+        let dir = std::env::temp_dir().join(format!("bl_wiki_vis_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("visibility.json"),
+            r#"[{"index":"acid-arrow","visibility":"dm-only"}]"#,
+        )
+        .unwrap();
+        c.merge_dir(&dir).expect("sidecar merges");
+        let ix = WikiIndex::build(&c, &l, None);
+        let row = ix.find(WikiKind::Spell, "acid-arrow").expect("row");
+        assert_eq!(
+            ix.row(row).visibility,
+            super::super::entry::Visibility::DmOnly
+        );
+        let other = ix.find(WikiKind::Spell, "fireball").expect("other row");
+        assert_eq!(
+            ix.row(other).visibility,
+            super::super::entry::Visibility::Public
+        );
+
+        // The DSL key drives the gate.
+        let f = super::super::dsl::parse_dsl("kind:spell visibility:public").unwrap();
+        let hits: Vec<String> = apply(&ix, &f, None)
+            .iter()
+            .map(|&i| ix.row(i).entry.name().to_string())
+            .collect();
+        assert!(!hits.contains(&"Acid Arrow".to_string()), "DM-only hidden");
+        assert!(hits.contains(&"Fireball".to_string()), "public visible");
+
+        // Default filter (no max_visibility) = DM cockpit: sees all.
+        let f_all = super::super::dsl::parse_dsl("kind:spell").unwrap();
+        let hits_all: Vec<String> = apply(&ix, &f_all, None)
+            .iter()
+            .map(|&i| ix.row(i).entry.name().to_string())
+            .collect();
+        assert!(hits_all.contains(&"Acid Arrow".to_string()));
+
+        // Print round-trip for the new key.
+        assert!(super::super::dsl::print_filter(&f).contains("visibility:public"));
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -95,7 +95,23 @@ pub struct Corpus {
     /// themselves carry the ruled values; this map is the join that
     /// answers "what did WE rule, and where does the ruling come from".
     pub house_rules: std::collections::BTreeMap<String, Vec<HouseRuleNote>>,
+    /// Visibility corpus tags (VTT plan Phase 0): index -> non-default
+    /// visibility, loaded from a pack sidecar `visibility.json`
+    /// (`[{"index": "manticore-king", "visibility": "dm-only"}]`).
+    /// Absent = Public; the SRD never appears here. The wiki stamps
+    /// rows from this map, and the Player Window filters on the stamp.
+    /// (Plain field: `Corpus` is a runtime type, not a serde type —
+    /// the sidecar rows are the serde surface.)
+    pub visibility: std::collections::BTreeMap<String, super::super::wiki::entry::Visibility>,
     indexes: CorpusIndexes,
+}
+
+/// One row of a pack's `visibility.json` sidecar.
+#[cfg(feature = "serde")]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+struct VisibilityTag {
+    index: String,
+    visibility: super::super::wiki::entry::Visibility,
 }
 
 /// One applied house-rule note: which field changed on a corpus row,
@@ -158,6 +174,9 @@ impl Corpus {
         read(&dir.join("5e-SRD-Rule-Sections.json"), &mut c.rule_sections)?;
         read(&dir.join("5e-SRD-Monsters.json"), &mut c.monsters)?;
         read(&dir.join("5e-SRD-Companions.json"), &mut c.companions)?;
+        // Pack sidecar: visibility tags (VTT plan Phase 0). Optional;
+        // absent = everything Public.
+        c.load_visibility_sidecar(dir)?;
         c.build_indexes();
         Ok(c)
     }
@@ -350,6 +369,8 @@ impl Corpus {
             |e| &e.index,
             &mut self.pack_touched,
         )?;
+        // Visibility sidecar: later layers override earlier ones.
+        self.load_visibility_sidecar(dir)?;
         // A pack class row's equipment_category prompts must expand too:
         // load() only ever saw the SRD's class rows, so a pack class
         // (artificer's artisan's-tools choice) kept an unexpanded set and
@@ -360,6 +381,23 @@ impl Corpus {
             &self.equipment_categories,
         );
         self.build_indexes();
+        Ok(())
+    }
+
+    /// Read `dir/visibility.json` (optional) into the visibility map.
+    /// Later merges win, matching every other pack layer's semantics.
+    fn load_visibility_sidecar(&mut self, dir: &Path) -> Result<()> {
+        let path = dir.join("visibility.json");
+        if !path.is_file() {
+            return Ok(());
+        }
+        let text =
+            std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        let rows: Vec<VisibilityTag> =
+            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        for t in rows {
+            self.visibility.insert(t.index, t.visibility);
+        }
         Ok(())
     }
 
