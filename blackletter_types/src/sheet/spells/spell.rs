@@ -245,6 +245,15 @@ impl HasSource for Spell {
 }
 
 impl Spell {
+    /// The machine-readable form of `duration` (VTT plan Phase 0):
+    /// round-normalized so the table can expire effects. Computed, not
+    /// stored — pins and sheet JSON stay byte-stable. `None` only for
+    /// durations outside the verified SRD grammar (a pack typo).
+    #[must_use]
+    pub fn duration_norm(&self) -> Option<super::DurationNorm> {
+        super::duration::normalize_duration(&self.duration)
+    }
+
     #[cfg(feature = "serde")]
     pub fn try_from_database(value: DatabaseSpell, sheet: &Character) -> anyhow::Result<Self> {
         let material = value.material.map(|m| MaterialComponent {

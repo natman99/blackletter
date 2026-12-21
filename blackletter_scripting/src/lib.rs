@@ -134,6 +134,9 @@ impl Interface {
             concentrating,
             background,
             companions: _,
+            // VTT sync counters: not script-visible (the server owns them).
+            combat_revision: _,
+            build_revision: _,
         } = Character::default();
 
         let armor_class = armor_class.flat;
@@ -242,6 +245,9 @@ impl Interface {
             concentrating,
             background,
             companions: _,
+            // VTT sync counters: not script-visible (the server owns them).
+            combat_revision: _,
+            build_revision: _,
         } = character;
 
         let armor_class = armor_class.flat;
@@ -401,6 +407,10 @@ impl Interface {
             level_grants: Vec::new(),
             expanded_swaps: Vec::new(),
             spec: None,
+            // Scripts never mint sync counters: a sheet built from a
+            // script scope starts at revision 0 like any new sheet.
+            combat_revision: 0,
+            build_revision: 0,
         })
     }
 }

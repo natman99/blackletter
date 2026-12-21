@@ -15,6 +15,9 @@ pub use spell::{
     Area, Component, Damage, Effect, Heal, MaterialComponent, School, Spell, SpellType, Success,
 };
 
+pub mod duration;
+pub use duration::DurationNorm;
+
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "schema", derive(JsonSchema))]

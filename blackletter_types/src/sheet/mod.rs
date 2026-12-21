@@ -160,6 +160,18 @@ pub struct Character {
     #[cfg(feature = "serde")]
     #[cfg_attr(feature = "serde", serde(default))]
     pub spec: Option<crate::build::BuildSpec>,
+    /// VTT sync (VTT plan Phase 0): bumped by every combat-state change
+    /// (HP, temp HP, spell slots, conditions, concentration, death
+    /// saves). The server mutates it only through commutative semantic
+    /// deltas (`AdjustHp`, `SpendSlot`, …) — never full-sheet pushes.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub combat_revision: u64,
+    /// VTT sync: bumped by every structural edit (Workshop `BuildSpec`
+    /// commits, inventory/feat changes). Writes against a running table
+    /// carry `expected_build_revision` and are rejected on mismatch —
+    /// the Compare-and-Swap that makes two-way sync overwrite-free.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub build_revision: u64,
 }
 
 /// One expanded-table swap: `from` is the table spell (index or name),
@@ -229,6 +241,8 @@ impl Character {
             level_grants: Vec::new(),
             expanded_swaps: Vec::new(),
             companions: Default::default(),
+            combat_revision: 0,
+            build_revision: 0,
             #[cfg(feature = "serde")]
             spec: None,
             background: None,
@@ -1466,6 +1480,8 @@ impl Default for Character {
             level_grants: Vec::new(),
             expanded_swaps: Vec::new(),
             companions: Default::default(),
+            combat_revision: 0,
+            build_revision: 0,
             #[cfg(feature = "serde")]
             spec: None,
             background: None,
@@ -2344,6 +2360,26 @@ mod tests {
         assert!(sheet.auto_critical_against());
         sheet.remove_grant("unconscious");
         assert!(!sheet.auto_critical_against());
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn sheets_predate_the_vtt_revisions() {
+        // VTT plan Phase 0 back-compat contract: sheet JSON written
+        // before combat_revision/build_revision existed must load with
+        // both at 0 (serde(default)), and round-trip must not change
+        // any pre-existing field.
+        let base = Character::default();
+        let mut json = serde_json::to_value(&base).expect("sheet serializes");
+        let obj = json.as_object_mut().expect("sheet is an object");
+        obj.remove("combat_revision");
+        obj.remove("build_revision");
+        let loaded: Character =
+            serde_json::from_value(json).expect("pre-revision sheet loads");
+        assert_eq!(loaded.combat_revision, 0);
+        assert_eq!(loaded.build_revision, 0);
+        assert_eq!(loaded.name, base.name);
+        assert_eq!(loaded.health.current, base.health.current);
     }
 
     // ---- spell slots ----
