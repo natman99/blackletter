@@ -1,12 +1,22 @@
 [workspace]
 members = [
-    "blackletter",
-    "blackletter_cli",
-    "blackletter_dungeon",
-    "blackletter_scripting",
-    "blackletter_types",
+	"blackletter",
+	"blackletter_cli",
+	"blackletter_dungeon",
+	"blackletter_scripting",
+	"blackletter_types",
 ]
+# blackletter_vtt is its OWN workspace (see its Cargo.toml): the o3-for-
+# dependencies profile Bevy recommends would recompile the entire engine
+# graph at -O3 for any test-profile build, and the headless crates must
+# never pay for it. Path deps across the two workspaces work normally.
+exclude = ["blackletter_vtt"]
 resolver = "3"
+
+# make bevy faster
+[profile.release]
+codegen-units = 1
+lto = "thin"
 
 [workspace.dependencies]
 anyhow = "1.0.102"
@@ -15,7 +25,11 @@ blackletter_types = { path = "blackletter_types" }
 # is an older tree whose Wayland backend stalls its frame/present loop; this tag
 # has the rewritten frame-loop in gpui_linux. Apache-2.0.
 gpui = { git = "https://github.com/zed-industries/zed", tag = "v1.25.3" }
-gpui_platform = { git = "https://github.com/zed-industries/zed", tag = "v1.25.3", features = ["wayland", "x11", "font-kit"] }
+gpui_platform = { git = "https://github.com/zed-industries/zed", tag = "v1.25.3", features = [
+	"wayland",
+	"x11",
+	"font-kit",
+] }
 clap = { version = "4.6.1", features = ["derive"] }
 rhai = { version = "1.25.1" }
 rand = "0.10.0"

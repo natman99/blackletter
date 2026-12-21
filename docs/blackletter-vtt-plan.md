@@ -58,12 +58,18 @@ Notes on the existing crates:
   (query-only, never a second writer — that contract stands unchanged).
   The VTT event log is a **new, server-owned** database (campaign folder,
   WAL mode) with no relationship to Shale's index.
-* **Build isolation.** Bevy, axum, and iroh live only in the leaf crates
-  (`blackletter_vtt`, `blackletter_server`, `blackletter_web`). The headless
-  crates (`blackletter_types`, `blackletter_table`, `blackletter_protocol`)
-  must stay rendering-dependency-free so `cargo test` on the engine never
-  drags the Bevy graph. If dev-loop build times degrade, split the VTT crates
-  into a sibling workspace sharing the same repo.
+* **Build isolation (done 2026-12-21).** `blackletter_vtt` is a **sibling
+  workspace** (main workspace `exclude`s it): Bevy's recommended dev
+  profile — `opt-level = 1` for our crates, `opt-level = 3` for
+  dependencies, plus bevy's `dynamic_linking` feature — applies only
+  there, so engine builds never touch the headless crates' test loops
+  and `cargo test` in the main workspace never builds the Bevy graph.
+  Bevy, axum, and iroh stay confined to the leaf VTT crates
+  (`blackletter_vtt`, `blackletter_server`, `blackletter_web`); the
+  headless crates (`blackletter_types`, `blackletter_table`,
+  `blackletter_protocol`) must stay rendering-dependency-free.
+  `blackletter_server`/`blackletter_web` join the VTT workspace when
+  they land (Phase 1/4) — same reason.
 
 ### The Three-Tier Deployment Ladder
 

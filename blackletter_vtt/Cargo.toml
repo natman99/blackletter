@@ -1,0 +1,31 @@
+[workspace]
+# Standalone workspace on purpose (main workspace `exclude`s us): the
+# o3-for-dependencies profile below applies ONLY here, so engine work
+# never slows the headless crates' test loops, and `cargo test` in the
+# main workspace never builds the Bevy graph at all.
+resolver = "3"
+
+[package]
+name = "blackletter_vtt"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# dynamic_linking = engine as dylibs + much faster dev-loop link times
+# (bevy's own recommendation for desktop dev builds; renamed from
+# `dynamic` in the 0.20 feature taxonomy).
+bevy = { version = "0.20.1", features = ["dynamic_linking"] }
+
+# Bevy's recommended dev profile: dependencies optimized (the engine is
+# where the time goes) while our own code stays unoptimized for fast
+# incremental rebuilds. Scoped to this workspace only.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# make bevy faster
+[profile.release]
+codegen-units = 1
+lto = "thin"
