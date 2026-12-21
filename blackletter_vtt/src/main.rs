@@ -20,16 +20,26 @@ use bevy::{
 
 mod cam;
 mod fog;
+mod grade;
 mod input;
 mod mapload;
 mod mirror;
 mod session;
+mod theme;
 
 /// Registers the embedded fog shader asset.
 struct FogShaderPlugin;
 impl bevy::app::Plugin for FogShaderPlugin {
     fn build(&self, app: &mut bevy::app::App) {
         fog::register_fog_shader(app);
+    }
+}
+
+/// Registers the embedded imported-map grading shader (plan §3.3).
+struct GradeShaderPlugin;
+impl bevy::app::Plugin for GradeShaderPlugin {
+    fn build(&self, app: &mut bevy::app::App) {
+        grade::register_grade_shader(app);
     }
 }
 
@@ -55,8 +65,12 @@ fn main() {
         .insert_resource(WinitSettings::desktop_app())
         .add_plugins(DefaultPlugins)
         .add_plugins(bevy::sprite_render::Material2dPlugin::<fog::FogMaterial>::default())
+        .add_plugins(bevy::sprite_render::Material2dPlugin::<grade::BackdropMaterial>::default())
         .add_plugins(FogShaderPlugin)
+        .add_plugins(GradeShaderPlugin)
         .insert_resource(session)
+        .insert_resource(theme::ActiveTheme::default())
+        .insert_resource(grade::GradeState::default())
         .insert_resource(session::LocalTable {
             encounter: blackletter_protocol::ids::EncounterId::new_v4(),
         })
@@ -87,6 +101,8 @@ fn main() {
                 input::draw_preview,
                 fog::reveal_keys,
                 fog::sync_fog_texture,
+                grade::grade_toggle,
+                theme::theme_cycle,
                 cam::camera_input,
                 cam::apply_camera,
             )

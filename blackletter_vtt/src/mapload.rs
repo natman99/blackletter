@@ -19,6 +19,7 @@ use blackletter_table::grid::Cell as GridCell;
 use blackletter_table::mapfile::{self, ImportedMap};
 
 use crate::fog::FogState;
+use crate::grade;
 use crate::mirror::CELL_PX;
 use crate::session::LocalTable;
 
@@ -69,6 +70,9 @@ pub fn discover_map() -> Option<PathBuf> {
 pub fn load_map(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<grade::BackdropMaterial>>,
+    theme: Res<crate::theme::ActiveTheme>,
     mut fog: ResMut<FogState>,
     mut table_map: ResMut<TableMap>,
     table: Res<LocalTable>,
@@ -137,12 +141,22 @@ pub fn load_map(
         let handle = images.add(img);
         let span_x = imported.cells_x as f32 * CELL_PX;
         let span_y = imported.cells_y as f32 * CELL_PX;
-        let mut sprite = Sprite::from_image(handle);
-        // Stretch the art over the map extent regardless of its
-        // native pixel size (the 2-point align tool adjusts this).
-        sprite.custom_size = Some(Vec2::new(span_x, span_y));
+        // Graded backdrop (plan §2.3/§3.3): a material quad, not a
+        // plain sprite, so the 3-mode toggle runs per fragment over
+        // the source texture — the image file is never modified.
+        let ramp = [
+            grade::ramp_srgb(theme.palette.bg),
+            grade::ramp_srgb(theme.map_tokens.room_fill),
+            grade::ramp_srgb(theme.palette.text),
+        ];
+        let material = materials.add(grade::BackdropMaterial {
+            map: handle,
+            mode: grade::mode_code(grade::GradeMode::Original),
+            ramp,
+        });
         commands.spawn((
-            sprite,
+            Mesh2d(meshes.add(Rectangle::new(span_x, span_y))),
+            MeshMaterial2d(material),
             // Map cells run 0..cells: center the quad on the extent.
             Transform::from_xyz(span_x / 2.0, span_y / 2.0, -1.0),
             crate::TABLE_LAYER,

@@ -20,6 +20,7 @@ bevy = { version = "0.20.1", features = ["dynamic_linking"] }
 anyhow = "1"
 blackletter_protocol = { path = "../blackletter_protocol" }
 blackletter_table = { path = "../blackletter_table" }
+blackletter_theme = { path = "../blackletter_theme" }
 blackletter_server = { path = "blackletter_server" }
 
 # Bevy's recommended dev profile: dependencies optimized (the engine is

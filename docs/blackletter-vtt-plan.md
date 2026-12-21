@@ -230,7 +230,7 @@ pub enum FieldPolicy<T> {
 * **Phase 2 addendum (v2 fold — open):** the visual-identity and Draft Mode items folded in from the v2.0 spec, slotted here and into Phase 3 where they fit v1's phasing:
   * `blackletter_theme` crate (see §3.7) — extract the three palettes + map tokens with WCAG gates; prerequisite for the shader work below.
   * `blackletter_map` crate + Draft Mode (`InputMode::Draft`, CSG carving, SDF bake, `draft_map.wesl` Laser-Cut 2.1D walls, dot grid, elevation hachures feeding Δz-aware A\* — which also closes the `Cell.z` gap noted in Phase 1).
-  * 3-mode imported-map grading shader (`Original` / `Tactical Mute` / `Ink Plate`).
+  * 3-mode imported-map grading shader (`Original` / `Tactical Mute` / `Ink Plate`). **DONE 2026-12-21** (`grade.rs`/`grade.wesl`): backdrop is now a `Material2d<BackdropMaterial>` quad (source image untouched); `g` cycles modes per scene, `t` cycles the three palettes and re-pushes the Ink Plate ramp (`bg`→`room_fill`→`text`) into every backdrop. `theme.rs` holds the `ActiveTheme` resource over the `blackletter_theme` palettes. WESL pipeline compiles clean on Vulkan/RTX (runtime-verified); interactive key verification deferred to the user's desktop (agent-display input injection is broken).
   * Coordinate rails + bottom hotkey tray + 1px casings/readout pills (§3.7).
   * Two-quad fog with the 1px `accent` DM contour (§3.3's original spec — current build is the single-quad manual mode; the second quad + contour land with the theme tokens).
 
