@@ -84,6 +84,11 @@ fn main() {
         .insert_resource(fog::FogDirty::default())
         // spawn_table queries the player window entity: order matters.
         .add_systems(Startup, (spawn_player_window, spawn_table).chain())
+        // A closed window despawns its Window component (winit's
+        // despawn_windows runs in Last); a camera still targeting the
+        // dead entity panics the renderer's extractor. Drop those
+        // cameras in the next Update, before extraction runs.
+        .add_systems(Update, cleanup_dead_cameras)
         // load_map first: it resizes the fog before spawn_fog builds
         // the texture/quad from FogState.
         .add_systems(Startup, (mapload::load_map, fog::spawn_fog).chain())
@@ -129,6 +134,26 @@ fn spawn_player_window(mut commands: Commands) {
 /// primary (DM) window without positional assumptions.
 #[derive(Component)]
 struct PlayerWindow;
+
+/// A window the WM has asked to close: winit marks it `ClosingWindow`
+/// during event handling, then despawns it in `Last` — after this
+/// Update runs and before the renderer extracts. Cameras still
+/// targeting it would panic the extractor ("RenderTarget::Window
+/// missing"), so drop them while the window is merely closing.
+fn cleanup_dead_cameras(
+    mut commands: Commands,
+    cams: Query<(Entity, &RenderTarget), With<Camera>>,
+    closing: Query<(), With<bevy::window::ClosingWindow>>,
+) {
+    for (cam, target) in cams.iter() {
+        if let RenderTarget::Window(WindowRef::Entity(w)) = *target
+            && closing.get(w).is_ok()
+        {
+            info!("window {w:?} closing: despawning its camera {cam:?}");
+            commands.entity(cam).despawn();
+        }
+    }
+}
 
 /// One scene, two cameras: each window gets its own camera, and the
 /// layer mask is what keeps DM-only entities out of the player view.

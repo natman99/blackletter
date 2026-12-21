@@ -107,10 +107,22 @@ pub fn grade_toggle(
         GradeMode::InkPlate => GradeMode::Original,
     };
     let code = mode_code(state.mode);
+    let mut n = 0;
     for mat in backdrops.iter() {
         if let Some(mut m) = materials.get_mut(mat) {
             m.mode = code;
+            n += 1;
         }
     }
-    bevy::log::info!("backdrop grading: {:?}", state.mode);
+    // A Tactical Sketch session (no map file) has no backdrop quad:
+    // grading has nothing to grade. Log it so `g` is self-diagnosing.
+    if n == 0 {
+        bevy::log::warn!(
+            "backdrop grading: {:?} — but no backdrop quad exists \
+             (sketch fallback: no map file loaded?)",
+            state.mode
+        );
+    } else {
+        bevy::log::info!("backdrop grading: {:?} ({n} quad(s))", state.mode);
+    }
 }
