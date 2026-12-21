@@ -165,8 +165,22 @@ pub enum FieldPolicy<T> {
 
 ### Phase 0: Shared Core Upgrades (`blackletter_types` & `blackletter_dungeon`)
 
-* `area_of_effect` is **already normalized** in the database layer (`database/spell.rs`, mirrored into sheet spells) — what remains is round-normalized `duration` (today a raw SRD string), `zone_tags`, and `roll_triggers` on spell/feature structs.
-* Add stable IDs (see ID strategy below), split `combat_revision`/`build_revision`, `unidentified`/decoy item fields, `visibility` corpus tags, `blake3` manifest hashing, and token defaults (art hash, footprint, senses, light) to `blackletter_types`.* Add optional `tactical_link` room pointers to `blackletter_dungeon`.
+* **DONE 2026-12-21.** `area_of_effect` was **already normalized** in the
+  database layer; landed since: round-normalized `duration`
+  (`sheet::spells::duration`, `Spell::duration_norm()` computed not
+  stored), `zone_tags` (`ZoneTag`, six tags fixed against SRD text),
+  and `roll_triggers` (`feature::triggers::RollTrigger` on `Feature`).
+* **DONE 2026-12-21.** Split `combat_revision`/`build_revision`
+  (serde(default), back-compat tested), `unidentified`/`identified_by`
+  item fields, `visibility` corpus tags (`Visibility` enum, pack
+  `visibility.json` sidecar, `visibility:public|dm` DSL key), `blake3`
+  manifest hashing (`database::manifest::CorpusManifest`), and token
+  defaults (`TokenDefaults`: art hash, footprint, light — senses
+  deliberately NOT duplicated, the sheet's `senses` stays the source)
+  in `blackletter_types`. Optional `tactical_link` room pointers in
+  `blackletter_dungeon`. Stable IDs: recommendation recorded below
+  (UUID for table-side refs, slug for corpus lookups) — the wire
+  protocol work in Phase 1 is where it lands.
 * **ID strategy (decision needed before Phase 1):** the corpus is keyed on
   5e-database slugs (`index`) and sheets reference rows by name
   (`grants::name_eq`); the VTT needs stable IDs that survive corpus edits,
