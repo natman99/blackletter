@@ -6,6 +6,7 @@ members = [
 	"blackletter_protocol",
 	"blackletter_table",
 	"blackletter_scripting",
+	"blackletter_theme",
 	"blackletter_types",
 ]
 # blackletter_vtt is its OWN workspace (see its Cargo.toml): the o3-for-
