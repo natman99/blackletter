@@ -19,6 +19,7 @@ use bevy::{
 };
 
 mod cam;
+mod chrome;
 mod fog;
 mod grade;
 mod input;
@@ -70,7 +71,8 @@ fn main() {
         .add_plugins(GradeShaderPlugin)
         .insert_resource(session)
         .insert_resource(theme::ActiveTheme::default())
-        .insert_resource(grade::GradeState::default())
+        .insert_resource(theme::ThemeChanged::default())
+        .insert_resource(grade::GradeState::from_env())
         .insert_resource(session::LocalTable {
             encounter: blackletter_protocol::ids::EncounterId::new_v4(),
         })
@@ -84,6 +86,8 @@ fn main() {
         .insert_resource(fog::FogDirty::default())
         // spawn_table queries the player window entity: order matters.
         .add_systems(Startup, (spawn_player_window, spawn_table).chain())
+        // Chrome needs TableCameras from spawn_table.
+        .add_systems(Startup, chrome::spawn_chrome.after(spawn_table))
         // A closed window despawns its Window component (winit's
         // despawn_windows runs in Last); a camera still targeting the
         // dead entity panics the renderer's extractor. Drop those
@@ -108,6 +112,8 @@ fn main() {
                 fog::sync_fog_texture,
                 grade::grade_toggle,
                 theme::theme_cycle,
+                chrome::retheme_chrome,
+                chrome::sync_tray,
                 cam::camera_input,
                 cam::apply_camera,
             )
@@ -144,6 +150,7 @@ fn cleanup_dead_cameras(
     mut commands: Commands,
     cams: Query<(Entity, &RenderTarget), With<Camera>>,
     closing: Query<(), With<bevy::window::ClosingWindow>>,
+    chrome: Query<(Entity, &bevy::ui::UiTargetCamera), With<crate::chrome::ChromeRoot>>,
 ) {
     for (cam, target) in cams.iter() {
         if let RenderTarget::Window(WindowRef::Entity(w)) = *target
@@ -151,6 +158,12 @@ fn cleanup_dead_cameras(
         {
             info!("window {w:?} closing: despawning its camera {cam:?}");
             commands.entity(cam).despawn();
+            // Chrome targeted at the dead camera goes with it.
+            for (root, ui_cam) in chrome.iter() {
+                if ui_cam.entity() == cam {
+                    commands.entity(root).despawn();
+                }
+            }
         }
     }
 }
@@ -166,7 +179,7 @@ fn spawn_table(
 ) {
     let (dm, player) = (*dm, *player);
 
-    commands.spawn((
+    let dm_cam = commands.spawn((
         Camera2d,
         Camera {
             order: 0,
@@ -175,8 +188,8 @@ fn spawn_table(
         // 0.20: the render target is its own component, not a Camera field.
         RenderTarget::Window(WindowRef::Entity(dm)),
         dm_layers(),
-    ));
-    commands.spawn((
+    )).id();
+    let player_cam = commands.spawn((
         Camera2d,
         Camera {
             order: 1,
@@ -184,7 +197,8 @@ fn spawn_table(
         },
         RenderTarget::Window(WindowRef::Entity(player)),
         TABLE_LAYER,
-    ));
+    )).id();
+    commands.insert_resource(chrome::TableCameras { dm: dm_cam, player: player_cam });
 }
 
 /// Title the primary window as the cockpit. `AlwaysOnTop` is deliberate

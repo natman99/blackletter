@@ -23,8 +23,9 @@ use blackletter_table::path::{find_path, GridMap};
 use crate::mirror::{cell_to_world, CELL_PX};
 use crate::session::{LocalSession, LocalTable};
 
-#[derive(Resource, PartialEq, Eq)]
+#[derive(Resource, Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub enum InputMode {
+    #[default]
     Table,
     Inspect,
 }

@@ -33,6 +33,7 @@ pub fn theme_cycle(
     mut theme: ResMut<ActiveTheme>,
     mut materials: ResMut<Assets<BackdropMaterial>>,
     mut fog_materials: ResMut<Assets<crate::fog::FogMaterial>>,
+    mut changed: ResMut<ThemeChanged>,
     backdrops: Query<&MeshMaterial2d<BackdropMaterial>>,
     fogs: Query<&MeshMaterial2d<crate::fog::FogMaterial>>,
 ) {
@@ -57,7 +58,13 @@ pub fn theme_cycle(
         }
     }
     bevy::log::info!("theme: {}", theme.name);
+    // Chrome (rails/tray) re-reads the palette wholesale.
+    changed.0 = true;
 }
+
+/// Change flag: `t` sets it, `chrome::retheme_chrome` consumes it.
+#[derive(Resource, Default)]
+pub struct ThemeChanged(pub bool);
 
 impl Default for ActiveTheme {
     fn default() -> Self {
