@@ -19,12 +19,17 @@ use bevy::{
 };
 
 mod cam;
+mod input;
 mod mirror;
 mod session;
 
 /// The DM cockpit sees layers 0+1; the player window sees layer 0 only.
 /// (`RenderLayers::with` is not const in 0.20.1, so the DM mask is a fn.)
 pub const TABLE_LAYER: RenderLayers = RenderLayers::layer(0);
+
+/// DM-only layer (the players' camera mask excludes it): hover
+/// previews, hidden-token markers, cockpit annotations.
+pub const DM_LAYER: RenderLayers = RenderLayers::layer(1);
 
 fn dm_layers() -> RenderLayers {
     RenderLayers::layer(0).with(1)
@@ -44,13 +49,21 @@ fn main() {
             encounter: blackletter_protocol::ids::EncounterId::new_v4(),
         })
         .insert_resource(cam::TableCamera::default())
+        .insert_resource(input::InputMode::Table)
+        .insert_resource(input::Selection::default())
+        .insert_resource(input::MovePreview::default())
+        .insert_resource(input::PreviewChanged::default())
         // spawn_table queries the player window entity: order matters.
         .add_systems(Startup, (spawn_player_window, spawn_table).chain())
         .add_systems(
             Update,
             (
+                input::mode_keys,
                 mirror::sync_tokens,
                 mirror::apply_outcomes,
+                input::hover_preview,
+                input::click_actions,
+                input::draw_preview,
                 cam::camera_input,
                 cam::apply_camera,
             )

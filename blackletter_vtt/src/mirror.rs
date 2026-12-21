@@ -71,9 +71,10 @@ pub fn sync_tokens(
 pub fn apply_outcomes(
     session: Res<crate::session::LocalSession>,
     mut q: Query<(&TokenView, &mut Transform)>,
-    mut commands: Commands,
+    commands: Commands,
 ) {
     for out in session.drain() {
+        let _ = (out.seq, &out.outcome); // future toasts key on seq+outcome
         for body in out.bodies {
             match body {
                 blackletter_protocol::messages::MessageBody::TokenMoved { token, to, .. } => {
