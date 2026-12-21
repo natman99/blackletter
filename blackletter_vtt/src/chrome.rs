@@ -375,30 +375,41 @@ pub fn sync_rails(
             window.physical_size().y as f32,
         );
 
-        // World extent visible: physical px * scale (Bevy ortho
-        // semantics), around the camera center.
+        // Bevy ortho semantics: `scale` is WORLD UNITS PER PHYSICAL
+        // PIXEL. So the visible world extent is phys * scale, and
+        // one grid cell (CELL_PX world units) occupies
+        // CELL_PX / scale physical px = CELL_PX / (scale * sf)
+        // logical px. (Bigger scale = zoomed OUT = smaller cells.)
         let (cx, cy) = (xf.translation.x, xf.translation.y);
+        let world_per_logical = zoom * sf;
+        let pitch = CELL_PX / world_per_logical;
         let plan = match bar.axis {
             Axis::X => {
-                let world_left = cx - phys_w / 2.0 * zoom;
-                let pitch = CELL_PX * zoom / sf;
+                // Cells begin after the corner box: the rail's
+                // leading edge is LEFT_RAIL_PX logical px in from
+                // the window edge, so the world coordinate there is
+                // what labels must align to.
+                let world_left =
+                    cx - phys_w / 2.0 * zoom + LEFT_RAIL_PX * world_per_logical;
                 let rail_len = (phys_w / sf) - LEFT_RAIL_PX;
                 let start = world_left.div_euclid(CELL_PX) as i32;
-                let first_size = pitch - (world_left - start as f32 * CELL_PX) / sf;
+                let first_size =
+                    pitch - (world_left - start as f32 * CELL_PX) / world_per_logical;
                 make_plan(start, pitch, rail_len, first_size)
             }
             Axis::Y => {
                 // Rails read top-to-bottom; world y grows upward,
-                // so the top edge shows the highest coordinate.
-                let world_top = cy + phys_h / 2.0 * zoom;
-                let pitch = CELL_PX * zoom / sf;
+                // so the rail's top edge shows the highest coord.
+                // The rail starts below the top rail (RAIL_PX).
+                let world_top =
+                    cy + phys_h / 2.0 * zoom - RAIL_PX * world_per_logical;
                 let rail_len = (phys_h / sf) - RAIL_PX - TRAY_PX;
                 let start = world_top.div_euclid(CELL_PX) as i32;
                 // The leading cell pokes ABOVE the rail's top edge:
-                // its visible height is from its bottom (start*C)
-                // up to world_top (mirror of the X case, where the
-                // cell pokes left past the rail's left edge).
-                let first_size = (world_top - start as f32 * CELL_PX) / sf;
+                // its visible height runs from its bottom (start*C)
+                // up to world_top.
+                let first_size =
+                    (world_top - start as f32 * CELL_PX) / world_per_logical;
                 make_plan(start, pitch, rail_len, first_size)
             }
         };
