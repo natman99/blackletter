@@ -367,49 +367,48 @@ pub fn sync_rails(
         let window = cam_window;
         let Projection::Orthographic(ortho) = proj else { continue };
         let zoom = ortho.scale;
-        // UI nodes are logical px; the window's physical size is
-        // what the projection maps to world units.
-        let sf = window.scale_factor().max(f32::EPSILON);
-        let (phys_w, phys_h) = (
-            window.physical_size().x as f32,
-            window.physical_size().y as f32,
-        );
 
-        // Bevy ortho semantics: `scale` is WORLD UNITS PER PHYSICAL
-        // PIXEL. So the visible world extent is phys * scale, and
-        // one grid cell (CELL_PX world units) occupies
-        // CELL_PX / scale physical px = CELL_PX / (scale * sf)
-        // logical px. (Bigger scale = zoomed OUT = smaller cells.)
+        // Bevy ortho semantics (verified against bevy_render's
+        // camera_system): the projection is updated with the
+        // camera's *logical* viewport size, so `scale` is world
+        // units per LOGICAL pixel — DPI-independent. Visible world
+        // extent = logical size * zoom; one grid cell occupies
+        // CELL_PX / zoom logical px. (Bigger zoom = zoomed OUT.)
+        // UI nodes are logical px too, so everything below stays in
+        // logical px and scale_factor never enters the math —
+        // multiplying by it was the 200%-display doubling.
+        let sf = window.scale_factor().max(f32::EPSILON);
+        let (lw, lh) = (
+            window.physical_size().x as f32 / sf,
+            window.physical_size().y as f32 / sf,
+        );
         let (cx, cy) = (xf.translation.x, xf.translation.y);
-        let world_per_logical = zoom * sf;
-        let pitch = CELL_PX / world_per_logical;
+        let pitch = CELL_PX / zoom;
         let plan = match bar.axis {
             Axis::X => {
                 // Cells begin after the corner box: the rail's
                 // leading edge is LEFT_RAIL_PX logical px in from
                 // the window edge, so the world coordinate there is
                 // what labels must align to.
-                let world_left =
-                    cx - phys_w / 2.0 * zoom + LEFT_RAIL_PX * world_per_logical;
-                let rail_len = (phys_w / sf) - LEFT_RAIL_PX;
+                let world_left = cx - lw / 2.0 * zoom + LEFT_RAIL_PX * zoom;
+                let rail_len = lw - LEFT_RAIL_PX;
                 let start = world_left.div_euclid(CELL_PX) as i32;
                 let first_size =
-                    pitch - (world_left - start as f32 * CELL_PX) / world_per_logical;
+                    pitch - (world_left - start as f32 * CELL_PX) / zoom;
                 make_plan(start, pitch, rail_len, first_size)
             }
             Axis::Y => {
                 // Rails read top-to-bottom; world y grows upward,
                 // so the rail's top edge shows the highest coord.
                 // The rail starts below the top rail (RAIL_PX).
-                let world_top =
-                    cy + phys_h / 2.0 * zoom - RAIL_PX * world_per_logical;
-                let rail_len = (phys_h / sf) - RAIL_PX - TRAY_PX;
+                let world_top = cy + lh / 2.0 * zoom - RAIL_PX * zoom;
+                let rail_len = lh - RAIL_PX - TRAY_PX;
                 let start = world_top.div_euclid(CELL_PX) as i32;
                 // The leading cell pokes ABOVE the rail's top edge:
                 // its visible height runs from its bottom (start*C)
                 // up to world_top.
                 let first_size =
-                    (world_top - start as f32 * CELL_PX) / world_per_logical;
+                    (world_top - start as f32 * CELL_PX) / zoom;
                 make_plan(start, pitch, rail_len, first_size)
             }
         };
