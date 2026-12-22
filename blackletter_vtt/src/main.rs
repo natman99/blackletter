@@ -21,6 +21,7 @@ use bevy::{
 
 mod cam;
 mod chrome;
+mod draft;
 mod fog;
 mod grade;
 mod input;
@@ -43,6 +44,14 @@ struct GradeShaderPlugin;
 impl bevy::app::Plugin for GradeShaderPlugin {
     fn build(&self, app: &mut bevy::app::App) {
         grade::register_grade_shader(app);
+    }
+}
+
+/// Registers the embedded draft-map SDF shader (plan §3.3 tier 1).
+struct DraftShaderPlugin;
+impl bevy::app::Plugin for DraftShaderPlugin {
+    fn build(&self, app: &mut bevy::app::App) {
+        draft::register_draft_shader(app);
     }
 }
 
@@ -93,8 +102,10 @@ fn main() {
         .add_plugins(bevy::sprite_render::Material2dPlugin::<fog::FogMaterial>::default())
         .add_plugins(bevy::sprite_render::Material2dPlugin::<fog::FogDmMaterial>::default())
         .add_plugins(bevy::sprite_render::Material2dPlugin::<grade::BackdropMaterial>::default())
+        .add_plugins(bevy::sprite_render::Material2dPlugin::<draft::DraftMaterial>::default())
         .add_plugins(FogShaderPlugin)
         .add_plugins(GradeShaderPlugin)
+        .add_plugins(DraftShaderPlugin)
         .insert_resource(session)
         .insert_resource(theme::ActiveTheme::default())
         .insert_resource(theme::ThemeChanged::default())
@@ -109,6 +120,8 @@ fn main() {
         .insert_resource(input::Selection::default())
         .insert_resource(input::MovePreview::default())
         .insert_resource(input::PreviewChanged::default())
+        .insert_resource(draft::DraftState::default())
+        .insert_resource(draft::DraftChanged::default())
         .insert_resource(fog::FogState::new_all_fogged())
         .insert_resource(mapload::TableMap::sketch())
         .insert_resource(fog::FogDirty::default())
@@ -124,6 +137,7 @@ fn main() {
         // load_map first: it resizes the fog before spawn_fog builds
         // the texture/quad from FogState.
         .add_systems(Startup, (mapload::load_map, fog::spawn_fog).chain())
+        .add_systems(Startup, draft::spawn_draft_quad)
         .add_systems(
             Update,
             // Nested chains: a flat 21-tuple exceeds the 20-tuple
@@ -131,6 +145,9 @@ fn main() {
             (
                 (
                     input::mode_keys,
+                    draft::draft_input,
+                    draft::draw_draft_ghost,
+                    draft::sync_draft_texture,
                     mirror::sync_tokens,
                     mirror::apply_outcomes,
                     mirror::ping_visuals,

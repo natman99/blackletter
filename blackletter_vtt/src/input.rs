@@ -28,6 +28,8 @@ pub enum InputMode {
     #[default]
     Table,
     Inspect,
+    /// Tactical sketch (plan §3.3 tier 1): CSG floor carving.
+    Draft,
 }
 
 /// The DM's selected token (cockpit-side selection state).
@@ -48,7 +50,8 @@ pub struct MovePreview {
 
 pub const SPEED_FT: u32 = 30;
 
-/// Tab toggles the modal mode (Table <-> Inspect).
+/// Tab toggles the modal mode (Table <-> Inspect); `b` enters Draft
+/// (plan §3.3 tier 1: `InputMode::Draft` alongside the v1 modes).
 pub fn mode_keys(mut mode: ResMut<InputMode>, keys: Res<ButtonInput<KeyCode>>) {
     if keys.just_pressed(KeyCode::Tab) {
         *mode = if *mode == InputMode::Table {
@@ -56,6 +59,9 @@ pub fn mode_keys(mut mode: ResMut<InputMode>, keys: Res<ButtonInput<KeyCode>>) {
         } else {
             InputMode::Table
         };
+    }
+    if keys.just_pressed(KeyCode::KeyB) && *mode != InputMode::Draft {
+        *mode = InputMode::Draft;
     }
 }
 

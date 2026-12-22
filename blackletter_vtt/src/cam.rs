@@ -67,6 +67,7 @@ const ZOOM_MAX: f32 = 4.0;
 pub fn camera_input(
     keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
+    mode: Res<crate::input::InputMode>,
     mut wheels_ev: MessageReader<MouseWheel>,
     cams: Res<crate::chrome::TableCameras>,
     live: Query<(), With<Camera>>,
@@ -85,21 +86,26 @@ pub fn camera_input(
     let dm_alive = live.get(cams.dm).is_ok();
     let dm = dm.into_inner();
     let table = table.into_inner();
+    // Draft mode owns a/d (and c/r as brushes): WASD pan is off.
+    let wasd = *mode != crate::input::InputMode::Draft;
     if player_focused || !dm_alive {
-        drive_view(&mut table.center, &mut table.zoom, &keys, &mut wheels_ev, time.delta_secs());
+        drive_view(&mut table.center, &mut table.zoom, &keys, &mut wheels_ev, time.delta_secs(), wasd);
     } else {
-        drive_view(&mut dm.center, &mut dm.zoom, &keys, &mut wheels_ev, time.delta_secs());
+        drive_view(&mut dm.center, &mut dm.zoom, &keys, &mut wheels_ev, time.delta_secs(), wasd);
     }
 }
 
 /// Wheel zoom + key pan on one view (split so the DM/broadcast
-/// branch can hand either resource pair to it).
+/// branch can hand either resource pair to it). `wasd` gates the
+/// WASD pan keys off in modes that own them (Draft brushes use
+/// a/d/c/r; arrows and wheel always drive the camera).
 fn drive_view(
     center: &mut Vec2,
     zoom: &mut f32,
     keys: &ButtonInput<KeyCode>,
     wheels_ev: &mut MessageReader<MouseWheel>,
     dt: f32,
+    wasd: bool,
 ) {
     for ev in wheels_ev.read() {
         let factor = (-ev.y * 0.001).exp2();
@@ -110,23 +116,30 @@ fn drive_view(
     // panning 2.4x faster on a 144Hz display.)
     let step = 600.0 * *zoom * dt.min(0.1); // clamp: no teleport after a stall
     let mut d = Vec2::ZERO;
-    for k in [KeyCode::KeyA, KeyCode::ArrowLeft] {
-        if keys.pressed(k) {
+    // Arrows always pan (Draft mode owns WASD letters, not arrows).
+    if keys.pressed(KeyCode::ArrowLeft) {
+        d.x -= step;
+    }
+    if keys.pressed(KeyCode::ArrowRight) {
+        d.x += step;
+    }
+    if keys.pressed(KeyCode::ArrowUp) {
+        d.y += step;
+    }
+    if keys.pressed(KeyCode::ArrowDown) {
+        d.y -= step;
+    }
+    if wasd {
+        if keys.pressed(KeyCode::KeyA) {
             d.x -= step;
         }
-    }
-    for k in [KeyCode::KeyD, KeyCode::ArrowRight] {
-        if keys.pressed(k) {
+        if keys.pressed(KeyCode::KeyD) {
             d.x += step;
         }
-    }
-    for k in [KeyCode::KeyW, KeyCode::ArrowUp] {
-        if keys.pressed(k) {
+        if keys.pressed(KeyCode::KeyW) {
             d.y += step;
         }
-    }
-    for k in [KeyCode::KeyS, KeyCode::ArrowDown] {
-        if keys.pressed(k) {
+        if keys.pressed(KeyCode::KeyS) {
             d.y -= step;
         }
     }

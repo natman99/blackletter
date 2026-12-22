@@ -1,0 +1,703 @@
+//! Draft Mode (plan §3.3 tier 1, Phase 2): `InputMode::Draft` —
+//! fast architectural drawing over the headless `blackletter_map`
+//! carver. The Bevy side is an input shell + one render quad; all
+//! geometry lives in `blackletter_map::csg` (tested headless).
+//!
+//! Keymap (plan): `b` enters Draft from Table, `Esc` exits straight
+//! back; `r` Room, `c` Corridor (`[`/`]` width), `p` Polygon (click
+//! points, `Enter`/right-click closes, `Backspace` pops), `d` Portal
+//! Snap (single door cell); `Alt`-drag subtracts (pillars/alcoves);
+//! `u` undoes the last carve. 5-ft grid snap is the cell — every
+//! brush works in whole cells (freeform/2.5-ft snapping is plan
+//! polish and needs sub-cell pointer math).
+//!
+//! On every commit: the carver re-bakes the SDF over dirty bounds,
+//! and the carving folds into `TableMap.cells` — walls land in A*
+//! collision immediately (the plan's "Esc exits immediately baking
+//! walls into fog, A*, cover" — fog/cover already read the cell
+//! map). Undo folds too: cells inside the carving's PREVIOUS bounds
+//! that the undo removed reset to open (draft only touches its own
+//! bounds; imported walls under a carve are replaced by design).
+//!
+//! Rendering: ONE `draft_map.wesl` quad (layer 1, DM cockpit only —
+//! players see carved walls through the fog/cell model, not the
+//! DM's in-progress drafting) sampling the R16Float SDF: laser-cut
+//! wall band outside the boundary, accent hairline ON the boundary,
+//! dot grid inside floor. Zero `time` uniforms — 0% GPU at rest.
+//!
+//! SDF resolution: the plan says ~8 px/tile; at 50 px cells that
+//! makes the laser-cut hairline blocky, so we bake 32 px/cell
+//! (1536² R16Float ≈ 4.5 MB). The texture is fixed-extent (cells
+//! -24..24, covering the dev sketch field); carves beyond it warn
+//! and clamp.
+
+use bevy::asset::{embedded_path, Asset, AssetPath, RenderAssetUsages};
+use bevy::prelude::*;
+use bevy::render::render_resource::{
+    AsBindGroup, Extent3d, TextureDimension, TextureFormat,
+};
+use bevy::shader::ShaderRef;
+use bevy::sprite_render::{AlphaMode2d, Material2d};
+
+use blackletter_map::csg::FloorCarver;
+use blackletter_map::sdf::{self as mapsdf, SdfBaker};
+use blackletter_table::grid::Pos;
+
+use crate::chrome::TableCameras;
+use crate::input::InputMode;
+use crate::mapload::TableMap;
+use crate::mirror::CELL_PX;
+use crate::theme;
+
+/// SDF texels per grid cell (see module docs for the deviation
+/// from the plan's ~8).
+pub const SDF_PX_PER_CELL: i32 = 32;
+/// Texture extent in cells (square), anchored at cell
+/// (TEX_ORIGIN, TEX_ORIGIN). Covers the dev sketch field (-20..20).
+pub const TEX_CELLS: i32 = 48;
+pub const TEX_ORIGIN: i32 = -24;
+
+/// Laser-cut wall band half-width, world px.
+const WALL_HALF_PX: f32 = 3.0;
+/// Dot-grid spacing inside floor, world px (half a cell).
+const DOT_SPACING_PX: f32 = 10.0;
+
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Brush {
+    /// Drag a rectangle of floor (`r`).
+    Room,
+    /// Drag a corridor of fixed width (`c`).
+    Corridor,
+    /// Click points, close with Enter/right-click (`p`).
+    Polygon,
+    /// Single door cell: floor + portal marker (`d`).
+    Door,
+}
+
+/// An in-progress drag (start cell, subtract flag from Alt).
+#[derive(Debug, Clone, Copy)]
+pub struct Drag {
+    pub start: Pos,
+    pub subtract: bool,
+}
+
+#[derive(Resource)]
+pub struct DraftState {
+    pub carver: FloorCarver,
+    pub brush: Brush,
+    /// Corridor width in cells (`[`/`]`).
+    pub width_cells: i32,
+    pub drag: Option<Drag>,
+    /// Committed polygon vertices (cell coords) while `p` is active.
+    pub poly: Vec<Pos>,
+    pub hover: Option<Pos>,
+    /// Carver snapshots for `u` (draft-local undo; the actor's `u`
+    /// is Table-mode only).
+    undo: Vec<FloorCarver>,
+    /// Bounds folded into `TableMap.cells` on the last commit — the
+    /// next fold resets these first so undo removes its walls.
+    last_bounds: Option<(i32, i32, i32, i32)>,
+    /// Bounds baked into the SDF texture — the next bake dirties the
+    /// union so undo re-bakes the area it removed.
+    baked_bounds: Option<(i32, i32, i32, i32)>,
+    pub dirty: bool,
+}
+
+impl Default for DraftState {
+    fn default() -> Self {
+        Self {
+            carver: FloorCarver::empty(),
+            brush: Brush::Room,
+            width_cells: 1,
+            drag: None,
+            poly: Vec::new(),
+            hover: None,
+            undo: Vec::new(),
+            last_bounds: None,
+            baked_bounds: None,
+            dirty: false,
+        }
+    }
+}
+
+impl DraftState {
+    /// Snapshot before a mutation, then run it.
+    fn commit(&mut self, f: impl FnOnce(&mut FloorCarver)) {
+        self.undo.push(self.carver.clone());
+        f(&mut self.carver);
+        self.dirty = true;
+    }
+
+    fn undo_last(&mut self) {
+        if let Some(prev) = self.undo.pop() {
+            self.carver = prev;
+            self.dirty = true;
+        }
+    }
+
+    /// The inclusive cell rectangle spanned by the active drag
+    /// ending at `end`.
+    #[must_use]
+    pub fn drag_span(&self, end: Pos) -> Option<(i32, i32, i32, i32)> {
+        let start = self.drag?.start;
+        Some((
+            start.0.min(end.0),
+            start.1.min(end.1),
+            start.0.max(end.0),
+            start.1.max(end.1),
+        ))
+    }
+}
+
+/// Cells spanned by an inclusive corner-to-corner rectangle.
+#[must_use]
+pub fn rect_cells(a: Pos, b: Pos) -> Vec<Pos> {
+    let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
+    let (y0, y1) = (a.1.min(b.1), a.1.max(b.1));
+    (y0..=y1).flat_map(|y| (x0..=x1).map(move |x| Pos(x, y))).collect()
+}
+
+/// Corridor cells: the dominant-axis span, `width` cells thick,
+/// centered on the start cell's row/column.
+#[must_use]
+pub fn corridor_cells(start: Pos, end: Pos, width: i32) -> Vec<Pos> {
+    let width = width.max(1);
+    let dx = (end.0 - start.0).abs();
+    let dy = (end.1 - start.1).abs();
+    if dx >= dy {
+        let (x0, x1) = (start.0.min(end.0), start.0.max(end.0));
+        let y0 = start.1 - width / 2;
+        (y0..y0 + width).flat_map(|y| (x0..=x1).map(move |x| Pos(x, y))).collect()
+    } else {
+        let (y0, y1) = (start.1.min(end.1), start.1.max(end.1));
+        let x0 = start.0 - width / 2;
+        (y0..=y1).flat_map(|y| (x0..x0 + width).map(move |x| Pos(x, y))).collect()
+    }
+}
+
+/// Cells along the polygon's open segment (last vertex -> hover),
+/// walked in 8-connected cell steps.
+#[must_use]
+pub fn poly_ghost(poly: &[Pos], hover: Pos) -> Vec<Pos> {
+    let Some(&last) = poly.last() else { return vec![hover] };
+    let (dx, dy) = (hover.0 - last.0, hover.1 - last.1);
+    let steps = dx.abs().max(dy.abs()).max(1);
+    (1..=steps)
+        .map(|i| {
+            Pos(
+                last.0 + (dx as f64 * f64::from(i) / f64::from(steps)).round() as i32,
+                last.1 + (dy as f64 * f64::from(i) / f64::from(steps)).round() as i32,
+            )
+        })
+        .collect()
+}
+
+// ---- input ----
+
+/// Draft-mode input: brush keys, drags, polygon clicks, undo, Esc.
+pub fn draft_input(
+    mut mode: ResMut<InputMode>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    windows: Single<&Window, With<bevy::window::PrimaryWindow>>,
+    cam: Res<crate::cam::DmCamera>,
+    mut draft: ResMut<DraftState>,
+    mut map: ResMut<TableMap>,
+    mut changed: ResMut<DraftChanged>,
+) {
+    if *mode != InputMode::Draft {
+        return;
+    }
+    let size = windows.size();
+    let hover_now = windows.cursor_position().map(|c| {
+        crate::input::window_px_to_cell(c.x, c.y, size.x, size.y, cam.center, cam.zoom)
+    });
+    if hover_now != draft.hover {
+        draft.hover = hover_now;
+        changed.0 = true;
+    }
+
+    // Brush selection.
+    if keys.just_pressed(KeyCode::KeyR) {
+        draft.brush = Brush::Room;
+        draft.poly.clear();
+    }
+    if keys.just_pressed(KeyCode::KeyC) {
+        draft.brush = Brush::Corridor;
+        draft.poly.clear();
+    }
+    if keys.just_pressed(KeyCode::KeyP) {
+        draft.brush = Brush::Polygon;
+    }
+    if keys.just_pressed(KeyCode::KeyD) {
+        draft.brush = Brush::Door;
+        draft.poly.clear();
+    }
+    if keys.just_pressed(KeyCode::BracketLeft) {
+        draft.width_cells = (draft.width_cells - 1).max(1);
+    }
+    if keys.just_pressed(KeyCode::BracketRight) {
+        draft.width_cells = (draft.width_cells + 1).min(6);
+    }
+    if keys.just_pressed(KeyCode::KeyU) {
+        draft.undo_last();
+        fold_into_table(&mut map, &mut draft);
+        changed.0 = true;
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        *mode = InputMode::Table;
+        draft.drag = None;
+        draft.poly.clear();
+        // Consume so Esc does not also hit other handlers.
+        keys.reset(KeyCode::Escape);
+        return;
+    }
+
+    let Some(hover) = draft.hover else { return };
+    let subtract = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
+
+    match draft.brush {
+        Brush::Room | Brush::Corridor | Brush::Door => {
+            if buttons.just_pressed(MouseButton::Left) {
+                draft.drag = Some(Drag { start: hover, subtract });
+            } else if draft.drag.is_some() && buttons.just_released(MouseButton::Left) {
+                let drag_state = draft.drag.take().expect("checked above");
+                let start = drag_state.start;
+                let sub = drag_state.subtract;
+                if draft.brush == Brush::Door {
+                    draft.commit(move |c| {
+                        c.union_rect(
+                            f64::from(hover.0),
+                            f64::from(hover.1),
+                            f64::from(hover.0 + 1),
+                            f64::from(hover.1 + 1),
+                        );
+                    });
+                } else {
+                    let cells = if draft.brush == Brush::Corridor {
+                        corridor_cells(start, hover, draft.width_cells)
+                    } else {
+                        rect_cells(start, hover)
+                    };
+                    let (x0, y0, x1, y1) = cells.iter().fold(
+                        (i32::MAX, i32::MAX, i32::MIN, i32::MIN),
+                        |acc, p| {
+                            (acc.0.min(p.0), acc.1.min(p.1), acc.2.max(p.0), acc.3.max(p.1))
+                        },
+                    );
+                    draft.commit(move |c| {
+                        let (a, b) = (f64::from(x0), f64::from(y0));
+                        let (e, f) = (f64::from(x1 + 1), f64::from(y1 + 1));
+                        if sub {
+                            c.subtract_polygon(&vec![[a, b], [e, b], [e, f], [a, f]]);
+                        } else {
+                            c.union_rect(a, b, e, f);
+                        }
+                    });
+                }
+                fold_into_table(&mut map, &mut draft);
+                changed.0 = true;
+            }
+        }
+        Brush::Polygon => {
+            if buttons.just_pressed(MouseButton::Left) {
+                draft.poly.push(hover);
+                changed.0 = true;
+            }
+            if keys.just_pressed(KeyCode::Enter) || buttons.just_pressed(MouseButton::Right) {
+                if draft.poly.len() >= 3 {
+                    let cells = std::mem::take(&mut draft.poly);
+                    draft.commit(move |c| {
+                        for p in cells {
+                            c.union_rect(
+                                f64::from(p.0),
+                                f64::from(p.1),
+                                f64::from(p.0 + 1),
+                                f64::from(p.1 + 1),
+                            );
+                        }
+                    });
+                    fold_into_table(&mut map, &mut draft);
+                } else {
+                    draft.poly.clear();
+                }
+                changed.0 = true;
+            }
+            if keys.just_pressed(KeyCode::Backspace) {
+                draft.poly.pop();
+                changed.0 = true;
+            }
+        }
+    }
+}
+
+/// Fold the carving into the pathfinder grid: reset the previously
+/// folded bounds to open, then write the carving's cells. Draft
+/// only touches its own bounds; imported walls inside a carve are
+/// replaced by design (the plan: the carving IS the wall).
+fn fold_into_table(map: &mut TableMap, draft: &mut DraftState) {
+    if let Some((x0, y0, x1, y1)) = draft.last_bounds.take() {
+        // Match to_cells' grown scan box (bounds grown one cell).
+        for y in y0 - 1..=y1 {
+            for x in x0 - 1..=x1 {
+                map.cells.insert(Pos(x, y), blackletter_table::grid::Cell::default());
+            }
+        }
+    }
+    let cells = draft.carver.to_cells();
+    draft.last_bounds = draft.carver.bounds();
+    for (p, cell) in cells {
+        map.cells.insert(p, cell);
+    }
+}
+
+// ---- render ----
+
+/// The draft quad material: SDF + theme colors. Uniform layout
+/// mirrors `draft_map.wesl`.
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+pub struct DraftMaterial {
+    #[texture(0)]
+    #[sampler(1)]
+    pub sdf: Handle<Image>,
+    /// (world px per SDF texel, dot spacing px, wall half px, unused)
+    #[uniform(2)]
+    pub params: Vec4,
+    #[uniform(3)]
+    pub wall_color: Vec4,
+    #[uniform(4)]
+    pub dot_color: Vec4,
+    #[uniform(5)]
+    pub accent: Vec4,
+    /// Quad rect in world px: (x0, y0, w, h) — the shader recovers
+    /// world coords from uv for the dot grid.
+    #[uniform(6)]
+    pub quad_rect: Vec4,
+}
+
+impl Material2d for DraftMaterial {
+    fn fragment_shader() -> ShaderRef {
+        AssetPath::from_path_buf(embedded_path!("draft_map.wesl"))
+            .with_source("embedded")
+            .into()
+    }
+    fn alpha_mode(&self) -> AlphaMode2d {
+        AlphaMode2d::Blend
+    }
+}
+
+pub fn register_draft_shader(app: &mut bevy::app::App) {
+    bevy::asset::embedded_asset!(app, "draft_map.wesl");
+}
+
+/// The live SDF texture + quad (inserted at Startup).
+#[derive(Resource)]
+pub struct DraftBaker {
+    pub baker: SdfBaker,
+    pub image: Handle<Image>,
+    pub material: Handle<DraftMaterial>,
+    #[allow(dead_code)]
+    pub quad: Entity,
+}
+
+/// R16Float texel bytes from the baker field (half via `half::f16`).
+#[must_use]
+pub fn sdf_texel_data(field: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(field.len() * 2);
+    for &d in field {
+        out.extend_from_slice(&half::f16::from_f32(d).to_le_bytes());
+    }
+    out
+}
+
+/// Build the SDF image (R16Float, LINEAR sampling — the field is
+/// already smooth, linear gets free sub-texel distance).
+#[must_use]
+pub fn sdf_image(baker: &SdfBaker) -> Image {
+    let mut img = Image::new(
+        Extent3d {
+            width: baker.width() as u32,
+            height: baker.height() as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        sdf_texel_data(baker.field()),
+        TextureFormat::R16Float,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    img.sampler = bevy::image::ImageSampler::linear();
+    img
+}
+
+/// Spawn the draft quad (layer 1: DM cockpit only).
+pub fn spawn_draft_quad(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<DraftMaterial>>,
+    theme: Res<crate::theme::ActiveTheme>,
+) {
+    let mut baker = SdfBaker::new(TEX_CELLS * SDF_PX_PER_CELL, TEX_CELLS * SDF_PX_PER_CELL);
+    // Empty carver baseline: everything outside.
+    baker.bake_dirty(|_x, _y| false);
+
+    let span = TEX_CELLS as f32 * CELL_PX;
+    let lo = TEX_ORIGIN as f32 * CELL_PX;
+    let img = images.add(sdf_image(&baker));
+    let p = &theme.palette;
+    let mat = materials.add(DraftMaterial {
+        sdf: img.clone(),
+        params: Vec4::new(
+            CELL_PX / SDF_PX_PER_CELL as f32,
+            DOT_SPACING_PX,
+            WALL_HALF_PX,
+            0.0,
+        ),
+        wall_color: theme::rgb_vec4(p.text, 1.0),
+        dot_color: theme::rgb_vec4(p.accent, 0.35),
+        accent: theme::rgb_vec4(p.accent, 1.0),
+        quad_rect: Vec4::new(lo, lo, span, span),
+    });
+    let quad = commands
+        .spawn((
+            Mesh2d(meshes.add(Rectangle::new(span, span))),
+            MeshMaterial2d(mat.clone()),
+            // Above the backdrop (-1), below tokens/previews (>= 1).
+            Transform::from_xyz(lo + span / 2.0, lo + span / 2.0, 0.5),
+            bevy::picking::Pickable::IGNORE,
+            crate::DM_LAYER,
+        ))
+        .id();
+    info!(
+        "draft quad spawned ({span}x{span} px, {}x{} SDF texels)",
+        baker.width(),
+        baker.height()
+    );
+    commands.insert_resource(DraftBaker { baker, image: img, material: mat, quad });
+}
+
+/// Re-bake the SDF over the carving's dirty bounds and push the
+/// texture (change-gated by `DraftState::dirty`).
+pub fn sync_draft_texture(
+    mut draft: ResMut<DraftState>,
+    mut baker: ResMut<DraftBaker>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    if !draft.dirty {
+        return;
+    }
+    draft.dirty = false;
+
+    // Dirty region: new bounds ∪ previously baked bounds, in
+    // texels (undo shrinks the carving; the old area must re-bake
+    // to outside).
+    let px = |c: i32| (c - TEX_ORIGIN) * SDF_PX_PER_CELL;
+    let (nx0, ny0, nx1, ny1) = draft.carver.bounds().unwrap_or((0, 0, 0, 0));
+    let (ox0, oy0, ox1, oy1) = draft.baked_bounds.unwrap_or((0, 0, 0, 0));
+    draft.baked_bounds = draft.carver.bounds();
+    let clamp = |v: i32| v.clamp(TEX_ORIGIN, TEX_ORIGIN + TEX_CELLS);
+    if nx0 < TEX_ORIGIN || ny0 < TEX_ORIGIN || nx1 > TEX_ORIGIN + TEX_CELLS || ny1 > TEX_ORIGIN + TEX_CELLS {
+        warn!("carving beyond the {TEX_CELLS}-cell draft texture extent — clamped");
+    }
+    let region = mapsdf::Rect {
+        x0: px(clamp(nx0.min(ox0))),
+        y0: px(clamp(ny0.min(oy0))),
+        x1: px(clamp(nx1.max(ox1))),
+        y1: px(clamp(ny1.max(oy1))),
+    };
+    baker.baker.mark_dirty(region);
+    let carver = &draft.carver;
+    let covers = |x: i32, y: i32| {
+        carver.covers(
+            (TEX_ORIGIN as f64) + (f64::from(x) + 0.5) / f64::from(SDF_PX_PER_CELL),
+            (TEX_ORIGIN as f64) + (f64::from(y) + 0.5) / f64::from(SDF_PX_PER_CELL),
+        )
+    };
+    baker.baker.bake_dirty(covers);
+    if let Some(mut img) = images.get_mut(&baker.image) {
+        img.data = Some(sdf_texel_data(baker.baker.field()));
+    }
+}
+
+// ---- ghost preview + pill ----
+
+/// Marker for draft ghost quads (rebuilt on any draft change).
+#[derive(Component)]
+pub struct DraftGhost;
+
+/// Marker for the draft readout pill.
+#[derive(Component)]
+pub struct DraftPill;
+
+/// Change flag: draft input sets it, `draw_draft_ghost` consumes.
+#[derive(Resource, Default)]
+pub struct DraftChanged(pub bool);
+
+/// Ghost cells for the current brush/hover/drag (pure; tested).
+#[must_use]
+pub fn ghost_cells(draft: &DraftState) -> Vec<Pos> {
+    let Some(hover) = draft.hover else { return Vec::new() };
+    match draft.brush {
+        Brush::Room => match draft.drag {
+            Some(d) => rect_cells(d.start, hover),
+            None => vec![hover],
+        },
+        Brush::Corridor => match draft.drag {
+            Some(d) => corridor_cells(d.start, hover, draft.width_cells),
+            None => corridor_cells(hover, hover, draft.width_cells),
+        },
+        Brush::Polygon => poly_ghost(&draft.poly, hover),
+        Brush::Door => vec![hover],
+    }
+}
+
+/// Rebuild ghost quads + the draft pill on change (event-driven:
+/// only when hover/brush/drag state moved).
+pub fn draw_draft_ghost(
+    mode: Res<InputMode>,
+    draft: Res<DraftState>,
+    mut flag: ResMut<DraftChanged>,
+    theme: Res<crate::theme::ActiveTheme>,
+    cams: Res<TableCameras>,
+    windows: Single<&Window, With<bevy::window::PrimaryWindow>>,
+    mut commands: Commands,
+) {
+    if *mode != InputMode::Draft {
+        if flag.0 {
+            commands.despawn_all::<With<DraftGhost>>();
+            commands.despawn_all::<With<DraftPill>>();
+            flag.0 = false;
+        }
+        return;
+    }
+    if !flag.0 {
+        return;
+    }
+    flag.0 = false;
+    commands.despawn_all::<With<DraftGhost>>();
+    let p = &theme.palette;
+    let fill = if draft.drag.is_some_and(|d| d.subtract) {
+        crate::chrome::col(p.danger).with_alpha(0.30)
+    } else {
+        crate::chrome::col(p.accent).with_alpha(0.30)
+    };
+    for cell in ghost_cells(&draft) {
+        commands.spawn((
+            crate::overlay::cased_quad(
+                Vec2::splat(CELL_PX * 0.9),
+                fill,
+                crate::chrome::col(p.bg),
+            ),
+            // Above the draft quad (0.5): parent 2, casing child 1.
+            Transform::from_translation(crate::mirror::cell_to_world(cell) + Vec3::splat(2.0)),
+            DraftGhost,
+            crate::DM_LAYER,
+        ));
+    }
+
+    // Draft pill: brush + live dimensions (the plan's `30 × 20 ft`
+    // readout). Rebuilt with the ghosts (same change cadence).
+    let dims = draft
+        .drag
+        .and_then(|d| draft.drag_span(draft.hover.unwrap_or(d.start)))
+        .map_or_else(String::new, |(x0, y0, x1, y1)| {
+            let w = (x1 - x0 + 1) * 5;
+            let h = (y1 - y0 + 1) * 5;
+            format!(" \u{b7} {w} \u{d7} {h} ft \u{b7} {} sq ft", w * h)
+        });
+    let brush = match draft.brush {
+        Brush::Room => "room",
+        Brush::Corridor => "corridor",
+        Brush::Polygon => "polygon",
+        Brush::Door => "portal",
+    };
+    commands.despawn_all::<With<DraftPill>>();
+    let Some(cursor) = windows.cursor_position() else { return };
+    commands.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(cursor.x + 14.0),
+            top: Val::Px(cursor.y + 44.0),
+            padding: UiRect::axes(Val::Px(7.0), Val::Px(3.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            ..default()
+        },
+        BackgroundColor(crate::chrome::col(p.surface_alt)),
+        BorderColor::all(crate::chrome::col(p.border_strong)),
+        UiTargetCamera(cams.dm),
+        DraftPill,
+        bevy::picking::Pickable::IGNORE,
+        children![(
+            Text::new(format!("{brush}{dims}")),
+            TextFont { font_size: FontSize::Px(12.0), ..default() },
+            TextColor(crate::chrome::col(p.text)),
+        )],
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rect_cells_is_inclusive() {
+        let c = rect_cells(Pos(2, 3), Pos(0, 1));
+        assert_eq!(c.len(), 9);
+        assert!(c.contains(&Pos(0, 1)) && c.contains(&Pos(2, 3)));
+    }
+
+    #[test]
+    fn corridor_is_width_thick_on_the_dominant_axis() {
+        let c = corridor_cells(Pos(0, 5), Pos(6, 6), 3);
+        // dx=6 > dy=1: horizontal, 3 rows centered on y=5.
+        assert!(c.iter().all(|p| (4..=6).contains(&p.1)));
+        assert_eq!(c.iter().filter(|p| p.1 == 4).count(), 7);
+        // Vertical corridor.
+        let c = corridor_cells(Pos(5, 0), Pos(6, 7), 2);
+        assert!(c.iter().all(|p| (4..=5).contains(&p.0)));
+    }
+
+    #[test]
+    fn ghost_tracks_brush_state() {
+        let mut d = DraftState::default();
+        d.hover = Some(Pos(3, 3));
+        assert_eq!(ghost_cells(&d), vec![Pos(3, 3)]);
+        d.brush = Brush::Corridor;
+        d.width_cells = 3;
+        assert_eq!(ghost_cells(&d).len(), 3);
+        d.brush = Brush::Polygon;
+        d.poly = vec![Pos(0, 0), Pos(4, 2)];
+        let g = poly_ghost(&d.poly, Pos(6, 3));
+        assert_eq!(g.last(), Some(&Pos(6, 3)));
+    }
+
+    #[test]
+    fn undo_restores_the_carving() {
+        let mut d = DraftState::default();
+        d.commit(|c| c.union_rect(0.0, 0.0, 4.0, 4.0));
+        assert!(!d.carver.is_empty());
+        d.undo_last();
+        assert!(d.carver.is_empty());
+    }
+
+    #[test]
+    fn fold_then_undo_leaves_no_walls() {
+        let mut map = TableMap::sketch();
+        let mut d = DraftState::default();
+        d.commit(|c| c.union_rect(0.0, 0.0, 4.0, 4.0));
+        fold_into_table(&mut map, &mut d);
+        assert!(!map.cells[&Pos(0, 0)].blocked, "interior floor");
+        assert!(map.cells[&Pos(-1, 0)].blocked, "wall ring outside the perimeter");
+        d.undo_last();
+        fold_into_table(&mut map, &mut d);
+        assert!(!map.cells[&Pos(-1, 0)].blocked, "undo reset the folded bounds");
+    }
+
+    #[test]
+    fn sdf_texels_are_r16float() {
+        let data = sdf_texel_data(&[0.0, 1.0, -2.5]);
+        assert_eq!(data.len(), 6);
+        assert_eq!(half::f16::from_bits(u16::from_le_bytes([data[2], data[3]])).to_f32(), 1.0);
+        assert_eq!(half::f16::from_bits(u16::from_le_bytes([data[4], data[5]])).to_f32(), -2.5);
+    }
+}

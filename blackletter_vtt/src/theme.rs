@@ -16,6 +16,12 @@ pub fn rgb_vec3(c: blackletter_theme::Rgb) -> Vec3 {
     Vec3::new(f32::from(c.0) / 255.0, f32::from(c.1) / 255.0, f32::from(c.2) / 255.0)
 }
 
+/// Theme token -> WGSL `vec4<f32>` uniform (sRGB channels, alpha).
+#[must_use]
+pub fn rgb_vec4(c: blackletter_theme::Rgb, a: f32) -> Vec4 {
+    rgb_vec3(c).extend(a)
+}
+
 /// Named palette pair in effect for this scene.
 #[derive(Resource, Debug, Clone)]
 pub struct ActiveTheme {
@@ -34,6 +40,8 @@ pub fn theme_cycle(
     mut materials: ResMut<Assets<BackdropMaterial>>,
     mut fog_materials: ResMut<Assets<crate::fog::FogMaterial>>,
     mut dm_fog_materials: ResMut<Assets<crate::fog::FogDmMaterial>>,
+    mut draft_materials: ResMut<Assets<crate::draft::DraftMaterial>>,
+    draft_baker: Res<crate::draft::DraftBaker>,
     mut changed: ResMut<ThemeChanged>,
     backdrops: Query<&MeshMaterial2d<BackdropMaterial>>,
     fogs: Query<&MeshMaterial2d<crate::fog::FogMaterial>>,
@@ -67,6 +75,12 @@ pub fn theme_cycle(
             m.scrim_color = scrim;
             m.accent = accent;
         }
+    }
+    // Draft quad: wall/dot/hairline follow the theme.
+    if let Some(mut m) = draft_materials.get_mut(&draft_baker.material) {
+        m.wall_color = rgb_vec4(theme.palette.text, 1.0);
+        m.dot_color = rgb_vec4(theme.palette.accent, 0.35);
+        m.accent = rgb_vec4(theme.palette.accent, 1.0);
     }
     bevy::log::info!("theme: {}", theme.name);
     // Chrome (rails/tray) re-reads the palette wholesale.

@@ -275,6 +275,7 @@ fn mode_label(mode: InputMode) -> &'static str {
     match mode {
         InputMode::Table => "TABLE",
         InputMode::Inspect => "INSPECT",
+        InputMode::Draft => "DRAFT",
     }
 }
 
@@ -291,8 +292,19 @@ fn tray_keys(mode: InputMode) -> &'static [&'static str] {
             "c focus",
             "g grade",
             "t theme",
+            "b draft",
         ],
         InputMode::Inspect => &["Tab table", "arrows pan", "wheel zoom"],
+        InputMode::Draft => &[
+            "Esc table",
+            "r room",
+            "c corridor",
+            "[ ] width",
+            "p polygon",
+            "d portal",
+            "Alt-drag subtract",
+            "u undo",
+        ],
     }
 }
 

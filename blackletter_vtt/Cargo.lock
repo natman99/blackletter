@@ -2127,6 +2127,7 @@ dependencies = [
  "blackletter_server",
  "blackletter_table",
  "blackletter_theme",
+ "half",
 ]
 
 [[package]]

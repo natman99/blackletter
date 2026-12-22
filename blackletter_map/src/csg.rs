@@ -128,19 +128,20 @@ impl FloorCarver {
         }
     }
 
-    /// Fold the carving into the pathfinder's cell map over the
-    /// carving's bounding box: a cell is walkable iff its center is
-    /// inside the floor (NonZero rule, so holes and subtractions cut
-    /// it out). Everything inside the bbox but off-floor is blocked —
-    /// the carved perimeter seals the dungeon.
+    /// Fold the carving into the pathfinder's cell map: a cell is
+    /// walkable iff its center is strictly inside the floor (NonZero
+    /// rule, so holes and subtractions cut it out). The scan box is
+    /// the carving's bounds grown by one cell so the WALL cells just
+    /// outside the perimeter are included and blocked — the carved
+    /// perimeter seals the dungeon.
     #[must_use]
     pub fn to_cells(&self) -> HashMap<Pos, Cell> {
         let mut cells = HashMap::new();
         let Some((x0, y0, x1, y1)) = self.bounds() else {
             return cells;
         };
-        for x in x0..x1 {
-            for y in y0..y1 {
+        for x in x0 - 1..=x1 {
+            for y in y0 - 1..=y1 {
                 let mut cell = Cell::default();
                 if !self.covers(f64::from(x) + 0.5, f64::from(y) + 0.5) {
                     cell.blocked = true;
@@ -249,7 +250,9 @@ mod tests {
         let cells = c.to_cells();
         assert!(!cells[&Pos(0, 0)].blocked, "floor cell walkable");
         assert!(cells[&Pos(1, 1)].blocked, "pillar cell blocked");
-        assert_eq!(cells.len(), 16, "bbox-sized map");
+        assert!(cells[&Pos(-1, -1)].blocked, "wall ring outside the perimeter is blocked");
+        assert!(cells[&Pos(4, 2)].blocked, "east wall cell blocked");
+        assert_eq!(cells.len(), 36, "bbox grown by one cell on every side");
     }
 
     #[test]
