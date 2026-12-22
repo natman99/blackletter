@@ -4,7 +4,8 @@
 //! and the first real architectural slice — two OS windows, each with its
 //! own camera, `RenderLayers` selecting what each camera draws — lands on
 //! current 0.20.1 APIs (verified against the vendored crate sources, not
-//! memory): `WinitSettings::desktop_app()` for event-driven idle windows;
+//! memory): capped update modes (60Hz focused / 10Hz unfocused) —
+//! reactive-only mode freezes cursor state on Wayland;
 //! a camera binds to a window via `Camera::target =
 //! RenderTarget::Window(WindowRef::Entity(..))`; `RenderLayers` lives at
 //! `bevy::camera::visibility::RenderLayers`, outside the prelude; the
@@ -71,9 +72,20 @@ fn main() {
     let session =
         session::LocalSession::spawn(campaign_dir).expect("local session actor starts");
     App::new()
-        // Event-driven: idle windows cost ~0 CPU (the HDMI-TV / Discord
-        // screen-share case runs for hours without a redraw budget).
-        .insert_resource(WinitSettings::desktop_app())
+        // Capped updates, not fully reactive: on Wayland, winit only
+        // dispatches pointer events when a frame is drawn, so a
+        // reactive app freezes hover/cursor state until something
+        // forces a redraw (focus, resize). A 60Hz focused tick keeps
+        // hover, pills, and animations live; unfocused drops to 10Hz
+        // low-power (the HDMI-TV / Discord screen-share case).
+        .insert_resource(WinitSettings {
+            focused_mode: bevy::winit::UpdateMode::reactive(std::time::Duration::from_secs_f64(
+                1.0 / 60.0,
+            )),
+            unfocused_mode: bevy::winit::UpdateMode::reactive_low_power(
+                std::time::Duration::from_secs_f64(1.0 / 10.0),
+            ),
+        })
         .add_plugins(DefaultPlugins)
         .add_plugins(bevy::sprite_render::Material2dPlugin::<fog::FogMaterial>::default())
         .add_plugins(bevy::sprite_render::Material2dPlugin::<fog::FogDmMaterial>::default())

@@ -66,6 +66,7 @@ const ZOOM_MAX: f32 = 4.0;
 /// window stays controllable in solo mode.
 pub fn camera_input(
     keys: Res<ButtonInput<KeyCode>>,
+    time: Res<Time>,
     mut wheels_ev: MessageReader<MouseWheel>,
     cams: Res<crate::chrome::TableCameras>,
     live: Query<(), With<Camera>>,
@@ -85,9 +86,9 @@ pub fn camera_input(
     let dm = dm.into_inner();
     let table = table.into_inner();
     if player_focused || !dm_alive {
-        drive_view(&mut table.center, &mut table.zoom, &keys, &mut wheels_ev);
+        drive_view(&mut table.center, &mut table.zoom, &keys, &mut wheels_ev, time.delta_secs());
     } else {
-        drive_view(&mut dm.center, &mut dm.zoom, &keys, &mut wheels_ev);
+        drive_view(&mut dm.center, &mut dm.zoom, &keys, &mut wheels_ev, time.delta_secs());
     }
 }
 
@@ -98,13 +99,16 @@ fn drive_view(
     zoom: &mut f32,
     keys: &ButtonInput<KeyCode>,
     wheels_ev: &mut MessageReader<MouseWheel>,
+    dt: f32,
 ) {
     for ev in wheels_ev.read() {
         let factor = (-ev.y * 0.001).exp2();
         *zoom = (*zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
     }
-    // Pan speed in world px, scaled by zoom so panning feels constant.
-    let step = 30.0 * *zoom;
+    // Pan speed in world px per SECOND, scaled by zoom so panning
+    // feels constant across zoom levels. (Frame-based steps made
+    // panning 2.4x faster on a 144Hz display.)
+    let step = 600.0 * *zoom * dt.min(0.1); // clamp: no teleport after a stall
     let mut d = Vec2::ZERO;
     for k in [KeyCode::KeyA, KeyCode::ArrowLeft] {
         if keys.pressed(k) {
