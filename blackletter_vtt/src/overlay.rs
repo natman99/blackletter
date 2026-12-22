@@ -75,6 +75,12 @@ pub struct ReadoutPill {
     pub window: Entity,
 }
 
+/// Marks the pill's text node (a child of the root: the root's
+/// marker does not cover children, so text updates need their own
+/// handle).
+#[derive(Component)]
+pub struct ReadoutText;
+
 /// The floating readout pill (plan §3.7), one per window: follows
 /// that window's cursor, in a solid `surface_alt` pill with a 1px
 /// `border_strong` rule.
@@ -103,7 +109,8 @@ pub fn readout_pill(
     table_cams: Res<TableCameras>,
     mut commands: Commands,
     mut pills: Query<(Entity, &ReadoutPill, &mut Node)>,
-    mut texts: Query<&mut Text, With<ReadoutPill>>,
+    mut texts: Query<&mut Text, With<ReadoutText>>,
+    pill_children: Query<&Children, With<ReadoutPill>>,
     // (window entity, label) last shown, per pill slot.
     mut shown: Local<HashMap<Entity, (String, Entity)>>,
 ) {
@@ -185,8 +192,14 @@ pub fn readout_pill(
                 commands.entity(e).despawn();
                 shown.remove(&win);
             } else if stale {
-                if let Ok(mut t) = texts.get_mut(e) {
-                    *t = Text::new(label.clone());
+                // The Text node is a CHILD of the pill root: walk
+                // the children to find it.
+                if let Ok(children) = pill_children.get(e) {
+                    for child in children.iter() {
+                        if let Ok(mut t) = texts.get_mut(child) {
+                            *t = Text::new(label.clone());
+                        }
+                    }
                 }
                 shown.insert(win, (label, e));
             }
@@ -214,6 +227,7 @@ pub fn readout_pill(
                     Text::new(label.clone()),
                     TextFont { font_size: FontSize::Px(12.0), ..default() },
                     TextColor(col(p.text)),
+                    ReadoutText,
                 )],
             ))
             .id();
