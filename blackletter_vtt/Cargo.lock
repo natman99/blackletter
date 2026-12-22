@@ -2053,6 +2053,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "blackletter_map"
+version = "0.1.0"
+dependencies = [
+ "blackletter_table",
+ "i_overlay",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "blackletter_protocol"
 version = "0.1.0"
 dependencies = [
@@ -2087,6 +2098,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "blackletter_theme"
+version = "0.1.0"
+
+[[package]]
 name = "blackletter_types"
 version = "0.1.0"
 dependencies = [
@@ -2107,9 +2122,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bevy",
+ "blackletter_map",
  "blackletter_protocol",
  "blackletter_server",
  "blackletter_table",
+ "blackletter_theme",
 ]
 
 [[package]]
@@ -3248,6 +3265,48 @@ dependencies = [
  "glam",
  "tinyvec",
 ]
+
+[[package]]
+name = "i_float"
+version = "5.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ecaff1ce29bcacd72cdf581ba6fce636ef4c4e0b2da7e7846dd0137d98141e2"
+dependencies = [
+ "libm",
+]
+
+[[package]]
+name = "i_key_sort"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14269ee362009550495e20650ff3c2bca14a8147fe251e216760381ffed90b6f"
+
+[[package]]
+name = "i_overlay"
+version = "9.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ffb12fa208a33ee7d5f02b46af34ee3d98518f11bd86cc10a842c8660970a25"
+dependencies = [
+ "i_float",
+ "i_key_sort",
+ "i_shape",
+ "i_tree",
+]
+
+[[package]]
+name = "i_shape"
+version = "5.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa1878f91ef7921feaf1b2346253ebc5e661878b22d5715195c1d5dcf0f20ae5"
+dependencies = [
+ "i_float",
+]
+
+[[package]]
+name = "i_tree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "048af31de955890c62a8506fec511335a5089e91e1c516537add16f96c507d84"
 
 [[package]]
 name = "icu_collections"

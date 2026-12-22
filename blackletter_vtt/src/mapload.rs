@@ -1,6 +1,6 @@
 //! Map loading (plan §Phase 2: ".uvtt + Tactical Sketch + 2-point
 //! image align"). The `.uvtt`/`.dd2vtt` parse itself lives in
-//! `blackletter_table::mapfile` (headless, tested); this module is
+//! `blackletter_map::io` (headless, tested); this module is
 //! the app-side wiring: read the file next to the campaign, spawn
 //! the backdrop image, resize the fog to the map, and hand the
 //! blocked cells to the pathfinder grid. With no map file the table
@@ -16,7 +16,7 @@ use bevy::prelude::*;
 
 use blackletter_table::grid::Pos;
 use blackletter_table::grid::Cell as GridCell;
-use blackletter_table::mapfile::{self, ImportedMap};
+use blackletter_map::io::{self, ImportedMap};
 
 use crate::fog::FogState;
 use crate::grade;
@@ -131,7 +131,7 @@ pub fn load_map(
             return;
         }
     };
-    let imported: ImportedMap = match mapfile::parse(&text) {
+    let imported: ImportedMap = match io::parse(&text) {
         Ok(m) => m,
         Err(e) => {
             error!("map {path:?}: {e} — sketch fallback");
@@ -147,10 +147,10 @@ pub fn load_map(
     table_map.cells_x = imported.cells_x;
     table_map.cells_y = imported.cells_y;
     table_map.origin = Pos(0, 0);
-    table_map.cells = mapfile::to_cells(&imported);
+    table_map.cells = io::to_cells(&imported);
     table_map.format = Some(match imported.format {
-        mapfile::MapFormat::Dd2vtt => "dd2vtt",
-        mapfile::MapFormat::Uvtt => "uvtt",
+        io::MapFormat::Dd2vtt => "dd2vtt",
+        io::MapFormat::Uvtt => "uvtt",
     });
 
     // Fog covers the whole map, all fogged (BLACKLETTER_FOG=clear

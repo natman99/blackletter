@@ -18,6 +18,7 @@ edition = "2024"
 # `dynamic` in the 0.20 feature taxonomy).
 bevy = { version = "0.20.1", features = ["dynamic_linking"] }
 anyhow = "1"
+blackletter_map = { path = "../blackletter_map" }
 blackletter_protocol = { path = "../blackletter_protocol" }
 blackletter_table = { path = "../blackletter_table" }
 blackletter_theme = { path = "../blackletter_theme" }

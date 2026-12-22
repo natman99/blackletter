@@ -1,0 +1,19 @@
+[package]
+name = "blackletter_map"
+version = "0.1.0"
+edition = "2024"
+
+# Pure-Rust map compiler (VTT plan Phase 1): CSG floor carving
+# (i_overlay), CPU SDF baking, tile metadata, and the universal
+# `.uvtt`/`.dd2vtt`/`.df2vtt` import/export plus generator-JSON
+# (Watabou) importers. No rendering deps; the Bevy app consumes this
+# headless. Grid vocabulary (Pos/Cell) is shared with
+# `blackletter_table` so carved maps fold straight into the
+# pathfinder.
+
+[dependencies]
+blackletter_table = { path = "../blackletter_table" }
+i_overlay = "9.4"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

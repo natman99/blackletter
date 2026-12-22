@@ -18,7 +18,7 @@
 
 use serde::Deserialize;
 
-use crate::grid::{Cell, Pos};
+use blackletter_table::grid::{Cell, Pos};
 
 /// What an imported map contributes to the table.
 #[derive(Debug, Clone, PartialEq)]
@@ -75,6 +75,8 @@ pub enum MapError {
     UnknownFormat,
     #[error("missing field: {0}")]
     Missing(&'static str),
+    #[error("not a Watabou one-page-dungeon export (no rooms array of rectangles)")]
+    NotWatabou,
 }
 
 // ---- .dd2vtt ----
@@ -294,6 +296,116 @@ pub fn to_cells(m: &ImportedMap) -> std::collections::HashMap<Pos, Cell> {
     cells
 }
 
+// ---- export (plan §4.3 "Universal I/O: full .uvtt / .dd2vtt /
+// .df2vtt import & export") ----
+
+/// What draft mode hands the exporter: the carved perimeter (from
+/// `FloorCarver::wall_polylines` — the CSG boundary *is* the wall
+/// polyline), door segments, lights, and the optional backdrop.
+/// Coordinates are in grid pixels (cells * ppi), the same frame the
+/// importers emit.
+#[derive(Debug, Clone)]
+pub struct ExportMap<'a> {
+    pub polylines: &'a [Vec<[f64; 2]>],
+    pub doors: &'a [([f64; 2], [f64; 2])],
+    pub lights: &'a [LightSource],
+    /// Backdrop filename ("" for none — a pure drafted map).
+    pub image: &'a str,
+    pub cells_x: i32,
+    pub cells_y: i32,
+    pub ppi: f64,
+}
+
+/// Render a `.uvtt` (Universal VTT) document. `.df2vtt` is the same
+/// contract under DungeonFog's filename; `.dd2vtt` gets its own
+/// writer below since its wall encoding is polyline-of-points rather
+/// than per-segment objects.
+#[must_use]
+pub fn to_uvtt(m: &ExportMap) -> String {
+    use serde_json::{Map, Value, json};
+    let wall_objs: Vec<Value> = m
+        .polylines
+        .iter()
+        .flat_map(|poly| poly.windows(2))
+        .map(|seg| json!({"x1": seg[0][0], "y1": seg[0][1], "x2": seg[1][0], "y2": seg[1][1]}))
+        .collect();
+    let door_objs: Vec<Value> = m
+        .doors
+        .iter()
+        .map(|(a, b)| json!({"x1": a[0], "y1": a[1], "x2": b[0], "y2": b[1]}))
+        .collect();
+    let light_objs: Vec<Value> = m
+        .lights
+        .iter()
+        .map(|l| {
+            json!({
+                "x": (f64::from(l.at.0) + 0.5) * m.ppi,
+                "y": (f64::from(l.at.1) + 0.5) * m.ppi,
+                "range": l.radius_ft,
+            })
+        })
+        .collect();
+    let mut resolution = Map::new();
+    resolution.insert("gridType".into(), json!("square"));
+    resolution.insert("gridCellsX".into(), json!(m.cells_x));
+    resolution.insert("gridCellsY".into(), json!(m.cells_y));
+    resolution.insert("gridPixelSize".into(), json!(m.ppi));
+    if !m.image.is_empty() {
+        resolution.insert("map".into(), json!(m.image));
+    }
+    let mut objects = Map::new();
+    objects.insert("wall".into(), Value::Array(wall_objs));
+    objects.insert("door".into(), Value::Array(door_objs));
+    objects.insert("light".into(), Value::Array(light_objs));
+    let doc = json!({
+        "version": 2,
+        "resolution": Value::Object(resolution),
+        "objects": Value::Object(objects),
+        "tokens": [],
+    });
+    // preserve_order keeps the key order above (the community
+    // reference docs list version/resolution/objects/tokens).
+    serde_json::to_string_pretty(&doc).expect("json from primitives never fails")
+}
+
+/// Render a `.dd2vtt` document (Dungeondraft/roll20 lineage):
+/// `line_of_sight` is an array of point polylines, `portals` are
+/// `[x1, y1, x2, y2, "door"]`.
+#[must_use]
+pub fn to_dd2vtt(m: &ExportMap) -> String {
+    use serde_json::{json, Value};
+    let los: Vec<Vec<[f64; 2]>> = m.polylines.to_vec();
+    let portals: Vec<Vec<serde_json::Value>> = m
+        .doors
+        .iter()
+        .map(|(a, b)| vec![json!(a[0]), json!(a[1]), json!(b[0]), json!(b[1]), json!("door")])
+        .collect();
+    let lights: Vec<Value> = m
+        .lights
+        .iter()
+        .map(|l| {
+            json!({
+                "posx": (f64::from(l.at.0) + 0.5) * m.ppi,
+                "posy": (f64::from(l.at.1) + 0.5) * m.ppi,
+                "range": l.radius_ft,
+                "color": "0xffffbb",
+                "operation": "Torch",
+            })
+        })
+        .collect();
+    let mut doc = serde_json::Map::new();
+    doc.insert("format".into(), json!(0));
+    doc.insert("image".into(), json!(m.image));
+    doc.insert("width".into(), json!(f64::from(m.cells_x) * m.ppi));
+    doc.insert("height".into(), json!(f64::from(m.cells_y) * m.ppi));
+    doc.insert("pixels_per_meter".into(), json!(m.ppi));
+    doc.insert("line_of_sight".into(), json!(los));
+    doc.insert("portals".into(), json!(portals));
+    doc.insert("lights".into(), json!(lights));
+    serde_json::to_string_pretty(&serde_json::Value::Object(doc))
+        .expect("json from primitives never fails")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,5 +455,54 @@ mod tests {
     #[test]
     fn unknown_format_rejected() {
         assert!(parse(r#"{"hello": 1}"#).is_err());
+    }
+
+    #[test]
+    fn uvtt_export_round_trips() {
+        let walls = vec![vec![[0.0, 0.0], [5.0, 0.0], [5.0, 5.0], [0.0, 5.0], [0.0, 0.0]]];
+        let doors = vec![([2.0, 0.0], [3.0, 0.0])];
+        let lights = vec![LightSource { at: Pos(1, 1), radius_ft: 30.0 }];
+        let m = ExportMap {
+            polylines: &walls,
+            doors: &doors,
+            lights: &lights,
+            image: "art.png",
+            cells_x: 5,
+            cells_y: 5,
+            ppi: 1.0,
+        };
+        let text = to_uvtt(&m);
+        let back = parse(&text).unwrap();
+        assert_eq!(back.format, MapFormat::Uvtt);
+        assert_eq!(back.image, "art.png");
+        // Perimeter of a 5x5 box blocks its edge cells.
+        assert!(back.blocked.contains(&Pos(2, 0)));
+        assert!(back.blocked.contains(&Pos(0, 3)));
+        assert!(!back.blocked.contains(&Pos(2, 2)), "interior stays open");
+        assert_eq!(back.portals.len(), 1);
+        assert_eq!(back.lights[0].radius_ft, 30.0);
+    }
+
+    #[test]
+    fn dd2vtt_export_round_trips() {
+        let walls = vec![vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0]]];
+        let doors = vec![([50.0, 0.0], [50.0, 10.0])];
+        let lights = vec![LightSource { at: Pos(2, 2), radius_ft: 20.0 }];
+        let m = ExportMap {
+            polylines: &walls,
+            doors: &doors,
+            lights: &lights,
+            image: "",
+            cells_x: 10,
+            cells_y: 10,
+            ppi: 10.0,
+        };
+        let text = to_dd2vtt(&m);
+        let back = parse(&text).unwrap();
+        assert_eq!(back.format, MapFormat::Dd2vtt);
+        assert_eq!((back.cells_x, back.cells_y), (10, 10));
+        assert!(back.blocked.contains(&Pos(5, 0)));
+        assert_eq!(back.portals.len(), 1);
+        assert_eq!(back.lights[0].radius_ft, 20.0);
     }
 }

@@ -9,10 +9,11 @@
 //!   never crosses the wire, only its rendered view (zero-leak).
 //! - `state`: `Encounter`/`Token` and the semantic-delta applier
 //!   (temp-HP absorption order, death saves, slot bookkeeping).
-//! - `mapfile`: `.dd2vtt` / `.uvtt` import.
+//!
+//! Map-file I/O moved to `blackletter_map::io` (Phase 1: the map
+//! compiler crate owns format parsing, carving, and SDF baking).
 
 pub mod grid;
-pub mod mapfile;
 pub mod path;
 pub mod policy;
 pub mod state;
