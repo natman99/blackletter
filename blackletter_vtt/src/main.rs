@@ -75,13 +75,16 @@ fn main() {
         // Capped updates, not fully reactive: on Wayland, winit only
         // dispatches pointer events when a frame is drawn, so a
         // reactive app freezes hover/cursor state until something
-        // forces a redraw (focus, resize). A 60Hz focused tick keeps
-        // hover, pills, and animations live; unfocused drops to 10Hz
-        // low-power (the HDMI-TV / Discord screen-share case).
+        // forces a redraw (focus, resize). Focused: Continuous
+        // (vsync caps it at the refresh rate) — Reactive's wait
+        // timer goes stale under niri when a window scrolls/moves
+        // (upstream winit/niri bookkeeping bug: the window stays
+        // pinned at the unfocused fps limit until a focus switch
+        // re-fires events; size-dependent, resize does not heal
+        // it). Unfocused: 10Hz low-power (the HDMI-TV / Discord
+        // screen-share case).
         .insert_resource(WinitSettings {
-            focused_mode: bevy::winit::UpdateMode::reactive(std::time::Duration::from_secs_f64(
-                1.0 / 60.0,
-            )),
+            focused_mode: bevy::winit::UpdateMode::Continuous,
             unfocused_mode: bevy::winit::UpdateMode::reactive_low_power(
                 std::time::Duration::from_secs_f64(1.0 / 10.0),
             ),

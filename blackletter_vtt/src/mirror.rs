@@ -22,8 +22,10 @@ pub struct TokenView {
     pub hp_current: i32,
     pub hp_max: i32,
     /// DM-authored decoy mask: what non-DM viewers see instead of
-    /// the true HP (plan's visibility model). The player readout
-    /// obeys this; the DM readout shows truth.
+    /// the true HP (plan's visibility model). Read once per-window
+    /// selection lands (the player pill's selection line is gated
+    /// off until then).
+    #[allow(dead_code)]
     pub decoy_hp: Option<(i32, i32)>,
 }
 

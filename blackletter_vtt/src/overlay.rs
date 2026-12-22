@@ -64,7 +64,10 @@ pub fn draw_selection(
         // Behind the token body (z 0): the ring reads as an outline.
         Transform::from_translation(t.translation + Vec3::new(0.0, 0.0, -0.5)),
         SelectionRing,
-        crate::TABLE_LAYER,
+        // DM-side: the selection is the DM's hover state, not table
+        // content — the player window must not show what the DM has
+        // selected (infosec: selection is not client-sent state).
+        crate::DM_LAYER,
     ));
 }
 
@@ -162,17 +165,13 @@ pub fn readout_pill(
                 }
             }
         } else {
-            // Player infosec: coords only over explored cells;
-            // decoy-masked HP; no DM hover state.
+            // Player infosec: coords only over explored cells; no
+            // DM hover state. Selection is DM-side state in this
+            // local app (one shared world): a real player client
+            // would have its own selection, so until per-window
+            // selection lands, the player pill shows none.
             if !fog.is_fogged(cell) {
                 label.push_str(&format!("{}, {}", cell.0, cell.1));
-            }
-            if let Some(sel) = selection.token {
-                if let Some((view, _)) = tokens.iter().find(|(v, _)| v.id == sel) {
-                    let (hp, max) =
-                        view.decoy_hp.unwrap_or((view.hp_current, view.hp_max));
-                    label.push_str(&format!(" \u{b7} {} {}/{}", view.label, hp, max));
-                }
             }
         }
 

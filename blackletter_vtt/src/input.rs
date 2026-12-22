@@ -232,7 +232,11 @@ pub fn click_actions(
     let (Some(sel), Some(hover)) = (selection.token, preview.hover) else {
         return;
     };
-    if hover != cell || preview.path.is_empty() || hover == preview.path[preview.path.len() - 1] {
+    // The path always ends at the hover cell (A* includes both
+    // endpoints), so the old "hover == last" guard skipped EVERY
+    // commit. Guard instead on: clicked cell is the hovered one,
+    // a path exists, and it actually goes somewhere.
+    if hover != cell || preview.path.len() < 2 {
         return;
     }
     let dest = preview.path[preview.path.len() - 1];
