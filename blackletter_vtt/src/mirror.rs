@@ -21,13 +21,33 @@ pub struct TokenView {
     pub label: String,
     pub hp_current: i32,
     pub hp_max: i32,
+    /// DM-authored decoy mask: what non-DM viewers see instead of
+    /// the true HP (plan's visibility model). The player readout
+    /// obeys this; the DM readout shows truth.
+    pub decoy_hp: Option<(i32, i32)>,
 }
 
-/// Grid cell -> world position (y flips: grid +y is north/up on the
-/// table, world +y is up; we keep grid y as world y so north is up).
+/// Grid cell -> world position of the cell's CENTER (grid +y is
+/// north/up, kept as world +y). Cell (x,y) spans [x*C, (x+1)*C) —
+/// sprites are centered on their transform, so everything anchored
+/// to a cell (tokens, pings, previews, rings) uses the center.
 #[must_use]
 pub fn cell_to_world(p: Pos) -> Vec3 {
-    Vec3::new(p.0 as f32 * CELL_PX, p.1 as f32 * CELL_PX, 0.0)
+    Vec3::new(
+        (p.0 as f32 + 0.5) * CELL_PX,
+        (p.1 as f32 + 0.5) * CELL_PX,
+        0.0,
+    )
+}
+
+/// World position -> grid cell (inverse of `cell_to_world`): cell
+/// (x,y) covers [x*C, (x+1)*C).
+#[must_use]
+pub fn world_to_cell(v: Vec3) -> Pos {
+    Pos(
+        (v.x / CELL_PX).floor() as i32,
+        (v.y / CELL_PX).floor() as i32,
+    )
 }
 
 /// Spawn/refresh token entities from the session's seeded encounter.
@@ -36,6 +56,7 @@ pub fn cell_to_world(p: Pos) -> Vec3 {
 pub fn sync_tokens(
     session: Res<crate::session::LocalSession>,
     table: Res<crate::session::LocalTable>,
+    map: Res<crate::mapload::TableMap>,
     mut commands: Commands,
     existing: Query<(Entity, &mut Transform), With<TokenView>>,
     mut seeded: Local<'_, bool>,
@@ -47,7 +68,12 @@ pub fn sync_tokens(
     // The seed is a direct world insert (no command round-trip): the
     // local app asks the actor to seed, then draws from the same
     // snapshot the actor holds.
-    let enc = crate::session::seed_snapshot(table.encounter);
+    let enc = crate::session::seed_snapshot(
+        table.encounter,
+        // Seed at the map center so the tokens are on screen from
+        // frame one (imported maps run 0..cells, not around origin).
+        Pos(map.origin.0 + map.cells_x / 2, map.origin.1 + map.cells_y / 2),
+    );
     session.send(crate::session::SessionIn::Seed(enc.clone()));
     for t in &enc.tokens {
         commands.spawn((
@@ -65,6 +91,7 @@ pub fn sync_tokens(
                 label: t.label.clone(),
                 hp_current: t.hp_current,
                 hp_max: t.hp_max,
+                decoy_hp: t.decoy_hp,
             },
             // Shared table content: both windows draw it (layer 0).
             crate::TABLE_LAYER,
@@ -144,5 +171,30 @@ pub fn ping_visuals(
         let k = age / 1.5;
         s.color.set_alpha(0.9 * (1.0 - k));
         t.scale = Vec3::splat(1.0 + k * 2.5);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cell_center_is_offset_by_half_a_cell() {
+        // The ping bug: sprites center on their transform, so a
+        // cell anchored at its corner renders half a cell off.
+        let c = cell_to_world(Pos(3, -2));
+        assert_eq!(c.x, 3.5 * CELL_PX);
+        assert_eq!(c.y, -1.5 * CELL_PX);
+    }
+
+    #[test]
+    fn world_to_cell_round_trips_centers_and_edges() {
+        for p in [Pos(0, 0), Pos(7, -3), Pos(-1, 12)] {
+            assert_eq!(world_to_cell(cell_to_world(p)), p);
+        }
+        // Cell (x,y) covers [x*C, (x+1)*C): the far edge belongs to
+        // the next cell.
+        assert_eq!(world_to_cell(Vec3::new(CELL_PX, 0.0, 0.0)), Pos(1, 0));
+        assert_eq!(world_to_cell(Vec3::new(CELL_PX - 0.01, 0.0, 0.0)), Pos(0, 0));
     }
 }

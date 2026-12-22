@@ -112,14 +112,17 @@ pub struct LocalTable {
 /// an open field (campaign load replaces this with the saved
 /// encounter; the WAL holds only deltas on top of the snapshot).
 #[must_use]
-pub fn seed_snapshot(enc: EncounterId) -> blackletter_table::state::Encounter {
+pub fn seed_snapshot(
+    enc: EncounterId,
+    at: blackletter_table::grid::Pos,
+) -> blackletter_table::state::Encounter {
     use blackletter_table::grid::Pos;
     use blackletter_table::state::Token;
     let mk = |i: i32, label: &str, decoy: bool| Token {
         id: blackletter_protocol::ids::TokenId::new_v4(),
         encounter: enc,
         label: label.into(),
-        pos: Pos(i, 0),
+        pos: Pos(at.0 + i, at.1),
         hp_current: 30,
         hp_max: 30,
         temp_hp: 0,
@@ -134,6 +137,8 @@ pub fn seed_snapshot(enc: EncounterId) -> blackletter_table::state::Encounter {
     };
     blackletter_table::state::Encounter {
         id: enc,
+        // Spread along the row; Grix is a DM decoy (masked HP for
+        // non-DM viewers).
         tokens: vec![mk(0, "Mira", false), mk(3, "Grix", true), mk(-3, "Bram", false)],
         zones: vec![],
     }

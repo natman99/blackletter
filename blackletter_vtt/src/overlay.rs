@@ -9,10 +9,10 @@
 //! yet; when it lands it reuses `cased_quad` with the `aoe_fill`/
 //! `aoe_stroke` tokens.
 
+use std::collections::HashMap;
+
 use bevy::prelude::*;
 use bevy::ui::{BackgroundColor, BorderColor, UiTargetCamera};
-
-use blackletter_table::grid::Pos;
 
 use crate::chrome::{TableCameras, col};
 use crate::input::{MovePreview, Selection};
@@ -68,120 +68,155 @@ pub fn draw_selection(
     ));
 }
 
-/// Marks the readout pill UI root.
-#[derive(Component)]
-pub struct ReadoutPill;
 
-/// What the pill currently shows; rebuild on any part changing.
-/// `pub(crate)`: the `Local<...>` param leaks it into the system
-/// signature (same as `chrome::RailPlan`).
-#[derive(Default, PartialEq)]
-pub(crate) struct ReadoutShown {
-    hover: Option<Pos>,
-    cost_ft: u32,
-    path_len: usize,
-    selected: Option<blackletter_protocol::ids::TokenId>,
-    theme: String,
+/// Marks a readout pill UI root, bound to its window + camera.
+#[derive(Component)]
+pub struct ReadoutPill {
+    pub window: Entity,
 }
 
-/// The floating readout pill (plan §3.7): follows the DM cursor,
-/// showing the hovered cell, the live path cost, and the selected
-/// token's label + HP — in a solid `surface_alt` pill with a 1px
-/// `border_strong` rule. DM-side only (hover is DM state), targeted
-/// at the cockpit camera.
+/// The floating readout pill (plan §3.7), one per window: follows
+/// that window's cursor, in a solid `surface_alt` pill with a 1px
+/// `border_strong` rule.
+///
+/// Infosec (plan's visibility model — the pill obeys what each
+/// viewer is allowed to know):
+/// - **DM pill:** hovered cell always, live path cost, selected
+///   token's true label + HP.
+/// - **Player pill:** hovered cell only when explored (coords over
+///   unexplored fog would leak the shape of unsurveyed space);
+///   selected token's label + HP obey the decoy mask. No path
+///   preview: that is DM hover state.
+///
+/// The label string doubles as the change key: the pill rebuilds
+/// only when its text actually changes; position follows the cursor
+/// with one Node write per frame.
 pub fn readout_pill(
-    primary: Query<&Window, With<PrimaryWindow>>,
+    windows: Query<(Entity, &Window)>,
+    dm_window: Query<Entity, With<PrimaryWindow>>,
+    cams: Query<(&Transform, &Projection)>,
     preview: Res<MovePreview>,
     selection: Res<Selection>,
     tokens: Query<(&TokenView, &Transform)>,
+    fog: Res<crate::fog::FogState>,
     theme: Res<ActiveTheme>,
-    cams: Res<TableCameras>,
-    live: Query<(), With<Camera>>,
-    mut shown: Local<ReadoutShown>,
+    table_cams: Res<TableCameras>,
     mut commands: Commands,
-    pills: Query<(Entity, &Children), With<ReadoutPill>>,
-    mut nodes: Query<&mut Node, With<ReadoutPill>>,
+    mut pills: Query<(Entity, &ReadoutPill, &mut Node)>,
+    mut texts: Query<&mut Text, With<ReadoutPill>>,
+    // (window entity, label) last shown, per pill slot.
+    mut shown: Local<HashMap<Entity, (String, Entity)>>,
 ) {
-    // Content: what the pill would say this frame.
-    let Ok(window) = primary.single() else { return };
-    let cursor = window.cursor_position();
-    let hover = preview.hover;
-    let content_changed = shown.hover != hover
-        || shown.cost_ft != preview.cost_ft
-        || shown.path_len != preview.path.len()
-        || shown.selected != selection.token
-        || shown.theme != theme.name;
-    let Some(cursor) = cursor else {
-        // Cursor left the cockpit: hide the pill.
-        for (e, _) in pills.iter() {
-            commands.entity(e).despawn();
-        }
-        *shown = ReadoutShown::default();
-        return;
-    };
-    if live.get(cams.dm).is_err() {
-        return; // cockpit closed: nowhere to render
-    }
-
-    // Follow the cursor every frame (cheap: one Node write).
-    for mut node in nodes.iter_mut() {
-        node.left = Val::Px(cursor.x + 14.0);
-        node.top = Val::Px(cursor.y + 18.0);
-    }
-
-    if !content_changed {
-        return;
-    }
-    *shown = ReadoutShown {
-        hover,
-        cost_ft: preview.cost_ft,
-        path_len: preview.path.len(),
-        selected: selection.token,
-        theme: theme.name.to_string(),
-    };
-
-    // Rebuild the pill wholesale.
-    for (e, _) in pills.iter() {
-        commands.entity(e).despawn();
-    }
-    let mut label = String::new();
-    if let Some(h) = hover {
-        label.push_str(&format!("{}, {}", h.0, h.1));
-    }
-    if preview.path.len() > 1 {
-        let over = preview.cost_ft > crate::input::SPEED_FT;
-        label.push_str(&format!(" \u{b7} {} ft{}", preview.cost_ft, if over { "!" } else { "" }));
-    }
-    if let Some(sel) = selection.token {
-        if let Some((view, _)) = tokens.iter().find(|(v, _)| v.id == sel) {
-            label.push_str(&format!(
-                " \u{b7} {} {}/{}",
-                view.label, view.hp_current, view.hp_max
-            ));
-        }
-    }
-    if label.is_empty() {
-        return;
-    }
+    let dm_win = dm_window.single().ok();
     let p = &theme.palette;
-    commands.spawn((
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(cursor.x + 14.0),
-            top: Val::Px(cursor.y + 18.0),
-            padding: UiRect::axes(Val::Px(7.0), Val::Px(3.0)),
-            border: UiRect::all(Val::Px(1.0)),
-            ..default()
-        },
-        BackgroundColor(col(p.surface_alt)),
-        BorderColor::all(col(p.border_strong)),
-        UiTargetCamera(cams.dm),
-        ReadoutPill,
-        bevy::picking::Pickable::IGNORE,
-        children![(
-            Text::new(label),
-            TextFont { font_size: FontSize::Px(12.0), ..default() },
-            TextColor(col(p.text)),
-        )],
-    ));
+
+    for (win, window) in windows.iter() {
+        let is_dm = Some(win) == dm_win;
+        let cam = if is_dm { table_cams.dm } else { table_cams.player };
+        let Ok((xf, proj)) = cams.get(cam) else { continue };
+        let Projection::Orthographic(ortho) = proj else { continue };
+        let Some(cursor) = window.cursor_position() else {
+            // Cursor outside this window: drop its pill.
+            for (e, pill, _) in pills.iter() {
+                if pill.window == win {
+                    commands.entity(e).despawn();
+                }
+            }
+            shown.remove(&win);
+            continue;
+        };
+        let size = window.size();
+        let cell = crate::input::window_px_to_cell(
+            cursor.x,
+            cursor.y,
+            size.x,
+            size.y,
+            xf.translation.xy(),
+            ortho.scale,
+        );
+
+        let mut label = String::new();
+        if is_dm {
+            label.push_str(&format!("{}, {}", cell.0, cell.1));
+            if preview.path.len() > 1 {
+                let over = preview.cost_ft > crate::input::SPEED_FT;
+                label.push_str(&format!(
+                    " \u{b7} {} ft{}",
+                    preview.cost_ft,
+                    if over { "!" } else { "" }
+                ));
+            }
+            if let Some(sel) = selection.token {
+                if let Some((view, _)) = tokens.iter().find(|(v, _)| v.id == sel) {
+                    label.push_str(&format!(
+                        " \u{b7} {} {}/{}",
+                        view.label, view.hp_current, view.hp_max
+                    ));
+                }
+            }
+        } else {
+            // Player infosec: coords only over explored cells;
+            // decoy-masked HP; no DM hover state.
+            if !fog.is_fogged(cell) {
+                label.push_str(&format!("{}, {}", cell.0, cell.1));
+            }
+            if let Some(sel) = selection.token {
+                if let Some((view, _)) = tokens.iter().find(|(v, _)| v.id == sel) {
+                    let (hp, max) =
+                        view.decoy_hp.unwrap_or((view.hp_current, view.hp_max));
+                    label.push_str(&format!(" \u{b7} {} {}/{}", view.label, hp, max));
+                }
+            }
+        }
+
+        // Existing pill for this window? Update position; rebuild
+        // text only when the label changed.
+        let existing = pills
+            .iter()
+            .find(|(_, pill, _)| pill.window == win)
+            .map(|(e, _, _)| e);
+        if let Some(e) = existing {
+            if let Ok((_, _, mut node)) = pills.get_mut(e) {
+                node.left = Val::Px(cursor.x + 14.0);
+                node.top = Val::Px(cursor.y + 18.0);
+            }
+            let stale = shown.get(&win).is_none_or(|(last, _)| *last != label);
+            if label.is_empty() {
+                commands.entity(e).despawn();
+                shown.remove(&win);
+            } else if stale {
+                if let Ok(mut t) = texts.get_mut(e) {
+                    *t = Text::new(label.clone());
+                }
+                shown.insert(win, (label, e));
+            }
+            continue;
+        }
+        if label.is_empty() {
+            continue;
+        }
+        let e = commands
+            .spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(cursor.x + 14.0),
+                    top: Val::Px(cursor.y + 18.0),
+                    padding: UiRect::axes(Val::Px(7.0), Val::Px(3.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    ..default()
+                },
+                BackgroundColor(col(p.surface_alt)),
+                BorderColor::all(col(p.border_strong)),
+                UiTargetCamera(cam),
+                ReadoutPill { window: win },
+                bevy::picking::Pickable::IGNORE,
+                children![(
+                    Text::new(label.clone()),
+                    TextFont { font_size: FontSize::Px(12.0), ..default() },
+                    TextColor(col(p.text)),
+                )],
+            ))
+            .id();
+        shown.insert(win, (label, e));
+    }
 }

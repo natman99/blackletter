@@ -87,19 +87,28 @@ fn pointer_cell(
     cam: &crate::cam::DmCamera,
 ) -> Option<Pos> {
     let cursor = windows.cursor_position()?;
-    let w = windows.resolution.width();
-    let h = windows.resolution.height();
-    Some(window_px_to_cell(cursor.x, cursor.y, w, h, cam))
+    // cursor_position() is LOGICAL px — the size must be logical too
+    // (resolution.width() is physical: wrong at scale factors != 1).
+    let size = windows.size();
+    Some(window_px_to_cell(cursor.x, cursor.y, size.x, size.y, cam.center, cam.zoom))
 }
 
-/// The pure math: window px (origin top-left) -> grid cell under the
-/// shared camera. Split out so it is unit-testable headlessly.
+/// The pure math: window px (origin top-left, LOGICAL) -> grid cell
+/// under a view (center + zoom). Split out so it is unit-testable
+/// headlessly, and shared by the DM hover and the player readout.
 #[must_use]
-pub fn window_px_to_cell(cx: f32, cy: f32, w: f32, h: f32, cam: &crate::cam::DmCamera) -> Pos {
+pub fn window_px_to_cell(
+    cx: f32,
+    cy: f32,
+    w: f32,
+    h: f32,
+    center: Vec2,
+    zoom: f32,
+) -> Pos {
     // Window px -> world px around the camera center (zoom scales the
     // visible world extent: window px * zoom = world px).
-    let wx = cam.center.x + (cx - w / 2.0) * cam.zoom;
-    let wy = cam.center.y - (cy - h / 2.0) * cam.zoom;
+    let wx = center.x + (cx - w / 2.0) * zoom;
+    let wy = center.y - (cy - h / 2.0) * zoom;
     Pos(
         (wx / CELL_PX).floor() as i32,
         (wy / CELL_PX).floor() as i32,
@@ -121,36 +130,29 @@ pub fn hover_preview(
     if *mode != InputMode::Table {
         return;
     }
-    let Some(cell) = pointer_cell(&windows, &cam) else { return };
-    if *last_cell == Some(cell) {
+    // None when the cursor is outside the cockpit window: hover must
+    // CLEAR, not freeze at the last cell (a stale hover made `f`
+    // reveal wherever the cursor last was, not where it is).
+    let cell = pointer_cell(&windows, &cam);
+    if *last_cell == cell {
         return; // same cell: preview unchanged
     }
-    *last_cell = Some(cell);
+    *last_cell = cell;
     flag.0 = true;
-    preview.hover = Some(cell);
-    let Some(sel) = selection.token else {
+    preview.hover = cell;
+    let (Some(cell), Some(sel)) = (cell, selection.token) else {
         preview.path.clear();
         preview.cost_ft = 0;
         return;
     };
-    // Selected token's current cell from the mirror.
+    // Selected token's current cell from the mirror (translations
+    // are cell CENTERS: floor back to the cell).
     let Some((_, t)) = tokens.iter().find(|(v, _)| v.id == sel) else { return };
-    let from = Pos(
-        (t.translation.x / CELL_PX).round() as i32,
-        (t.translation.y / CELL_PX).round() as i32,
-    );
+    let from = crate::mirror::world_to_cell(t.translation);
     let others: Vec<(TokenId, Pos)> = tokens
         .iter()
         .filter(|(v, _)| v.id != sel)
-        .map(|(v, t)| {
-            (
-                v.id,
-                Pos(
-                    (t.translation.x / CELL_PX).round() as i32,
-                    (t.translation.y / CELL_PX).round() as i32,
-                ),
-            )
-        })
+        .map(|(v, t)| (v.id, crate::mirror::world_to_cell(t.translation)))
         .collect();
     let grid = table_grid(&map, &others, from);
     match find_path(&grid, DiagonalMode::FiveTenFive, from, cell, u32::MAX) {
@@ -276,29 +278,22 @@ pub struct PreviewChanged(pub bool);
 mod tests {
     use super::*;
 
-    fn cam() -> crate::cam::DmCamera {
-        crate::cam::DmCamera { center: Vec2::ZERO, zoom: 1.0 }
-    }
-
     #[test]
     fn window_px_maps_to_cells_at_zoom_1() {
         // 1920x1080 window, camera at origin: center px -> cell (0,0).
-        let c = cam();
-        assert_eq!(window_px_to_cell(960., 540., 1920., 1080., &c), Pos(0, 0));
+        assert_eq!(window_px_to_cell(960., 540., 1920., 1080., Vec2::ZERO, 1.0), Pos(0, 0));
         // One cell right of center.
-        assert_eq!(window_px_to_cell(960. + CELL_PX, 540., 1920., 1080., &c), Pos(1, 0));
+        assert_eq!(window_px_to_cell(960. + CELL_PX, 540., 1920., 1080., Vec2::ZERO, 1.0), Pos(1, 0));
         // Window y is top-down: below center is grid -y (south).
-        assert_eq!(window_px_to_cell(960., 540. + CELL_PX, 1920., 1080., &c), Pos(0, -1));
+        assert_eq!(window_px_to_cell(960., 540. + CELL_PX, 1920., 1080., Vec2::ZERO, 1.0), Pos(0, -1));
     }
 
     #[test]
     fn zoom_and_pan_shift_the_mapping() {
         // Zoom 2: one window px is half a world px.
-        let c = crate::cam::DmCamera { center: Vec2::ZERO, zoom: 2.0 };
-        assert_eq!(window_px_to_cell(960. + CELL_PX / 2.0, 540., 1920., 1080., &c), Pos(1, 0));
+        assert_eq!(window_px_to_cell(960. + CELL_PX / 2.0, 540., 1920., 1080., Vec2::ZERO, 2.0), Pos(1, 0));
         // Pan the camera 2 cells right: screen center now shows cell 2.
-        let c = crate::cam::DmCamera { center: Vec2::new(2.0 * CELL_PX, 0.0), zoom: 1.0 };
-        assert_eq!(window_px_to_cell(960., 540., 1920., 1080., &c), Pos(2, 0));
+        assert_eq!(window_px_to_cell(960., 540., 1920., 1080., Vec2::new(2.0 * CELL_PX, 0.0), 1.0), Pos(2, 0));
     }
 
     #[test]

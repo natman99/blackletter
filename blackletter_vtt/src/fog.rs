@@ -108,10 +108,9 @@ impl FogState {
         self.sight.iter_mut().for_each(|s| *s = on);
     }
 
-    /// Used by tests and the Phase 3 vision pass (dead in the
-    /// binary until then).
+    /// Cell visibility (used by the player readout's infosec gate
+    /// and the Phase 3 vision pass).
     #[must_use]
-    #[allow(dead_code)]
     pub fn is_fogged(&self, p: Pos) -> bool {
         self.idx(p).is_none_or(|i| self.fogged[i])
     }

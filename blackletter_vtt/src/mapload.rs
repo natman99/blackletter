@@ -28,8 +28,24 @@ use crate::session::LocalTable;
 pub struct TableMap {
     pub cells_x: i32,
     pub cells_y: i32,
+    /// Grid coordinate of the map's (0,0) cell: the sketch field is
+    /// centered on the origin (negative coords), imported maps run
+    /// 0..cells.
+    pub origin: Pos,
     pub cells: std::collections::HashMap<Pos, GridCell>,
     pub format: Option<&'static str>,
+}
+
+impl TableMap {
+    /// World position of the map extent's center (cell-center
+    /// convention).
+    #[must_use]
+    pub fn center_world(&self) -> Vec2 {
+        Vec2::new(
+            (self.origin.0 + self.cells_x / 2) as f32 * CELL_PX,
+            (self.origin.1 + self.cells_y / 2) as f32 * CELL_PX,
+        )
+    }
 }
 
 impl TableMap {
@@ -42,7 +58,13 @@ impl TableMap {
                 cells.insert(Pos(x, y), GridCell::default());
             }
         }
-        Self { cells_x: 2 * crate::fog::MAP_HALF + 1, cells_y: 2 * crate::fog::MAP_HALF + 1, cells, format: None }
+        Self {
+            cells_x: 2 * crate::fog::MAP_HALF + 1,
+            cells_y: 2 * crate::fog::MAP_HALF + 1,
+            origin: Pos(-crate::fog::MAP_HALF, -crate::fog::MAP_HALF),
+            cells,
+            format: None,
+        }
     }
 }
 
@@ -70,6 +92,18 @@ pub fn discover_map() -> Option<PathBuf> {
     None
 }
 
+/// Start both views centered on the map extent (tokens seed there
+/// too, so frame one shows the table).
+fn center_cameras(
+    table_cam: &mut crate::cam::TableCamera,
+    dm_cam: &mut crate::cam::DmCamera,
+    map: &TableMap,
+) {
+    let c = map.center_world();
+    table_cam.center = c;
+    dm_cam.center = c;
+}
+
 /// Load + spawn: backdrop quad (if the image exists), fog resized to
 /// the map extent, blocked cells into `TableMap`. Runs once.
 pub fn load_map(
@@ -81,10 +115,13 @@ pub fn load_map(
     grade_state: Res<grade::GradeState>,
     mut fog: ResMut<FogState>,
     mut table_map: ResMut<TableMap>,
+    mut table_cam: ResMut<crate::cam::TableCamera>,
+    mut dm_cam: ResMut<crate::cam::DmCamera>,
     table: Res<LocalTable>,
 ) {
     let Some(path) = discover_map() else {
         info!("no map file: Tactical Sketch fallback ({} cells)", table_map.cells.len());
+        center_cameras(&mut table_cam, &mut dm_cam, &table_map);
         return;
     };
     let text = match std::fs::read_to_string(&path) {
@@ -109,6 +146,7 @@ pub fn load_map(
     // Grid: fold the import into cells.
     table_map.cells_x = imported.cells_x;
     table_map.cells_y = imported.cells_y;
+    table_map.origin = Pos(0, 0);
     table_map.cells = mapfile::to_cells(&imported);
     table_map.format = Some(match imported.format {
         mapfile::MapFormat::Dd2vtt => "dd2vtt",
@@ -176,6 +214,7 @@ pub fn load_map(
     } else {
         warn!("map references {img_path:?} which does not exist: grid-only");
     }
+    center_cameras(&mut table_cam, &mut dm_cam, &table_map);
     let _ = table.encounter;
 }
 
