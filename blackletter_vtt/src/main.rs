@@ -111,6 +111,7 @@ fn main() {
                 input::click_actions,
                 input::draw_preview,
                 fog::reveal_keys,
+                fog::sight_toggle_key,
                 fog::sync_fog_texture,
                 grade::grade_toggle,
                 theme::theme_cycle,

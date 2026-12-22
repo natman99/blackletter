@@ -1,11 +1,25 @@
-//! Fog of war (plan §Phase 2: "shared-texture `.wesl` `Material2d`
-//! fog-of-war quads"). One quad over the whole map, one texture with
-//! one texel per cell (white = revealed, black = fogged): a single
-//! draw call, and reveal changes touch texels, not entities. The fog
-//! renders on layer 0 — BOTH windows show it (fog is spoiler-free by
-//! construction: hidden tokens live on layer 1, so they are absent
-//! under the fog for everyone; the DM's cockpit shows the same fog
-//! and the DM knows what's under it).
+//! Fog of war (plan §3.3: "one shared fog mask `Handle<Image>`
+//! sampled by two map-sized `.wesl` `Material2d` quads — translucent
+//! tint + contours on the DM camera, opaque/mist on the Player
+//! camera"). One texture, one texel per cell, three states:
+//!
+//! ```text
+//! 0   unexplored   never revealed — players see opaque void
+//! 128 explored     revealed, not currently viewed (the survey)
+//! 255 in-view      the DM's current view circle (`v` toggles)
+//! ```
+//!
+//! The PLAYER quad (layer 0, both windows) renders unexplored as
+//! opaque `fog` void and explored as clear. The DM quad (layer 1,
+//! cockpit camera only) renders unexplored as a translucent scrim
+//! (`fog_dm_scrim`), explored as a lighter veil, and draws the 1px
+//! `accent` survey contour along the explored/unexplored boundary —
+//! the DM sees the shape of what has been mapped even where the
+//! table-side veil hides it.
+//!
+//! Hidden tokens stay on layer 1, so the player window is
+//! spoiler-free by construction; the DM's scrim keeps the map
+//! readable underneath.
 
 use bevy::asset::{embedded_path, Asset, AssetPath, RenderAssetUsages};
 use bevy::prelude::*;
@@ -22,6 +36,11 @@ use crate::mirror::CELL_PX;
 /// Half-extent of the dev table in cells (matches input's grid).
 pub const MAP_HALF: i32 = 20;
 
+/// Texel encodings (R8): see module docs.
+pub const UNEXPLORED: u8 = 0;
+pub const EXPLORED: u8 = 128;
+pub const IN_VIEW: u8 = 255;
+
 /// Authoritative-ish fog state (DM-authored reveals; vision from
 /// token line-of-sight lands with Phase 3's lighting work). Sized to
 /// the loaded map (or the dev table's default extent).
@@ -31,7 +50,10 @@ pub struct FogState {
     /// World cell at the texture's (0,0) texel.
     pub origin: Pos,
     /// Row-major, index = (y - origin.y) * size + (x - origin.x).
+    /// true = never revealed (unexplored).
     pub fogged: Vec<bool>,
+    /// true = currently in the DM's view circle (toggle with `v`).
+    pub sight: Vec<bool>,
 }
 
 impl FogState {
@@ -44,7 +66,8 @@ impl FogState {
     #[must_use]
     pub fn all_fogged(size: i32, origin: Pos) -> Self {
         let size = size.max(1) as u32;
-        Self { size, origin, fogged: vec![true; (size * size) as usize] }
+        let n = (size * size) as usize;
+        Self { fogged: vec![true; n], sight: vec![false; n], size, origin }
     }
 
     #[must_use]
@@ -57,13 +80,14 @@ impl FogState {
         Some((y * self.size + x) as usize)
     }
 
+    /// Reveal: cells become explored, and join the current view.
     pub fn reveal(&mut self, center: Pos, radius_cells: i32) {
         let hi = self.size as i32;
         for y in (center.1 - radius_cells).max(self.origin.1)
             ..=(center.1 + radius_cells).min(self.origin.1 + hi - 1)
         {
             for x in (center.0 - radius_cells).max(self.origin.0)
-                ..=(center.0 + radius_cells).min(self.origin.0 + hi - 1)
+                ..=(center.0 + radius_cells).min(self.origin.1 + hi - 1)
             {
                 // Circular reveal.
                 let dx = x - center.0;
@@ -73,12 +97,19 @@ impl FogState {
                 }
                 if let Some(i) = self.idx(Pos(x, y)) {
                     self.fogged[i] = false;
+                    self.sight[i] = true;
                 }
             }
         }
     }
 
-    /// Used by tests and the Phase 3 vision pass.
+    /// Toggle for `v`: the current-view circle on or off.
+    pub fn set_sight(&mut self, on: bool) {
+        self.sight.iter_mut().for_each(|s| *s = on);
+    }
+
+    /// Used by tests and the Phase 3 vision pass (dead in the
+    /// binary until then).
     #[must_use]
     #[allow(dead_code)]
     pub fn is_fogged(&self, p: Pos) -> bool {
@@ -86,18 +117,16 @@ impl FogState {
     }
 }
 
-/// The fog material: one texture sampled per fragment; texel white =
-/// clear, black = fog. Alpha scales the fog veil.
+/// The player-side fog material: the void + the explored mist.
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 pub struct FogMaterial {
     #[texture(0)]
     #[sampler(1)]
     pub fog: Handle<Image>,
+    /// Veil alpha over explored-but-not-in-view cells.
     #[uniform(2)]
-    pub fog_alpha: f32,
-    /// Veil color from the active theme's `fog` token (plan §3.7:
-    /// dark themes near-black, Vellum a warm charcoal so fog edges
-    /// stay unmistakable on paper).
+    pub explored_alpha: f32,
+    /// Veil color from the active theme's `fog` token.
     #[uniform(3)]
     pub fog_color: Vec3,
 }
@@ -112,30 +141,90 @@ impl Material2d for FogMaterial {
     }
 }
 
-/// Register the embedded fog shader (call from app setup).
+/// The DM-side fog material: scrim over unexplored, light veil over
+/// explored, and the 1px `accent` contour on the survey boundary.
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+pub struct FogDmMaterial {
+    #[texture(0)]
+    #[sampler(1)]
+    pub fog: Handle<Image>,
+    /// Scrim alpha over unexplored cells.
+    #[uniform(2)]
+    pub unexplored_alpha: f32,
+    /// Veil alpha over explored cells.
+    #[uniform(3)]
+    pub explored_alpha: f32,
+    /// Scrim color: the theme's `fog_dm_scrim` token.
+    #[uniform(4)]
+    pub scrim_color: Vec3,
+    /// Contour color: the theme's `accent` token.
+    #[uniform(5)]
+    pub accent: Vec3,
+    /// Contour half-width in texels (the line hugs the explored
+    /// side of the boundary).
+    #[uniform(6)]
+    pub contour_texels: f32,
+}
+
+impl Material2d for FogDmMaterial {
+    fn fragment_shader() -> ShaderRef {
+        AssetPath::from_path_buf(embedded_path!("fog_dm.wesl")).with_source("embedded").into()
+    }
+
+    fn alpha_mode(&self) -> AlphaMode2d {
+        AlphaMode2d::Blend
+    }
+}
+
+/// Register the embedded fog shaders (call from app setup).
 pub fn register_fog_shader(app: &mut bevy::app::App) {
     bevy::asset::embedded_asset!(app, "fog.wesl");
+    bevy::asset::embedded_asset!(app, "fog_dm.wesl");
 }
 
 /// Build the fog image from state (R8: one byte per cell).
 #[must_use]
 pub fn fog_image(state: &FogState) -> Image {
-    let data: Vec<u8> = state.fogged.iter().map(|&f| if f { 0 } else { 255 }).collect();
     Image::new(
         Extent3d { width: state.size, height: state.size, depth_or_array_layers: 1 },
         TextureDimension::D2,
-        data,
+        fog_texel_data(state),
         TextureFormat::R8Unorm,
         RenderAssetUsages::RENDER_WORLD,
     )
 }
 
-/// Spawn the fog quad + camera-facing setup once the map exists.
+/// Texel bytes for the current state (shared by image build and
+/// the dirty-sync push).
+#[must_use]
+pub fn fog_texel_data(state: &FogState) -> Vec<u8> {
+    state
+        .fogged
+        .iter()
+        .zip(state.sight.iter())
+        .map(|(&fogged, &sight)| match (fogged, sight) {
+            (true, _) => UNEXPLORED,
+            (false, true) => IN_VIEW,
+            (false, false) => EXPLORED,
+        })
+        .collect()
+}
+
+/// Marks a fog quad; its shared image handle is refreshed on
+/// reveal/sight change.
+#[derive(Component)]
+pub struct FogQuad {
+    pub image: Handle<Image>,
+}
+
+/// Spawn both fog quads (player + DM) over the map extent, sharing
+/// one texture.
 pub fn spawn_fog(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<FogMaterial>>,
+    mut dm_materials: ResMut<Assets<FogDmMaterial>>,
     state: Res<FogState>,
     theme: Res<crate::theme::ActiveTheme>,
     map: Res<crate::mapload::TableMap>,
@@ -148,52 +237,79 @@ pub fn spawn_fog(
     let fog_color = crate::theme::rgb_vec3(theme.map_tokens.fog);
     let mat = materials.add(FogMaterial {
         fog: img.clone(),
-        fog_alpha: 0.92,
+        explored_alpha: 0.25,
         fog_color,
     });
-    // The quad covers exactly the fog texture's cell extent, anchored
+    let dm_mat = dm_materials.add(fog_dm_material(&img, &theme));
+
+    // The quads cover exactly the fog texture's cell extent, anchored
     // at the fog origin (map cells run origin..origin+size).
     let span_x = map.cells_x as f32 * CELL_PX;
     let span_y = map.cells_y as f32 * CELL_PX;
     let cx = (state.origin.0 as f32 + map.cells_x as f32 / 2.0) * CELL_PX;
     let cy = (state.origin.1 as f32 + map.cells_y as f32 / 2.0) * CELL_PX;
+    let mesh = meshes.add(Rectangle::new(span_x, span_y));
     bevy::log::info!(
-        "fog quad spawned ({span_x}x{span_y} px, {}x{} texels)",
+        "fog quads spawned ({span_x}x{span_y} px, {}x{} texels, shared texture)",
         state.size,
         state.size
     );
+    // Player/table veil: layer 0, both windows.
     commands.spawn((
-        Mesh2d(meshes.add(Rectangle::new(span_x, span_y))),
+        Mesh2d(mesh.clone()),
         MeshMaterial2d(mat),
         Transform::from_xyz(cx, cy, 500.0), // above tokens, below UI
         // The fog veil must never eat pointer events for the tokens
         // under it.
         bevy::picking::Pickable::IGNORE,
         crate::TABLE_LAYER,
+        FogQuad { image: img.clone() },
+    ));
+    // DM cockpit treatment: layer 1, cockpit camera only (its mask
+    // includes layer 1; the player camera's does not).
+    commands.spawn((
+        Mesh2d(mesh),
+        MeshMaterial2d(dm_mat),
+        Transform::from_xyz(cx, cy, 501.0),
+        bevy::picking::Pickable::IGNORE,
+        crate::DM_LAYER,
         FogQuad { image: img },
     ));
 }
 
-/// Marks the fog quad; its image handle is refreshed on reveal.
-#[derive(Component)]
-pub struct FogQuad {
-    pub image: Handle<Image>,
+/// Build the DM material from the theme (shared by spawn and
+/// retheme).
+#[must_use]
+pub fn fog_dm_material(img: &Handle<Image>, theme: &crate::theme::ActiveTheme) -> FogDmMaterial {
+    FogDmMaterial {
+        fog: img.clone(),
+        unexplored_alpha: 0.55,
+        explored_alpha: 0.12,
+        scrim_color: crate::theme::rgb_vec3(theme.map_tokens.fog_dm_scrim),
+        accent: crate::theme::rgb_vec3(theme.palette.accent),
+        // ~7 world px at 50 px cells; a hairline at normal zoom.
+        // (Screen-constant 1px would need a zoom uniform — the
+        // plan's zero-time-uniform stance keeps it texel-fixed.)
+        contour_texels: 0.15,
+    }
 }
 
-/// Push fog changes to the GPU image (change-gated: only after a
-/// reveal, not per frame).
+/// Push fog changes to the shared GPU image (change-gated: only
+/// after a reveal or sight toggle, not per frame).
 pub fn sync_fog_texture(
     state: Res<FogState>,
     dirty: Res<FogDirty>,
     mut images: ResMut<Assets<Image>>,
-    fog: Single<&FogQuad>,
+    quads: Query<&FogQuad>,
 ) {
     if !dirty.0 {
         return;
     }
-    if let Some(mut img) = images.get_mut(&fog.image) {
-        let data: Vec<u8> = state.fogged.iter().map(|&f| if f { 0 } else { 255 }).collect();
-        img.data = Some(data);
+    let data = fog_texel_data(&state);
+    for quad in quads.iter() {
+        if let Some(mut img) = images.get_mut(&quad.image) {
+            img.data = Some(data.clone());
+        }
     }
 }
 
@@ -213,6 +329,22 @@ pub fn reveal_keys(
         state.reveal(cell, 4);
         dirty.0 = true;
     }
+}
+
+/// `v` toggles the current-view circle (in-view cells vs. plain
+/// explored): DM sees where the survey currently reaches.
+pub fn sight_toggle_key(
+    mode: Res<crate::input::InputMode>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut state: ResMut<FogState>,
+    mut dirty: ResMut<FogDirty>,
+) {
+    if *mode != crate::input::InputMode::Table || !keys.just_pressed(KeyCode::KeyV) {
+        return;
+    }
+    let on = !state.sight.iter().any(|&s| s);
+    state.set_sight(on);
+    dirty.0 = true;
 }
 
 #[derive(Resource, Default)]
@@ -236,6 +368,30 @@ mod tests {
     }
 
     #[test]
+    fn reveal_marks_explored_and_in_view() {
+        let mut s = FogState::new_all_fogged();
+        s.reveal(Pos(0, 0), 1);
+        let i = s.idx(Pos(0, 0)).unwrap();
+        assert!(!s.fogged[i] && s.sight[i]);
+        s.set_sight(false);
+        assert!(!s.fogged[i] && !s.sight[i], "explored survives the sight toggle");
+    }
+
+    #[test]
+    fn texels_encode_three_states() {
+        let mut s = FogState::new_all_fogged();
+        s.reveal(Pos(0, 0), 1);
+        let data = fog_texel_data(&s);
+        assert_eq!(data[s.idx(Pos(0, 0)).unwrap()], IN_VIEW);
+        // Revealed but sight off -> explored.
+        s.set_sight(false);
+        let data = fog_texel_data(&s);
+        assert_eq!(data[s.idx(Pos(0, 0)).unwrap()], EXPLORED);
+        // Never revealed -> unexplored.
+        assert_eq!(data[s.idx(Pos(10, 10)).unwrap()], UNEXPLORED);
+    }
+
+    #[test]
     fn fog_image_is_one_texel_per_cell() {
         let mut s = FogState::new_all_fogged();
         s.reveal(Pos(0, 0), 1);
@@ -244,9 +400,9 @@ mod tests {
         assert_eq!(img.size(), UVec2::new(expect, expect));
         let data = img.data.unwrap();
         assert_eq!(data.len(), (expect * expect) as usize);
-        // Center texel revealed, a far corner still fogged.
+        // Center texel in view, a far corner still unexplored.
         let center = ((MAP_HALF) as u32 * expect + MAP_HALF as u32) as usize;
-        assert_eq!(data[center], 255);
-        assert_eq!(data[0], 0);
+        assert_eq!(data[center], IN_VIEW);
+        assert_eq!(data[0], UNEXPLORED);
     }
 }

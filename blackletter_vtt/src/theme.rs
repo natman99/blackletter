@@ -33,9 +33,11 @@ pub fn theme_cycle(
     mut theme: ResMut<ActiveTheme>,
     mut materials: ResMut<Assets<BackdropMaterial>>,
     mut fog_materials: ResMut<Assets<crate::fog::FogMaterial>>,
+    mut dm_fog_materials: ResMut<Assets<crate::fog::FogDmMaterial>>,
     mut changed: ResMut<ThemeChanged>,
     backdrops: Query<&MeshMaterial2d<BackdropMaterial>>,
     fogs: Query<&MeshMaterial2d<crate::fog::FogMaterial>>,
+    dm_fogs: Query<&MeshMaterial2d<crate::fog::FogDmMaterial>>,
 ) {
     if *mode != crate::input::InputMode::Table || !keys.just_pressed(KeyCode::KeyT) {
         return;
@@ -55,6 +57,15 @@ pub fn theme_cycle(
     for mat in fogs.iter() {
         if let Some(mut m) = fog_materials.get_mut(mat) {
             m.fog_color = fog_color;
+        }
+    }
+    // DM quad: scrim + accent contour follow the theme.
+    let scrim = rgb_vec3(theme.map_tokens.fog_dm_scrim);
+    let accent = rgb_vec3(theme.palette.accent);
+    for mat in dm_fogs.iter() {
+        if let Some(mut m) = dm_fog_materials.get_mut(mat) {
+            m.scrim_color = scrim;
+            m.accent = accent;
         }
     }
     bevy::log::info!("theme: {}", theme.name);
