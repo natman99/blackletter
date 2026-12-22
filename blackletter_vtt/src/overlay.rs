@@ -122,7 +122,9 @@ pub fn readout_pill(
 
     for (win, window) in windows.iter() {
         let is_dm = Some(win) == dm_win;
-        let cam = if is_dm { table_cams.dm } else { table_cams.player };
+        let cam = if is_dm { Some(table_cams.dm) } else { table_cams.player };
+        // No camera for this window (player window closed): skip.
+        let Some(cam) = cam else { continue };
         let Ok((xf, proj)) = cams.get(cam) else { continue };
         let Projection::Orthographic(ortho) = proj else { continue };
         let Some(cursor) = window.cursor_position() else {

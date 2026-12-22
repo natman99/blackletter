@@ -94,6 +94,8 @@ pub struct DraftState {
     /// Carver snapshots for `u` (draft-local undo; the actor's `u`
     /// is Table-mode only).
     undo: Vec<FloorCarver>,
+    /// Carver snapshots for `y` (redo; cleared by any new commit).
+    redo: Vec<FloorCarver>,
     /// Bounds folded into `TableMap.cells` on the last commit — the
     /// next fold resets these first so undo removes its walls.
     last_bounds: Option<(i32, i32, i32, i32)>,
@@ -113,6 +115,7 @@ impl Default for DraftState {
             poly: Vec::new(),
             hover: None,
             undo: Vec::new(),
+            redo: Vec::new(),
             last_bounds: None,
             baked_bounds: None,
             dirty: false,
@@ -121,16 +124,27 @@ impl Default for DraftState {
 }
 
 impl DraftState {
-    /// Snapshot before a mutation, then run it.
+    /// Snapshot before a mutation, then run it. A new commit kills
+    /// the redo branch (standard undo/redo semantics).
     fn commit(&mut self, f: impl FnOnce(&mut FloorCarver)) {
         self.undo.push(self.carver.clone());
+        self.redo.clear();
         f(&mut self.carver);
         self.dirty = true;
     }
 
     fn undo_last(&mut self) {
         if let Some(prev) = self.undo.pop() {
+            self.redo.push(self.carver.clone());
             self.carver = prev;
+            self.dirty = true;
+        }
+    }
+
+    fn redo_last(&mut self) {
+        if let Some(next) = self.redo.pop() {
+            self.undo.push(self.carver.clone());
+            self.carver = next;
             self.dirty = true;
         }
     }
@@ -175,21 +189,60 @@ pub fn corridor_cells(start: Pos, end: Pos, width: i32) -> Vec<Pos> {
     }
 }
 
-/// Cells along the polygon's open segment (last vertex -> hover),
-/// walked in 8-connected cell steps.
+/// The provisional polygon (vertices + hover, closed) filled to
+/// cells: a cell is in iff its center is inside the contour. This
+/// is what the ghost shows — the whole interior, so the brush reads
+/// as "click corners, the middle fills" rather than a lone rubber
+/// band. (Same winding test the carver uses, on the provisional
+/// contour; the commit hands the real polygon to i_overlay.)
 #[must_use]
-pub fn poly_ghost(poly: &[Pos], hover: Pos) -> Vec<Pos> {
-    let Some(&last) = poly.last() else { return vec![hover] };
-    let (dx, dy) = (hover.0 - last.0, hover.1 - last.1);
-    let steps = dx.abs().max(dy.abs()).max(1);
-    (1..=steps)
-        .map(|i| {
-            Pos(
-                last.0 + (dx as f64 * f64::from(i) / f64::from(steps)).round() as i32,
-                last.1 + (dy as f64 * f64::from(i) / f64::from(steps)).round() as i32,
-            )
-        })
-        .collect()
+pub fn poly_fill_cells(poly: &[Pos], hover: Pos) -> Vec<Pos> {
+    if poly.len() < 2 {
+        return Vec::new();
+    }
+    let contour: Vec<[f64; 2]> = poly
+        .iter()
+        .map(|p| [f64::from(p.0), f64::from(p.1)])
+        .chain(std::iter::once([f64::from(hover.0), f64::from(hover.1)]))
+        .collect();
+    let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for p in poly.iter().chain(std::iter::once(&hover)) {
+        x0 = x0.min(p.0);
+        y0 = y0.min(p.1);
+        x1 = x1.max(p.0);
+        y1 = y1.max(p.1);
+    }
+    let mut out = Vec::new();
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            if winding_inside(&contour, f64::from(x) + 0.5, f64::from(y) + 0.5) {
+                out.push(Pos(x, y));
+            }
+        }
+    }
+    out
+}
+
+/// Winding-number point-in-polygon (nonzero rule), closed contour.
+fn winding_inside(contour: &[[f64; 2]], x: f64, y: f64) -> bool {
+    let mut w = 0i32;
+    let n = contour.len();
+    for i in 0..n {
+        let [x0, y0] = contour[i];
+        let [x1, y1] = contour[(i + 1) % n];
+        if y0 <= y {
+            if y1 > y && left_of(&[x0, y0], &[x1, y1], x, y) > 0.0 {
+                w += 1;
+            }
+        } else if y1 <= y && left_of(&[x0, y0], &[x1, y1], x, y) < 0.0 {
+            w -= 1;
+        }
+    }
+    w != 0
+}
+
+fn left_of(a: &[f64; 2], b: &[f64; 2], x: f64, y: f64) -> f64 {
+    (b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1])
 }
 
 // ---- input ----
@@ -241,6 +294,11 @@ pub fn draft_input(
     }
     if keys.just_pressed(KeyCode::KeyU) {
         draft.undo_last();
+        fold_into_table(&mut map, &mut draft);
+        changed.0 = true;
+    }
+    if keys.just_pressed(KeyCode::KeyY) {
+        draft.redo_last();
         fold_into_table(&mut map, &mut draft);
         changed.0 = true;
     }
@@ -307,16 +365,18 @@ pub fn draft_input(
             if keys.just_pressed(KeyCode::Enter) || buttons.just_pressed(MouseButton::Right) {
                 if draft.poly.len() >= 3 {
                     let cells = std::mem::take(&mut draft.poly);
-                    draft.commit(move |c| {
-                        for p in cells {
-                            c.union_rect(
-                                f64::from(p.0),
-                                f64::from(p.1),
-                                f64::from(p.0 + 1),
-                                f64::from(p.1 + 1),
-                            );
-                        }
-                    });
+                    // Union the polygon itself — the cell-coverage
+                    // interior, not a 1-cell rect at each vertex
+                    // (the old loop carved isolated tiles at the
+                    // corners and nothing between them). Contour in
+                    // cell units: vertex (x, y) is the corner at
+                    // (x, y); the closed area between corners is
+                    // what `covers()` classifies.
+                    let contour: Vec<[f64; 2]> = cells
+                        .iter()
+                        .map(|p| [f64::from(p.0), f64::from(p.1)])
+                        .collect();
+                    draft.commit(move |c| c.union_polygon(&contour));
                     fold_into_table(&mut map, &mut draft);
                 } else {
                     draft.poly.clear();
@@ -546,7 +606,13 @@ pub fn ghost_cells(draft: &DraftState) -> Vec<Pos> {
             Some(d) => corridor_cells(d.start, hover, draft.width_cells),
             None => corridor_cells(hover, hover, draft.width_cells),
         },
-        Brush::Polygon => poly_ghost(&draft.poly, hover),
+        Brush::Polygon => {
+            if draft.poly.is_empty() {
+                vec![hover]
+            } else {
+                poly_fill_cells(&draft.poly, hover)
+            }
+        }
         Brush::Door => vec![hover],
     }
 }
@@ -561,15 +627,23 @@ pub fn draw_draft_ghost(
     cams: Res<TableCameras>,
     windows: Single<&Window, With<bevy::window::PrimaryWindow>>,
     mut commands: Commands,
+    mut was_draft: Local<bool>,
 ) {
     if *mode != InputMode::Draft {
-        if flag.0 {
+        // Leaving Draft: ghosts and the floating brush pill go on
+        // the transition edge (the pill is a standalone UI root,
+        // not chrome — nothing else despawns it; gating on the
+        // change flag left it floating when Esc arrived without a
+        // hover change).
+        if *was_draft {
             commands.despawn_all::<With<DraftGhost>>();
             commands.despawn_all::<With<DraftPill>>();
-            flag.0 = false;
         }
+        *was_draft = false;
+        flag.0 = false;
         return;
     }
+    *was_draft = true;
     if !flag.0 {
         return;
     }
@@ -666,9 +740,30 @@ mod tests {
         d.width_cells = 3;
         assert_eq!(ghost_cells(&d).len(), 3);
         d.brush = Brush::Polygon;
-        d.poly = vec![Pos(0, 0), Pos(4, 2)];
-        let g = poly_ghost(&d.poly, Pos(6, 3));
-        assert_eq!(g.last(), Some(&Pos(6, 3)));
+        d.poly = vec![Pos(0, 0), Pos(4, 0), Pos(4, 4)];
+        let g = ghost_cells(&d);
+        // Triangle interior fills, not just the last segment.
+        assert!(g.contains(&Pos(1, 1)) && g.contains(&Pos(3, 1)));
+        assert!(!g.contains(&Pos(0, 4)), "outside the hypotenuse");
+    }
+
+    #[test]
+    fn polygon_ghost_matches_the_commit() {
+        // The ghost fill (cell centers inside the corner contour)
+        // must equal what the commit carves (to_cells floor cells).
+        let poly = [Pos(0, 0), Pos(4, 0), Pos(4, 4), Pos(0, 4)];
+        let ghost: std::collections::HashSet<Pos> =
+            poly_fill_cells(&poly, Pos(0, 4)).into_iter().collect();
+        let mut c = FloorCarver::empty();
+        c.union_polygon(&poly.iter().map(|p| [f64::from(p.0), f64::from(p.1)]).collect::<Vec<_>>());
+        let carved: std::collections::HashSet<Pos> = c
+            .to_cells()
+            .iter()
+            .filter(|(_, cell)| !cell.blocked)
+            .map(|(p, _)| *p)
+            .collect();
+        assert_eq!(ghost, carved, "preview == commit");
+        assert_eq!(ghost.len(), 16, "a 4x4 cell interior");
     }
 
     #[test]

@@ -87,7 +87,9 @@ pub struct RailCell;
 #[derive(Resource, Debug, Clone, Copy)]
 pub struct TableCameras {
     pub dm: Entity,
-    pub player: Entity,
+    /// The broadcast camera exists only while the player window is
+    /// open (the tray's `player window` button toggles it).
+    pub player: Option<Entity>,
 }
 
 /// sRGB helper: theme token -> bevy color.
@@ -111,13 +113,16 @@ fn surface(p: &Palette) -> (BackgroundColor, BorderColor) {
     )
 }
 
-/// Build chrome for both windows.
+/// Build chrome for every live window (DM always; player chrome
+/// only while its camera exists).
 pub fn spawn_chrome(mut commands: Commands, cams: Res<TableCameras>, theme: Res<ActiveTheme>) {
-    spawn_chrome_for(&mut commands, cams.dm, &theme);
-    spawn_chrome_for(&mut commands, cams.player, &theme);
+    spawn_chrome_for(&mut commands, cams.dm, &theme, true);
+    if let Some(p) = cams.player {
+        spawn_chrome_for(&mut commands, p, &theme, false);
+    }
 }
 
-fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveTheme) {
+pub fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveTheme, is_dm: bool) {
     let p = &theme.palette;
 
     // Every piece is pinned to a window edge (absolute), NOT flex-
@@ -200,6 +205,13 @@ fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveTheme) {
             TrayKeys,
         ))
         .id();
+    // The player-window button rides the DM tray only (the player
+    // window has no chrome button of its own).
+    let pw_button = if is_dm {
+        Some(commands.spawn(crate::player_window::tray_button(p)).id())
+    } else {
+        None
+    };
 
     // Bottom tray: pinned to the bottom edge — always visible at
     // any window height.
@@ -230,6 +242,10 @@ fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveTheme) {
         ))
         .id();
     commands.entity(tray).add_child(keys_box);
+    // The player-window button rides the DM tray only.
+    if let Some(b) = pw_button {
+        commands.entity(tray).add_child(b);
+    }
 
     // The UI root spans the window; children are absolute so they
     // take their size from the window, not from each other.
@@ -285,6 +301,7 @@ fn tray_keys(mode: InputMode) -> &'static [&'static str] {
         InputMode::Table => &[
             "Tab inspect",
             "click move",
+            "esc deselect",
             "f fog",
             "v sight",
             "x ping",
@@ -304,6 +321,7 @@ fn tray_keys(mode: InputMode) -> &'static [&'static str] {
             "d portal",
             "Alt-drag subtract",
             "u undo",
+            "y redo",
         ],
     }
 }
@@ -530,9 +548,9 @@ pub fn retheme_chrome(
     for e in roots.iter() {
         commands.entity(e).despawn();
     }
-    for cam in [cams.dm, cams.player] {
+    for cam in [Some(cams.dm), cams.player].into_iter().flatten() {
         if live.get(cam).is_ok() {
-            spawn_chrome_for(&mut commands, cam, &theme);
+            spawn_chrome_for(&mut commands, cam, &theme, cam == cams.dm);
         }
     }
 }

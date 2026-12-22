@@ -9,13 +9,13 @@
 //! a camera binds to a window via `Camera::target =
 //! RenderTarget::Window(WindowRef::Entity(..))`; `RenderLayers` lives at
 //! `bevy::camera::visibility::RenderLayers`, outside the prelude; the
-//! primary window already exists (WindowPlugin), so the player window is
-//! the one extra spawn.
+//! primary window already exists (WindowPlugin) — the player window is
+//! opt-in via the tray button (`player_window` module).
 
 use bevy::{
     camera::{visibility::RenderLayers, RenderTarget},
     prelude::*,
-    window::{PrimaryWindow, WindowLevel, WindowRef},
+    window::{PrimaryWindow, WindowRef},
     winit::WinitSettings,
 };
 
@@ -28,6 +28,7 @@ mod input;
 mod mapload;
 mod mirror;
 mod overlay;
+mod player_window;
 mod session;
 mod theme;
 
@@ -125,15 +126,18 @@ fn main() {
         .insert_resource(fog::FogState::new_all_fogged())
         .insert_resource(mapload::TableMap::sketch())
         .insert_resource(fog::FogDirty::default())
-        // spawn_table queries the player window entity: order matters.
-        .add_systems(Startup, (spawn_player_window, spawn_table).chain())
+        // The player window is opt-in (tray button), so startup
+        // spawns only the DM cockpit window + camera.
+        .add_systems(Startup, spawn_table)
         // Chrome needs TableCameras from spawn_table.
         .add_systems(Startup, chrome::spawn_chrome.after(spawn_table))
         // A closed window despawns its Window component (winit's
         // despawn_windows runs in Last); a camera still targeting the
         // dead entity panics the renderer's extractor. Drop those
         // cameras in the next Update, before extraction runs.
-        .add_systems(Update, (cleanup_dead_cameras, log_window_focus))
+        .add_systems(Update, cleanup_dead_cameras)
+        // The tray button's Activate -> player window.
+        .add_observer(player_window::on_player_button)
         // load_map first: it resizes the fog before spawn_fog builds
         // the texture/quad from FogState.
         .add_systems(Startup, (mapload::load_map, fog::spawn_fog).chain())
@@ -145,6 +149,7 @@ fn main() {
             (
                 (
                     input::mode_keys,
+                    input::mode_switch_cleanup,
                     draft::draft_input,
                     draft::draw_draft_ghost,
                     draft::sync_draft_texture,
@@ -170,6 +175,7 @@ fn main() {
                     chrome::sync_tray,
                     cam::camera_input,
                     cam::apply_camera,
+                    player_window::sync_player_cam,
                     // Last in the chain: rails read this frame's view.
                     // (The .chain() ordering supplies the edge — an
                     // explicit .after() inside a chain contradicts the
@@ -185,21 +191,8 @@ fn main() {
         .run();
 }
 
-/// The primary window (spawned by WindowPlugin) becomes the DM cockpit;
-/// one extra window is the spoiler-free player output (HDMI TV / Discord
-/// capture).
-fn spawn_player_window(mut commands: Commands) {
-    commands.spawn((
-        Window {
-            title: "Blackletter Table — Players".into(),
-            ..default()
-        },
-        PlayerWindow,
-    ));
-}
-
-/// Marks the second window so camera binding can tell it from the
-/// primary (DM) window without positional assumptions.
+/// Marks the opt-in player window so camera binding can tell it from
+/// the primary (DM) window without positional assumptions.
 #[derive(Component)]
 pub struct PlayerWindow;
 
@@ -230,16 +223,15 @@ fn cleanup_dead_cameras(
     }
 }
 
-/// One scene, two cameras: each window gets its own camera, and the
-/// layer mask is what keeps DM-only entities out of the player view.
-/// Entities *without* a `RenderLayers` component belong to layer 0 and
-/// render on every camera whose mask includes it.
-fn spawn_table(
-    mut commands: Commands,
-    dm: Single<Entity, (With<PrimaryWindow>, Without<PlayerWindow>)>,
-    player: Single<Entity, With<PlayerWindow>>,
-) {
-    let (dm, player) = (*dm, *player);
+/// One scene, up to two cameras: each window gets its own camera,
+/// and the layer mask is what keeps DM-only entities out of the
+/// player view. Entities *without* a `RenderLayers` component belong
+/// to layer 0 and render on every camera whose mask includes it.
+/// The player window is opt-in (plan: HDMI TV / Discord capture is
+/// not always wanted), so only the DM camera exists at startup;
+/// `player_window` adds the rest on the tray button.
+fn spawn_table(mut commands: Commands, dm: Single<Entity, With<PrimaryWindow>>) {
+    let dm = *dm;
 
     let dm_cam = commands.spawn((
         Camera2d,
@@ -251,48 +243,13 @@ fn spawn_table(
         RenderTarget::Window(WindowRef::Entity(dm)),
         dm_layers(),
     )).id();
-    let player_cam = commands.spawn((
-        Camera2d,
-        Camera {
-            order: 1,
-            ..default()
-        },
-        RenderTarget::Window(WindowRef::Entity(player)),
-        player_layers(),
-    )).id();
-    commands.insert_resource(chrome::TableCameras { dm: dm_cam, player: player_cam });
+    commands.insert_resource(chrome::TableCameras { dm: dm_cam, player: None });
 }
 
-/// Log OS-level focus changes per window (the user asked for this to
-/// debug the niri/Wayland focus behavior; cheap and event-driven).
-fn log_window_focus(
-    mut ev: bevy::ecs::message::MessageReader<bevy::window::WindowFocused>,
-    windows: Query<&Window>,
-) {
-    for e in ev.read() {
-        let kind = windows
-            .get(e.window)
-            .map(|w| {
-                if w.title.contains("DM") {
-                    "dm"
-                } else {
-                    "player"
-                }
-            })
-            .unwrap_or("unknown");
-        bevy::log::info!(
-            "focus: {kind} window {} (entity {:?})",
-            if e.focused { "focused" } else { "unfocused" },
-            e.window
-        );
-    }
-}
-
-/// Title the primary window as the cockpit. `AlwaysOnTop` is deliberate
-/// for the single-monitor dev case; the dual-display target unsets it.
+/// Title the primary window as the cockpit. (No `AlwaysOnTop`: the
+/// WM stacking is the user's; the flag fought the tiling compositor.)
 fn name_dm_window(mut q: Query<&mut Window, With<PrimaryWindow>>) {
     if let Ok(mut w) = q.single_mut() {
         w.title = "Blackletter Table — DM".into();
-        w.window_level = WindowLevel::AlwaysOnTop;
     }
 }

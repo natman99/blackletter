@@ -51,8 +51,16 @@ pub struct MovePreview {
 pub const SPEED_FT: u32 = 30;
 
 /// Tab toggles the modal mode (Table <-> Inspect); `b` enters Draft
-/// (plan §3.3 tier 1: `InputMode::Draft` alongside the v1 modes).
-pub fn mode_keys(mut mode: ResMut<InputMode>, keys: Res<ButtonInput<KeyCode>>) {
+/// (plan §3.3 tier 1: `InputMode::Draft` alongside the v1 modes);
+/// `Esc` (outside Draft, which owns Esc for its own exit) clears the
+/// token selection.
+pub fn mode_keys(
+    mut mode: ResMut<InputMode>,
+    mut selection: ResMut<Selection>,
+    mut preview: ResMut<MovePreview>,
+    mut flag: ResMut<PreviewChanged>,
+    keys: Res<ButtonInput<KeyCode>>,
+) {
     if keys.just_pressed(KeyCode::Tab) {
         *mode = if *mode == InputMode::Table {
             InputMode::Inspect
@@ -62,6 +70,43 @@ pub fn mode_keys(mut mode: ResMut<InputMode>, keys: Res<ButtonInput<KeyCode>>) {
     }
     if keys.just_pressed(KeyCode::KeyB) && *mode != InputMode::Draft {
         *mode = InputMode::Draft;
+    }
+    if keys.just_pressed(KeyCode::Escape) && *mode != InputMode::Draft && selection.token.is_some() {
+        clear_selection(&mut selection, &mut preview, &mut flag);
+    }
+}
+
+/// Drop the selection and its path preview (the quads go with the
+/// next `draw_preview` run — the flag forces it even if hover did
+/// not move).
+fn clear_selection(
+    selection: &mut Selection,
+    preview: &mut MovePreview,
+    flag: &mut PreviewChanged,
+) {
+    selection.token = None;
+    preview.path.clear();
+    preview.cost_ft = 0;
+    flag.0 = true;
+}
+
+/// Mode transitions clear the Table-mode selection and path preview
+/// outright: a stale selection ring and path quads floating over
+/// Draft (or Inspect) are confusing, and the selection has no
+/// meaning outside Table.
+pub fn mode_switch_cleanup(
+    mode: Res<InputMode>,
+    mut last: Local<InputMode>,
+    mut selection: ResMut<Selection>,
+    mut preview: ResMut<MovePreview>,
+    mut flag: ResMut<PreviewChanged>,
+) {
+    if *mode == *last {
+        return;
+    }
+    *last = *mode;
+    if selection.token.is_some() || !preview.path.is_empty() {
+        clear_selection(&mut selection, &mut preview, &mut flag);
     }
 }
 
@@ -217,6 +262,16 @@ pub fn click_actions(
     let Ok(window) = windows.single() else { return };
     let Some(cursor) = window.cursor_position() else { return };
     let size = window.size();
+    // Chrome bands (top rail, left rail, bottom tray) sit over the
+    // table; the chrome root is Pickable::IGNORE so the geometric
+    // fallback would fire through them (a tray button click would
+    // also click the table underneath). Treat those pixels as UI.
+    if cursor.y < crate::chrome::RAIL_PX
+        || cursor.y > size.y - crate::chrome::TRAY_PX
+        || cursor.x < crate::chrome::LEFT_RAIL_PX
+    {
+        return;
+    }
     let cell = window_px_to_cell(
         cursor.x,
         cursor.y,
@@ -230,7 +285,13 @@ pub fn click_actions(
         .iter()
         .find(|(_, t)| crate::mirror::world_to_cell(t.translation) == cell)
     {
-        selection.token = Some(view.id);
+        // Re-clicking the selected token deselects it (the only
+        // other way out was selecting a different token).
+        selection.token = if selection.token == Some(view.id) {
+            None
+        } else {
+            Some(view.id)
+        };
         let _ = pick_hit;
         return;
     }
@@ -258,6 +319,11 @@ pub fn click_actions(
             },
         },
     ));
+    // A committed move ends the selection: the path preview and
+    // ring would otherwise linger on a token that has "finished
+    // its turn". (Deselect client-side NOW — the mirror's TokenMoved
+    // arrives after, and nothing else clears it.)
+    selection.token = None;
     let _ = table;
 }
 

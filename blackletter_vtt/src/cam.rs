@@ -162,7 +162,9 @@ pub fn apply_camera(
             ortho.scale = dm.zoom;
         }
     }
-    if let Ok((mut t, mut p)) = q.get_mut(cams.player) {
+    if let Some(player) = cams.player
+        && let Ok((mut t, mut p)) = q.get_mut(player)
+    {
         t.translation.x = table.center.x;
         t.translation.y = table.center.y;
         if let Projection::Orthographic(ortho) = &mut *p {
