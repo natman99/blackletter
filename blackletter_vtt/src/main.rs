@@ -52,8 +52,17 @@ pub const TABLE_LAYER: RenderLayers = RenderLayers::layer(0);
 /// previews, hidden-token markers, cockpit annotations.
 pub const DM_LAYER: RenderLayers = RenderLayers::layer(1);
 
+/// Player-only layer (the DM cockpit camera mask excludes it): the
+/// opaque fog void quad. Without its own layer the DM would render
+/// the player void under its own scrim and lose map readability.
+pub const PLAYER_LAYER: RenderLayers = RenderLayers::layer(2);
+
 fn dm_layers() -> RenderLayers {
     RenderLayers::layer(0).with(1)
+}
+
+fn player_layers() -> RenderLayers {
+    RenderLayers::layer(0).with(2)
 }
 
 fn main() {
@@ -206,7 +215,7 @@ fn spawn_table(
             ..default()
         },
         RenderTarget::Window(WindowRef::Entity(player)),
-        TABLE_LAYER,
+        player_layers(),
     )).id();
     commands.insert_resource(chrome::TableCameras { dm: dm_cam, player: player_cam });
 }

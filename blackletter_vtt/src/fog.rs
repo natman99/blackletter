@@ -254,7 +254,9 @@ pub fn spawn_fog(
         state.size,
         state.size
     );
-    // Player/table veil: layer 0, both windows.
+    // Player/table veil: layer 0+2 — the player camera sees it, the
+    // DM cockpit camera excludes layer 2 and gets only the scrim
+    // quad below.
     commands.spawn((
         Mesh2d(mesh.clone()),
         MeshMaterial2d(mat),
@@ -262,7 +264,7 @@ pub fn spawn_fog(
         // The fog veil must never eat pointer events for the tokens
         // under it.
         bevy::picking::Pickable::IGNORE,
-        crate::TABLE_LAYER,
+        crate::PLAYER_LAYER,
         FogQuad { image: img.clone() },
     ));
     // DM cockpit treatment: layer 1, cockpit camera only (its mask
