@@ -28,19 +28,23 @@ fn is_unexplored(v: f32) -> bool {
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let size = vec2<f32>(textureDimensions(fog_texture));
     let ts = 1.0 / size; // one texel in uv space
-    let here = textureSample(fog_texture, fog_sampler, in.uv).r;
+    // Bevy's Rectangle mesh puts uv.y=0 at the quad's TOP edge,
+    // while the fog texture's row 0 is the map's BOTTOM (origin.y):
+    // flip v once, then sample consistently.
+    let uv = vec2<f32>(in.uv.x, 1.0 - in.uv.y);
+    let here = textureSample(fog_texture, fog_sampler, uv).r;
 
     // Position within the current texel, [0,1) per axis.
-    let texel = in.uv * size;
+    let texel = uv * size;
     let frac = texel - floor(texel);
 
     // The contour hugs the explored side of the boundary: for each
     // side whose neighbor is unexplored, paint `contour_texels` of
     // this texel's edge with the accent.
-    let left = textureSample(fog_texture, fog_sampler, in.uv - vec2<f32>(ts.x, 0.0)).r;
-    let right = textureSample(fog_texture, fog_sampler, in.uv + vec2<f32>(ts.x, 0.0)).r;
-    let down = textureSample(fog_texture, fog_sampler, in.uv - vec2<f32>(0.0, ts.y)).r;
-    let up = textureSample(fog_texture, fog_sampler, in.uv + vec2<f32>(0.0, ts.y)).r;
+    let left = textureSample(fog_texture, fog_sampler, uv - vec2<f32>(ts.x, 0.0)).r;
+    let right = textureSample(fog_texture, fog_sampler, uv + vec2<f32>(ts.x, 0.0)).r;
+    let down = textureSample(fog_texture, fog_sampler, uv - vec2<f32>(0.0, ts.y)).r;
+    let up = textureSample(fog_texture, fog_sampler, uv + vec2<f32>(0.0, ts.y)).r;
 
     if (!is_unexplored(here)) {
         var on_contour = false;

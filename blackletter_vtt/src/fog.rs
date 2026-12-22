@@ -299,13 +299,16 @@ pub fn fog_dm_material(img: &Handle<Image>, theme: &crate::theme::ActiveTheme) -
 /// after a reveal or sight toggle, not per frame).
 pub fn sync_fog_texture(
     state: Res<FogState>,
-    dirty: Res<FogDirty>,
+    mut dirty: ResMut<FogDirty>,
     mut images: ResMut<Assets<Image>>,
     quads: Query<&FogQuad>,
 ) {
     if !dirty.0 {
         return;
     }
+    // Consume the flag: otherwise the fog texture re-uploads every
+    // frame (a per-frame GPU write forever).
+    dirty.0 = false;
     let data = fog_texel_data(&state);
     for quad in quads.iter() {
         if let Some(mut img) = images.get_mut(&quad.image) {

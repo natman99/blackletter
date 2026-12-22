@@ -226,11 +226,15 @@ pub fn draw_preview(
     preview: Res<MovePreview>,
     theme: Res<crate::theme::ActiveTheme>,
     mut commands: Commands,
-    changed: Res<PreviewChanged>,
+    mut flag: ResMut<PreviewChanged>,
 ) {
-    if !changed.0 {
+    if !flag.0 {
         return;
     }
+    // Consume the flag: without this, draw_preview rebuilt every
+    // path quad EVERY frame — each respawn churns sprite material
+    // buckets and re-triggers shader specialization (the choke).
+    flag.0 = false;
     commands.despawn_all::<With<PreviewQuad>>();
     if preview.path.is_empty() {
         return;
