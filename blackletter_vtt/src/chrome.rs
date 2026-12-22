@@ -287,7 +287,7 @@ fn tray_keys(mode: InputMode) -> &'static [&'static str] {
             "f fog",
             "x ping",
             "u undo",
-            "c pull",
+            "c focus",
             "g grade",
             "t theme",
         ],

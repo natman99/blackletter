@@ -323,8 +323,12 @@ pub fn undo_and_pull(
     selection: Res<Selection>,
     tokens: Query<(&crate::mirror::TokenView, &Transform)>,
     session: Res<LocalSession>,
+    cams: Res<crate::chrome::TableCameras>,
+    live: Query<(), With<Camera>>,
+    player_windows: Query<&Window, With<crate::PlayerWindow>>,
     mut dm: ResMut<crate::cam::DmCamera>,
     mut broadcast: ResMut<crate::cam::TableCamera>,
+    mut anchor: ResMut<crate::cam::FocusAnchor>,
 ) {
     if *mode != InputMode::Table {
         return;
@@ -341,16 +345,25 @@ pub fn undo_and_pull(
         ));
     }
     if keys.just_pressed(KeyCode::KeyC) {
-        // Pull: center the DM view on the selection (if any), then
-        // broadcast the DM's private view to the players. The
-        // players' window only ever moves when the DM pulls.
-        if let Some(sel) = selection.token {
-            if let Some((_, t)) = tokens.iter().find(|(v, _)| v.id == sel) {
-                dm.center = Vec2::new(t.translation.x, t.translation.y);
+        // Pull, by window focus:
+        // - DM window: center the DM view on the selection (if
+        //   any), record that as the scene's focus anchor, and
+        //   broadcast it to the players.
+        // - Player window (or solo, DM camera gone): snap the
+        //   shared view back to the anchor — rejoin the scene.
+        let player_focused = player_windows.single().is_ok_and(|w| w.focused);
+        let dm_alive = live.get(cams.dm).is_ok();
+        if !player_focused && dm_alive {
+            if let Some(sel) = selection.token {
+                if let Some((_, t)) = tokens.iter().find(|(v, _)| v.id == sel) {
+                    dm.center = Vec2::new(t.translation.x, t.translation.y);
+                }
             }
+            anchor.center = dm.center;
+            anchor.zoom = dm.zoom;
         }
-        broadcast.center = dm.center;
-        broadcast.zoom = dm.zoom;
+        broadcast.center = anchor.center;
+        broadcast.zoom = anchor.zoom;
     }
 }
 

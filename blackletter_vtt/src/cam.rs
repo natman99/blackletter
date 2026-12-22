@@ -28,6 +28,22 @@ pub struct DmCamera {
     pub zoom: f32,
 }
 
+/// The "intended focus" of the scene: the last location the DM
+/// snapped to. DM `c` sets it (and broadcasts it); client `c` snaps
+/// the shared view back to it — so players who wandered off can
+/// rejoin the scene without the DM re-pulling.
+#[derive(Resource)]
+pub struct FocusAnchor {
+    pub center: Vec2,
+    pub zoom: f32,
+}
+
+impl Default for FocusAnchor {
+    fn default() -> Self {
+        Self { center: Vec2::ZERO, zoom: 1.0 }
+    }
+}
+
 impl Default for TableCamera {
     fn default() -> Self {
         Self { center: Vec2::ZERO, zoom: 1.0 }

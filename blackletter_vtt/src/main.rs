@@ -78,6 +78,7 @@ fn main() {
         })
         .insert_resource(cam::TableCamera::default())
         .insert_resource(cam::DmCamera::default())
+        .insert_resource(cam::FocusAnchor::default())
         .insert_resource(input::InputMode::Table)
         .insert_resource(input::Selection::default())
         .insert_resource(input::MovePreview::default())
