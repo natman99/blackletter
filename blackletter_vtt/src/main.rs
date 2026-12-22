@@ -25,6 +25,7 @@ mod grade;
 mod input;
 mod mapload;
 mod mirror;
+mod overlay;
 mod session;
 mod theme;
 
@@ -110,31 +111,41 @@ fn main() {
         .add_systems(Startup, (mapload::load_map, fog::spawn_fog).chain())
         .add_systems(
             Update,
+            // Nested chains: a flat 21-tuple exceeds the 20-tuple
+            // .chain() limit; nesting flattens into one total order.
             (
-                input::mode_keys,
-                mirror::sync_tokens,
-                mirror::apply_outcomes,
-                mirror::ping_visuals,
-                input::undo_and_pull,
-                input::ping_key,
-                input::hover_preview,
-                input::click_actions,
-                input::draw_preview,
-                fog::reveal_keys,
-                fog::sight_toggle_key,
-                fog::sync_fog_texture,
-                grade::grade_toggle,
-                theme::theme_cycle,
-                chrome::retheme_chrome,
-                chrome::sync_tray,
-                cam::camera_input,
-                cam::apply_camera,
-                // Last in the chain: rails read this frame's view.
-                // (The .chain() ordering supplies the edge — an
-                // explicit .after() inside a chain contradicts the
-                // chain's own set relationships and panics the
-                // schedule at init.)
-                chrome::sync_rails,
+                (
+                    input::mode_keys,
+                    mirror::sync_tokens,
+                    mirror::apply_outcomes,
+                    mirror::ping_visuals,
+                    input::undo_and_pull,
+                    input::ping_key,
+                    input::hover_preview,
+                    input::click_actions,
+                    input::draw_preview,
+                    overlay::draw_selection,
+                    overlay::readout_pill,
+                    fog::reveal_keys,
+                    fog::sight_toggle_key,
+                )
+                    .chain(),
+                (
+                    fog::sync_fog_texture,
+                    grade::grade_toggle,
+                    theme::theme_cycle,
+                    chrome::retheme_chrome,
+                    chrome::sync_tray,
+                    cam::camera_input,
+                    cam::apply_camera,
+                    // Last in the chain: rails read this frame's view.
+                    // (The .chain() ordering supplies the edge — an
+                    // explicit .after() inside a chain contradicts the
+                    // chain's own set relationships and panics the
+                    // schedule at init.)
+                    chrome::sync_rails,
+                )
+                    .chain(),
             )
                 .chain(),
         )

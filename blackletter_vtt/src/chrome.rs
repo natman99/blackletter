@@ -92,7 +92,7 @@ pub struct TableCameras {
 
 /// sRGB helper: theme token -> bevy color.
 #[must_use]
-fn col(c: blackletter_theme::Rgb) -> Color {
+pub(crate) fn col(c: blackletter_theme::Rgb) -> Color {
     Color::srgb(f32::from(c.0) / 255.0, f32::from(c.1) / 255.0, f32::from(c.2) / 255.0)
 }
 

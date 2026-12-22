@@ -16,6 +16,11 @@ pub const CELL_PX: f32 = 50.0;
 #[derive(Component)]
 pub struct TokenView {
     pub id: TokenId,
+    /// Seed-time snapshot fields for the readout pill (live HP
+    /// views land with the outcome-applier work).
+    pub label: String,
+    pub hp_current: i32,
+    pub hp_max: i32,
 }
 
 /// Grid cell -> world position (y flips: grid +y is north/up on the
@@ -55,7 +60,12 @@ pub fn sync_tokens(
                 Vec2::splat(CELL_PX * 0.8),
             ),
             Transform::from_translation(cell_to_world(t.pos).into()),
-            TokenView { id: t.id },
+            TokenView {
+                id: t.id,
+                label: t.label.clone(),
+                hp_current: t.hp_current,
+                hp_max: t.hp_max,
+            },
             // Shared table content: both windows draw it (layer 0).
             crate::TABLE_LAYER,
         ));

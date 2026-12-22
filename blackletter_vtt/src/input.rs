@@ -222,6 +222,7 @@ use bevy::picking::pointer::PointerButton;
 /// (`despawn_all` is the 0.20 command idiom).
 pub fn draw_preview(
     preview: Res<MovePreview>,
+    theme: Res<crate::theme::ActiveTheme>,
     mut commands: Commands,
     changed: Res<PreviewChanged>,
 ) {
@@ -232,24 +233,30 @@ pub fn draw_preview(
     if preview.path.is_empty() {
         return;
     }
-    for (i, p) in preview.path.iter().enumerate() {
+    let p = &theme.palette;
+    let m = &theme.map_tokens;
+    let over_speed = preview.cost_ft > SPEED_FT;
+    for (i, pth) in preview.path.iter().enumerate() {
         if i == 0 {
             continue; // skip the origin cell
         }
         let last = i == preview.path.len() - 1;
-        let over_speed = preview.cost_ft > SPEED_FT;
+        // Theme tokens: preview_ok / preview_bad, destination in
+        // accent; every quad carries the 1px bg casing (§3.7).
+        let fill = if last {
+            crate::chrome::col(m.ping).with_alpha(0.85)
+        } else if over_speed {
+            crate::chrome::col(m.preview_bad).with_alpha(0.45)
+        } else {
+            crate::chrome::col(m.preview_ok).with_alpha(0.45)
+        };
         commands.spawn((
-            Sprite::from_color(
-                if last {
-                    Color::srgba(0.95, 0.85, 0.30, 0.85)
-                } else if over_speed {
-                    Color::srgba(0.80, 0.25, 0.25, 0.45)
-                } else {
-                    Color::srgba(0.30, 0.70, 0.95, 0.35)
-                },
+            crate::overlay::cased_quad(
                 Vec2::splat(CELL_PX * 0.9),
+                fill,
+                crate::chrome::col(p.bg),
             ),
-            Transform::from_translation(cell_to_world(*p) + Vec3::Z),
+            Transform::from_translation(cell_to_world(*pth) + Vec3::Z),
             PreviewQuad,
             crate::DM_LAYER,
         ));
