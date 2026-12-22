@@ -53,18 +53,25 @@ pub fn camera_input(
     mut wheels_ev: MessageReader<MouseWheel>,
     cams: Res<crate::chrome::TableCameras>,
     live: Query<(), With<Camera>>,
+    player_windows: Query<&Window, With<crate::PlayerWindow>>,
     dm: ResMut<DmCamera>,
     table: ResMut<TableCamera>,
 ) {
-    // Solo fallback: with the DM camera gone, keyboard drives the
-    // players' view directly. (into_inner: two field borrows through
-    // the same ResMut deref temporary won't borrow-check.)
+    // Route by focused window: keyboard/wheel drive the view of the
+    // window that has focus. (Key/wheel events are global in bevy —
+    // without this, typing in the player window would drive the DM
+    // camera.) If the DM camera is gone, everything drives the
+    // broadcast view (solo fallback).
+    // (into_inner: two field borrows through the same ResMut deref
+    // temporary won't borrow-check.)
+    let player_focused = player_windows.single().is_ok_and(|w| w.focused);
+    let dm_alive = live.get(cams.dm).is_ok();
     let dm = dm.into_inner();
     let table = table.into_inner();
-    if live.get(cams.dm).is_ok() {
-        drive_view(&mut dm.center, &mut dm.zoom, &keys, &mut wheels_ev);
-    } else {
+    if player_focused || !dm_alive {
         drive_view(&mut table.center, &mut table.zoom, &keys, &mut wheels_ev);
+    } else {
+        drive_view(&mut dm.center, &mut dm.zoom, &keys, &mut wheels_ev);
     }
 }
 

@@ -346,7 +346,10 @@ pub fn sync_rails(
     theme: Res<ActiveTheme>,
     cams: Query<(&Transform, &Projection, &RenderTarget), With<Camera>>,
     windows: Query<&Window>,
-    primary: Single<&Window, With<PrimaryWindow>>,
+    // Optional on purpose: the primary window is the DM cockpit,
+    // and when it closes a `Single` param would stop this system
+    // from running at all — freezing the *player* rails.
+    primary: Query<&Window, With<PrimaryWindow>>,
     bars: Query<(Entity, &RailBar)>,
     children_of: Query<&Children>,
     cells: Query<(), With<RailCell>>,
@@ -360,7 +363,10 @@ pub fn sync_rails(
         let Ok((xf, proj, target)) = cams.get(bar.cam) else { continue };
         let RenderTarget::Window(wref) = *target else { continue };
         let cam_window: &Window = match wref {
-            bevy::window::WindowRef::Primary => &primary,
+            bevy::window::WindowRef::Primary => match primary.single() {
+                Ok(w) => w,
+                Err(_) => continue,
+            },
             bevy::window::WindowRef::Entity(w) => match windows.get(w) {
                 Ok(w) => w,
                 Err(_) => continue,

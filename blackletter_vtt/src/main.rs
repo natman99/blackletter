@@ -146,7 +146,7 @@ fn spawn_player_window(mut commands: Commands) {
 /// Marks the second window so camera binding can tell it from the
 /// primary (DM) window without positional assumptions.
 #[derive(Component)]
-struct PlayerWindow;
+pub struct PlayerWindow;
 
 /// A window the WM has asked to close: winit marks it `ClosingWindow`
 /// during event handling, then despawns it in `Last` — after this
