@@ -232,9 +232,6 @@ pub fn hover_preview(
 pub fn click_actions(
     mode: Res<InputMode>,
     mut selection: ResMut<Selection>,
-    mut clicked: MessageReader<PointerClick>,
-    // Fallback path: raw button + hover cell (hover is the same
-    // math the pills and fog use, and it is known-good).
     buttons: Res<ButtonInput<MouseButton>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     cam: Res<crate::cam::DmCamera>,
@@ -246,15 +243,13 @@ pub fn click_actions(
     if *mode != InputMode::Table {
         return;
     }
-    // Resolve the clicked cell: prefer a picking hit's entity, but
-    // always accept the geometric cell too (picking may be blocked
-    // by chrome UI; geometry never is).
-    let pick_hit: Option<Entity> = clicked
-        .read()
-        .find(|ev| ev.button == PointerButton::Primary)
-        .map(|ev| ev.entity);
-    let geom_click = buttons.just_pressed(MouseButton::Left);
-    if pick_hit.is_none() && !geom_click {
+    // Press only, geometrically. Deliberately NOT also reading the
+    // picking `PointerClick` message: that fires on RELEASE, so a
+    // single click ran this twice — press selected the token,
+    // release toggled it straight back off (and the release-time
+    // cursor position made "drag to the destination" the only path
+    // that ever committed a move). One click, one action, on press.
+    if !buttons.just_pressed(MouseButton::Left) {
         return;
     }
     // Which window took the click? The DM window (this system is
@@ -292,7 +287,6 @@ pub fn click_actions(
         } else {
             Some(view.id)
         };
-        let _ = pick_hit;
         return;
     }
     // Ground click with a selection and a valid path.
@@ -326,9 +320,6 @@ pub fn click_actions(
     selection.token = None;
     let _ = table;
 }
-
-use bevy::picking::events::PointerClick;
-use bevy::picking::pointer::PointerButton;
 
 /// Render the preview: one quad per path cell (dim), the destination
 /// brighter. Layer 1: DM-only preview — the players' window never

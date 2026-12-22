@@ -190,23 +190,45 @@ pub fn corridor_cells(start: Pos, end: Pos, width: i32) -> Vec<Pos> {
 }
 
 /// The provisional polygon (vertices + hover, closed) filled to
-/// cells: a cell is in iff its center is inside the contour. This
-/// is what the ghost shows — the whole interior, so the brush reads
-/// as "click corners, the middle fills" rather than a lone rubber
-/// band. (Same winding test the carver uses, on the provisional
-/// contour; the commit hands the real polygon to i_overlay.)
+/// cells.
+///
+/// Vertices are the CLICKED CELLS; the polygon runs through their
+/// centers, and a cell is filled iff its center is inside OR on the
+/// boundary. So clicking the four corners of a 5×5 area fills all 25
+/// cells — the boundary cells count, which is what "click corners,
+/// the middle fills" means. The commit carves exactly these cells
+/// (as unit rects), so preview == commit by construction.
 #[must_use]
 pub fn poly_fill_cells(poly: &[Pos], hover: Pos) -> Vec<Pos> {
-    if poly.len() < 2 {
-        return Vec::new();
+    match poly.len() {
+        // One vertex: nothing encloses yet — show the clicked cell
+        // and the hover cell (the old code returned an empty ghost,
+        // which read as "the brush does nothing until the 2nd click").
+        0 => Vec::new(),
+        1 => vec![poly[0], hover],
+        // Two or more vertices + hover close to a fillable polygon.
+        _ => {
+            let mut verts: Vec<Pos> = poly.iter().copied().collect();
+            // Hover equal to the last vertex (pointer parked on it):
+            // a duplicate vertex makes a zero-length edge.
+            if verts.last() != Some(&hover) {
+                verts.push(hover);
+            }
+            fill_cells(&verts)
+        }
     }
-    let contour: Vec<[f64; 2]> = poly
+}
+
+/// Rasterize: cells whose centers are inside-or-on the polygon
+/// through the clicked cells' centers.
+fn fill_cells(verts: &[Pos]) -> Vec<Pos> {
+    // Contour through cell CENTERS (integer cell + 0.5).
+    let contour: Vec<[f64; 2]> = verts
         .iter()
-        .map(|p| [f64::from(p.0), f64::from(p.1)])
-        .chain(std::iter::once([f64::from(hover.0), f64::from(hover.1)]))
+        .map(|p| [f64::from(p.0) + 0.5, f64::from(p.1) + 0.5])
         .collect();
     let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
-    for p in poly.iter().chain(std::iter::once(&hover)) {
+    for p in verts {
         x0 = x0.min(p.0);
         y0 = y0.min(p.1);
         x1 = x1.max(p.0);
@@ -215,12 +237,36 @@ pub fn poly_fill_cells(poly: &[Pos], hover: Pos) -> Vec<Pos> {
     let mut out = Vec::new();
     for y in y0..=y1 {
         for x in x0..=x1 {
-            if winding_inside(&contour, f64::from(x) + 0.5, f64::from(y) + 0.5) {
+            let (cx, cy) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+            if winding_inside(&contour, cx, cy) || on_boundary(&contour, cx, cy) {
                 out.push(Pos(x, y));
             }
         }
     }
     out
+}
+
+/// Point-on-segment test (epsilon-tolerant): a cell center lying
+/// exactly on a polygon edge counts as inside, so the clicked
+/// boundary cells fill. Without this the half-open winding rule
+/// drops some boundary cells and keeps others — the asymmetric
+/// "it filled half the ring" bug.
+fn on_boundary(contour: &[[f64; 2]], x: f64, y: f64) -> bool {
+    let n = contour.len();
+    for i in 0..n {
+        let [ax, ay] = contour[i];
+        let [bx, by] = contour[(i + 1) % n];
+        let cross = (bx - ax) * (y - ay) - (x - ax) * (by - ay);
+        if cross.abs() > 1e-9 {
+            continue;
+        }
+        let dot = (x - ax) * (bx - ax) + (y - ay) * (by - ay);
+        let len2 = (bx - ax) * (bx - ax) + (by - ay) * (by - ay);
+        if dot >= -1e-9 && dot <= len2 + 1e-9 {
+            return true;
+        }
+    }
+    false
 }
 
 /// Winding-number point-in-polygon (nonzero rule), closed contour.
@@ -365,18 +411,22 @@ pub fn draft_input(
             if keys.just_pressed(KeyCode::Enter) || buttons.just_pressed(MouseButton::Right) {
                 if draft.poly.len() >= 3 {
                     let cells = std::mem::take(&mut draft.poly);
-                    // Union the polygon itself — the cell-coverage
-                    // interior, not a 1-cell rect at each vertex
-                    // (the old loop carved isolated tiles at the
-                    // corners and nothing between them). Contour in
-                    // cell units: vertex (x, y) is the corner at
-                    // (x, y); the closed area between corners is
-                    // what `covers()` classifies.
-                    let contour: Vec<[f64; 2]> = cells
-                        .iter()
-                        .map(|p| [f64::from(p.0), f64::from(p.1)])
-                        .collect();
-                    draft.commit(move |c| c.union_polygon(&contour));
+                    // Rasterize with the ghost's own rule, then
+                    // carve those cells as unit rects: preview ==
+                    // commit by construction (the polygon is
+                    // cell-snapped, so the rect raster IS the
+                    // polygon — no continuous/raster boundary drift).
+                    let filled = fill_cells(&cells);
+                    draft.commit(move |c| {
+                        for p in filled {
+                            c.union_rect(
+                                f64::from(p.0),
+                                f64::from(p.1),
+                                f64::from(p.0 + 1),
+                                f64::from(p.1 + 1),
+                            );
+                        }
+                    });
                     fold_into_table(&mut map, &mut draft);
                 } else {
                     draft.poly.clear();
@@ -741,21 +791,31 @@ mod tests {
         assert_eq!(ghost_cells(&d).len(), 3);
         d.brush = Brush::Polygon;
         d.poly = vec![Pos(0, 0), Pos(4, 0), Pos(4, 4)];
+        d.hover = Some(Pos(2, 2));
         let g = ghost_cells(&d);
-        // Triangle interior fills, not just the last segment.
+        // The provisional polygon fills its interior from the FIRST
+        // preview (hover joins the contour), not just the last line.
         assert!(g.contains(&Pos(1, 1)) && g.contains(&Pos(3, 1)));
+        assert!(g.contains(&Pos(0, 0)), "clicked cells are inside");
         assert!(!g.contains(&Pos(0, 4)), "outside the hypotenuse");
+        // One vertex: the clicked cell + hover (no empty ghost).
+        d.poly = vec![Pos(7, 7)];
+        assert_eq!(ghost_cells(&d), vec![Pos(7, 7), Pos(2, 2)]);
     }
 
     #[test]
     fn polygon_ghost_matches_the_commit() {
-        // The ghost fill (cell centers inside the corner contour)
+        // The ghost fill (cell centers inside the EXPANDED contour)
         // must equal what the commit carves (to_cells floor cells).
         let poly = [Pos(0, 0), Pos(4, 0), Pos(4, 4), Pos(0, 4)];
+        // Hover parked on the last vertex: deduped, so the ghost
+        // contour == the commit contour exactly.
         let ghost: std::collections::HashSet<Pos> =
             poly_fill_cells(&poly, Pos(0, 4)).into_iter().collect();
         let mut c = FloorCarver::empty();
-        c.union_polygon(&poly.iter().map(|p| [f64::from(p.0), f64::from(p.1)]).collect::<Vec<_>>());
+        for p in fill_cells(&poly) {
+            c.union_rect(f64::from(p.0), f64::from(p.1), f64::from(p.0 + 1), f64::from(p.1 + 1));
+        }
         let carved: std::collections::HashSet<Pos> = c
             .to_cells()
             .iter()
@@ -763,7 +823,12 @@ mod tests {
             .map(|(p, _)| *p)
             .collect();
         assert_eq!(ghost, carved, "preview == commit");
-        assert_eq!(ghost.len(), 16, "a 4x4 cell interior");
+        // Clicking the four corners of a 5x5 area fills all 25
+        // cells: the polygon runs through the clicked cells'
+        // centers and boundary cells count.
+        assert_eq!(ghost.len(), 25, "a 5x5 cell interior");
+        assert!(ghost.contains(&Pos(4, 4)) && ghost.contains(&Pos(0, 0)));
+        assert!(!ghost.contains(&Pos(-1, 0)) && !ghost.contains(&Pos(5, 0)), "outside stays wall");
     }
 
     #[test]
@@ -795,4 +860,5 @@ mod tests {
         assert_eq!(half::f16::from_bits(u16::from_le_bytes([data[2], data[3]])).to_f32(), 1.0);
         assert_eq!(half::f16::from_bits(u16::from_le_bytes([data[4], data[5]])).to_f32(), -2.5);
     }
+
 }
