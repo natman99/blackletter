@@ -170,11 +170,24 @@ pub fn hover_preview(
 /// Click: on a token -> select it; on the ground with a selection ->
 /// commit the previewed move as a MoveToken command through the
 /// actor (which re-validates and broadcasts TokenMoved).
+///
+/// Deliberately NOT bevy-picking based: the picking backends have
+/// too many blockers in a two-camera, layered, UI-chromed app (the
+/// UI root node captures hits before sprites; the sprite backend
+/// filters by render layers and alpha thresholds). We already have
+/// exact pointer -> cell math from hover, so a click is resolved
+/// geometrically: whichever token occupies the clicked cell wins,
+/// else the cell is ground.
 pub fn click_actions(
     mode: Res<InputMode>,
     mut selection: ResMut<Selection>,
     mut clicked: MessageReader<PointerClick>,
-    tokens: Query<&crate::mirror::TokenView>,
+    // Fallback path: raw button + hover cell (hover is the same
+    // math the pills and fog use, and it is known-good).
+    buttons: Res<ButtonInput<MouseButton>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    cam: Res<crate::cam::DmCamera>,
+    tokens: Query<(&crate::mirror::TokenView, &Transform)>,
     preview: Res<MovePreview>,
     session: Res<LocalSession>,
     table: Res<LocalTable>,
@@ -182,37 +195,60 @@ pub fn click_actions(
     if *mode != InputMode::Table {
         return;
     }
-    for ev in clicked.read() {
-        if ev.button != PointerButton::Primary {
-            continue;
-        }
-        // Token under the cursor? (picking hit the entity itself)
-        if let Ok(view) = tokens.get(ev.entity) {
-            selection.token = Some(view.id);
-            continue;
-        }
-        // Otherwise: ground click with a selection and a valid path.
-        let (Some(sel), Some(hover)) = (selection.token, preview.hover) else {
-            continue;
-        };
-        if preview.path.is_empty() || hover == preview.path[preview.path.len() - 1] {
-            continue;
-        }
-        let dest = preview.path[preview.path.len() - 1];
-        session.send(crate::session::SessionIn::Command(
-            session.dm_session,
-            ClientCommand {
-                op_id: blackletter_protocol::ids::OpId::new_v4(),
-                expected_build_revision: None,
-                expected_combat_revision: None,
-                payload: CommandPayload::MoveToken {
-                    token: sel,
-                    to: (dest.0, dest.1),
-                },
-            },
-        ));
-        let _ = table;
+    // Resolve the clicked cell: prefer a picking hit's entity, but
+    // always accept the geometric cell too (picking may be blocked
+    // by chrome UI; geometry never is).
+    let pick_hit: Option<Entity> = clicked
+        .read()
+        .find(|ev| ev.button == PointerButton::Primary)
+        .map(|ev| ev.entity);
+    let geom_click = buttons.just_pressed(MouseButton::Left);
+    if pick_hit.is_none() && !geom_click {
+        return;
     }
+    // Which window took the click? The DM window (this system is
+    // DM-side; players act through their own path later).
+    let Ok(window) = windows.single() else { return };
+    let Some(cursor) = window.cursor_position() else { return };
+    let size = window.size();
+    let cell = window_px_to_cell(
+        cursor.x,
+        cursor.y,
+        size.x,
+        size.y,
+        cam.center,
+        cam.zoom,
+    );
+    // Token occupying the clicked cell? (geometric hit test)
+    if let Some((view, _)) = tokens
+        .iter()
+        .find(|(_, t)| crate::mirror::world_to_cell(t.translation) == cell)
+    {
+        selection.token = Some(view.id);
+        let _ = pick_hit;
+        return;
+    }
+    // Ground click with a selection and a valid path.
+    let (Some(sel), Some(hover)) = (selection.token, preview.hover) else {
+        return;
+    };
+    if hover != cell || preview.path.is_empty() || hover == preview.path[preview.path.len() - 1] {
+        return;
+    }
+    let dest = preview.path[preview.path.len() - 1];
+    session.send(crate::session::SessionIn::Command(
+        session.dm_session,
+        ClientCommand {
+            op_id: blackletter_protocol::ids::OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            payload: CommandPayload::MoveToken {
+                token: sel,
+                to: (dest.0, dest.1),
+            },
+        },
+    ));
+    let _ = table;
 }
 
 use bevy::picking::events::PointerClick;

@@ -117,7 +117,7 @@ fn main() {
         // despawn_windows runs in Last); a camera still targeting the
         // dead entity panics the renderer's extractor. Drop those
         // cameras in the next Update, before extraction runs.
-        .add_systems(Update, cleanup_dead_cameras)
+        .add_systems(Update, (cleanup_dead_cameras, log_window_focus))
         // load_map first: it resizes the fog before spawn_fog builds
         // the texture/quad from FogState.
         .add_systems(Startup, (mapload::load_map, fog::spawn_fog).chain())
@@ -241,6 +241,31 @@ fn spawn_table(
         player_layers(),
     )).id();
     commands.insert_resource(chrome::TableCameras { dm: dm_cam, player: player_cam });
+}
+
+/// Log OS-level focus changes per window (the user asked for this to
+/// debug the niri/Wayland focus behavior; cheap and event-driven).
+fn log_window_focus(
+    mut ev: bevy::ecs::message::MessageReader<bevy::window::WindowFocused>,
+    windows: Query<&Window>,
+) {
+    for e in ev.read() {
+        let kind = windows
+            .get(e.window)
+            .map(|w| {
+                if w.title.contains("DM") {
+                    "dm"
+                } else {
+                    "player"
+                }
+            })
+            .unwrap_or("unknown");
+        bevy::log::info!(
+            "focus: {kind} window {} (entity {:?})",
+            if e.focused { "focused" } else { "unfocused" },
+            e.window
+        );
+    }
 }
 
 /// Title the primary window as the cockpit. `AlwaysOnTop` is deliberate
