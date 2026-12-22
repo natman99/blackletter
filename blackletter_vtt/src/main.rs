@@ -66,6 +66,7 @@ fn main() {
         .insert_resource(WinitSettings::desktop_app())
         .add_plugins(DefaultPlugins)
         .add_plugins(bevy::sprite_render::Material2dPlugin::<fog::FogMaterial>::default())
+        .add_plugins(bevy::sprite_render::Material2dPlugin::<fog::FogDmMaterial>::default())
         .add_plugins(bevy::sprite_render::Material2dPlugin::<grade::BackdropMaterial>::default())
         .add_plugins(FogShaderPlugin)
         .add_plugins(GradeShaderPlugin)
