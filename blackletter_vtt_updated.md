@@ -158,6 +158,14 @@ Every observable field resolves `(Viewer, Target, FieldKey) -> FieldPolicy<T>` (
 * **Ledger Clocks *(v2.1)*:** Native 4/6/8/12-segment progress rings (flat hairline rules, `accent`/`warn` fills) on the HUD rail for ritual countdowns, alarm levels, and chases. Completing the final segment fires a one-line Rhai hook: a Phase Layer swap (*Dry* → *Flooded*), a Silent slip update (§4.6), or a staged `Layer 1` encounter activation. Clock state lives in `blackletter_table` (commutative delta, same as everything else).
 * **Quick-Play Ergonomics *(v2.1)*:** One-key token light toggle (`L`: torch/lantern/light spell, LoS + `.uvtt` lighting recompute on the spot); a numeric action bar (`1–9`) pinning frequent rolls, spells, or Rhai macros; and the anonymous X-Card/Pause (`/xcard`) — a non-blocking alert chip straight to the DM from native and web clients.
 
+### 4.5 Corpus Sync, Rhai, Open Assets & Bevy UI
+
+* **Hash-First Corpus Sync:** Server partitions `<campaign root>/corpus` into `Public` vs. `DmOnly`/`Unlockable` packs hashed with `blake3`, serving missing packs over HTTP (`GET /corpus/<hash>.json.zst`) and pushing live `CorpusPatch` unlocks.
+* **Rhai Superpowers:** Live DM `:` REPL, scripted traps/lair actions (`on_enter`, `on_round_start`, `on_interact`), dynamic permission predicates, and portable `house_rules.rhai` packs.
+* **Open-Licensed Starter Bundle:** Ship `game-icons.net` (CC-BY 3.0) SVGs for conditions, AoEs, and fallback monster tokens, plus a small CC-BY/CC0 demo pack (Dyson Logos maps, CC-BY SRD starter tokens, Kenney CC0 props, and sample `.uvtt` test fixtures) while leaving paid/personal-use libraries strictly in the user's BYO campaign folder.
+* **Bevy 0.20 Keyboard-Native UI:** Built strictly on `bevy_ui` + `bevy_ui_widgets` + `bevy_feathers` with modal `InputMode`/`InputFocus` routing (`TableNormal`, `Draft`, `TextInsert`, `CommandPalette`, `MeasureAoE`, `FogBrush`), fixed collapsible drawers (no docking), capped `/` search results (top 50), windowed combat log (last ~100 cards), explicit clipboard yank (`y`), and `cargo-dist` cross-platform releases.
+
+
 ### 4.6 The `LedgerSlip` System (Notes, Items, Loot & Decks) *(v2.1)*
 
 One tactile object — flat `surface_alt` cards, 1px `border_strong` hairline, title header, semantic tags (`DRACONIC`, `DECOY`, `IMAGE`, `DECK`) — carries notes, items, loot caches, and card decks on DM `Layer 1`. No document browser inside Bevy. Full detail: `blackletter_vtt/blackletter_table_vtt_addendum_ledgerslip_spec.md`; the shape:
@@ -171,13 +179,6 @@ One tactile object — flat `surface_alt` cards, 1px `border_strong` hairline, t
 * **Player journals:** received handouts (read-only, live), personal notebooks (Player + DM visible by default, badged, one-click party share), shared party journals (Quest Log / Loot Ledger / NPC Tracker) synced as CRDTs (`yrs` native, `yjs` web, update logs in WAL — offline typing merges cleanly). Flattened to `<campaign>/journals/*.md` (atomic temp-fsync-rename) for Calmwater's post-session compaction.
 
 **Shale sync rides the existing bridge, not a new one *(v2.1 resolution)*:** the addendum's "headless `shale-core` watcher" is replaced by the established Shale contract (`docs/campaign-notes.md`): Shale owns the vault's data plane and maintains `<vault>/.shale/shale.db`; `blackletter_types::campaign::CampaignIndex` is the one read-only reader (rusqlite, `query_only`, schema-version-gated, empty-layer-on-any-problem). The server's auto-staging is a poll of that index — the `props` table already stores arbitrary frontmatter keys generically, so `vtt_handout: true / scene: crypt-4b / language: draconic / update_channel: silent` are one `SELECT note, value FROM props WHERE key = 'vtt_handout'` away; the bridge gains a props accessor, not a second reader. Diffing `(path, modified_at)` rows detects saves; note bodies come from the `.md` files exactly as the wiki view reads them. Staging state stays in server WAL — nothing ever writes to the vault.
-
-### 4.5 Corpus Sync, Rhai, Open Assets & Bevy UI
-
-* **Hash-First Corpus Sync:** Server partitions `<campaign root>/corpus` into `Public` vs. `DmOnly`/`Unlockable` packs hashed with `blake3`, serving missing packs over HTTP (`GET /corpus/<hash>.json.zst`) and pushing live `CorpusPatch` unlocks.
-* **Rhai Superpowers:** Live DM `:` REPL, scripted traps/lair actions (`on_enter`, `on_round_start`, `on_interact`), dynamic permission predicates, and portable `house_rules.rhai` packs.
-* **Open-Licensed Starter Bundle:** Ship `game-icons.net` (CC-BY 3.0) SVGs for conditions, AoEs, and fallback monster tokens, plus a small CC-BY/CC0 demo pack (Dyson Logos maps, CC-BY SRD starter tokens, Kenney CC0 props, and sample `.uvtt` test fixtures) while leaving paid/personal-use libraries strictly in the user's BYO campaign folder.
-* **Bevy 0.20 Keyboard-Native UI:** Built strictly on `bevy_ui` + `bevy_ui_widgets` + `bevy_feathers` with modal `InputMode`/`InputFocus` routing (`TableNormal`, `Draft`, `TextInsert`, `CommandPalette`, `MeasureAoE`, `FogBrush`), fixed collapsible drawers (no docking), capped `/` search results (top 50), windowed combat log (last ~100 cards), explicit clipboard yank (`y`), and `cargo-dist` cross-platform releases.
 
 ---
 
