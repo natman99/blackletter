@@ -21,6 +21,12 @@ pub struct Palette {
     pub warning: Rgb,
     pub danger: Rgb,
     pub info: Rgb,
+    /// Ally/PC semantic (the rubrication vocabulary: friendly rings,
+    /// cleared states). Distinct from `success` (a status color) the
+    /// way `party` marks *who*, not *how well*.
+    pub party: Rgb,
+    /// Active-spell semantic (AoE fills, spell overlays).
+    pub arcane: Rgb,
 }
 
 /// Map-vocabulary tokens (what the map shaders and rails draw with).
@@ -75,42 +81,48 @@ pub fn contrast(a: Rgb, b: Rgb) -> f64 {
     (hi + 0.05) / (lo + 0.05)
 }
 
-/// Charcoal & Gold (the default dark identity).
+/// Charcoal & Gold (the default dark identity). The mockup pass
+/// pinned the surface steps to the drafting-table spec (`bg`
+/// #121216, `room_fill` #1F1F26) and the rubrication accents to
+/// their locked hexes (`accent` #C89B3C, `danger` #DA6666, `party`
+/// #529E77, `arcane` #8A86EA); the AA gate re-verified every pair.
 #[must_use]
 pub fn charcoal_gold() -> (Palette, MapTokens) {
     let p = Palette {
-        bg: Rgb::hex(0x1B1B1F),
-        surface: Rgb::hex(0x242429),
-        surface_alt: Rgb::hex(0x2E2E35),
+        bg: Rgb::hex(0x121216),
+        surface: Rgb::hex(0x1B1B20),
+        surface_alt: Rgb::hex(0x24242B),
         border: Rgb::hex(0x3A3A42),
         border_strong: Rgb::hex(0x54545E),
         text: Rgb::hex(0xE8E6E1),
         text_dim: Rgb::hex(0xA8A6A0),
         text_faint: Rgb::hex(0x777570),
-        accent: Rgb::hex(0xC9A24C),
+        accent: Rgb::hex(0xC89B3C),
         accent_dim: Rgb::hex(0x8A6F33),
         success: Rgb::hex(0x7FA651),
         warning: Rgb::hex(0xD2A24B),
-        danger: Rgb::hex(0xC95A50),
+        danger: Rgb::hex(0xDA6666),
         info: Rgb::hex(0x6E93B8),
+        party: Rgb::hex(0x529E77),
+        arcane: Rgb::hex(0x8A86EA),
     };
     let m = MapTokens {
-        room_fill: Rgb::hex(0x2A2A30),
-        room_stroke: Rgb::hex(0xC9A24C),
-        corridor_fill: Rgb::hex(0x25252B),
-        wall_dark: Rgb::hex(0x121215),
-        wall_light: Rgb::hex(0x4A4A54),
-        grid: Rgb::hex(0x33333B),
-        grid_major: Rgb::hex(0x45454F),
+        room_fill: Rgb::hex(0x1F1F26),
+        room_stroke: Rgb::hex(0xC89B3C),
+        corridor_fill: Rgb::hex(0x1B1B21),
+        wall_dark: Rgb::hex(0x0C0C10),
+        wall_light: Rgb::hex(0x2E2E36),
+        grid: Rgb::hex(0x2A2A32),
+        grid_major: Rgb::hex(0x3A3A44),
         hatch: Rgb::hex(0x3E3E46),
         fog: Rgb::hex(0x0A0B0E),
         fog_dm_scrim: Rgb::hex(0x14161C),
         token_ring: Rgb::hex(0xE8E6E1),
-        aoe_fill: Rgb::hex(0xC95A50),
-        aoe_stroke: Rgb::hex(0xE08A80),
-        ping: Rgb::hex(0xC9A24C),
+        aoe_fill: Rgb::hex(0x8A86EA),
+        aoe_stroke: Rgb::hex(0xA8A4F2),
+        ping: Rgb::hex(0xC89B3C),
         preview_ok: Rgb::hex(0x4C8A6E),
-        preview_bad: Rgb::hex(0xC95A50),
+        preview_bad: Rgb::hex(0xDA6666),
     };
     (p, m)
 }
@@ -133,6 +145,8 @@ pub fn vellum_light() -> (Palette, MapTokens) {
         warning: Rgb::hex(0x8A6512),
         danger: Rgb::hex(0xA03A30),
         info: Rgb::hex(0x2F5A7A),
+        party: Rgb::hex(0x2F6B4C),
+        arcane: Rgb::hex(0x5A5AA8),
     };
     let m = MapTokens {
         room_fill: Rgb::hex(0xFAF7EF),
@@ -146,8 +160,8 @@ pub fn vellum_light() -> (Palette, MapTokens) {
         fog: Rgb::hex(0x3A3831),
         fog_dm_scrim: Rgb::hex(0xCFC9B8),
         token_ring: Rgb::hex(0x24221E),
-        aoe_fill: Rgb::hex(0xA03A30),
-        aoe_stroke: Rgb::hex(0x7A2A22),
+        aoe_fill: Rgb::hex(0x5A5AA8),
+        aoe_stroke: Rgb::hex(0x44448C),
         ping: Rgb::hex(0x7A5C1E),
         preview_ok: Rgb::hex(0x2F6B4C),
         preview_bad: Rgb::hex(0xA03A30),
@@ -173,6 +187,8 @@ pub fn high_contrast() -> (Palette, MapTokens) {
         warning: Rgb::hex(0xFFA500),
         danger: Rgb::hex(0xFF6060),
         info: Rgb::hex(0x66B2FF),
+        party: Rgb::hex(0x40E070),
+        arcane: Rgb::hex(0x9F9FFF),
     };
     let m = MapTokens {
         room_fill: Rgb::hex(0x181818),
@@ -186,7 +202,7 @@ pub fn high_contrast() -> (Palette, MapTokens) {
         fog: Rgb::hex(0x000000),
         fog_dm_scrim: Rgb::hex(0x262626),
         token_ring: Rgb::hex(0xFFFFFF),
-        aoe_fill: Rgb::hex(0xFF6060),
+        aoe_fill: Rgb::hex(0x9F9FFF),
         aoe_stroke: Rgb::hex(0xFFFFFF),
         ping: Rgb::hex(0xFFD700),
         preview_ok: Rgb::hex(0x40E070),
@@ -224,9 +240,14 @@ mod tests {
             );
         }
         // Status colors must read as UI on bg (3:1).
-        for (cname, c) in
-            [("success", p.success), ("warning", p.warning), ("danger", p.danger), ("info", p.info)]
-        {
+        for (cname, c) in [
+            ("success", p.success),
+            ("warning", p.warning),
+            ("danger", p.danger),
+            ("info", p.info),
+            ("party", p.party),
+            ("arcane", p.arcane),
+        ] {
             assert!(
                 contrast(c, p.bg) >= 3.0,
                 "{name}: {cname} on bg = {:.2}, need >= 3.0",
