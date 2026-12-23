@@ -108,28 +108,32 @@ pub struct LocalTable {
     pub encounter: EncounterId,
 }
 
-/// Build the startup snapshot. Phase 2's dev table: a few tokens on
-/// an open field (campaign load replaces this with the saved
-/// encounter; the WAL holds only deltas on top of the snapshot).
+/// Build the startup snapshot: the Crypt of the Ashen Lord demo
+/// encounter, mirroring the mockup (two PCs, the BBEG decoy, three
+/// skeletons at their map cells). Campaign load replaces this with
+/// the saved encounter; the WAL holds only deltas on top.
 #[must_use]
 pub fn seed_snapshot(
     enc: EncounterId,
-    at: blackletter_table::grid::Pos,
+    _at: blackletter_table::grid::Pos,
 ) -> blackletter_table::state::Encounter {
     use blackletter_table::grid::Pos;
-    use blackletter_table::state::Token;
-    let mk = |i: i32, label: &str, decoy: bool| Token {
+    use blackletter_table::state::{Faction, Token};
+    // Absolute map cells (the demo map runs 0..14 x 0..10; the
+    // mockup's G06 = column G (x6), row 06 (y5)).
+    let mk = |label: &str, pos: Pos, faction: Faction, decoy: bool, conditions: Vec<String>, conc: bool| Token {
         id: blackletter_protocol::ids::TokenId::new_v4(),
         encounter: enc,
         label: label.into(),
-        pos: Pos(at.0 + i, at.1),
+        pos,
+        faction,
         hp_current: 30,
         hp_max: 30,
         temp_hp: 0,
         decoy_hp: if decoy { Some((99, 99)) } else { None },
         slots: vec![(1, 4)],
-        conditions: vec![],
-        concentrating: false,
+        conditions,
+        concentrating: conc,
         exhaustion: 0,
         death_saves: (0, 0),
         combat_revision: 0,
@@ -137,9 +141,21 @@ pub fn seed_snapshot(
     };
     blackletter_table::state::Encounter {
         id: enc,
-        // Spread along the row; Grix is a DM decoy (masked HP for
-        // non-DM viewers).
-        tokens: vec![mk(0, "Mira", false), mk(3, "Grix", true), mk(-3, "Bram", false)],
+        tokens: vec![
+            // Mockup cells under the flipped convention: column A=0
+            // .. N=13, row 01 is the TOP row = world y9, so row 06 =
+            // y4. These match the uvtt extension block's token cells.
+            // Paladin at G06 (the mockup's active-turn PC).
+            mk("Paladin", Pos(6, 4), Faction::Party, false, vec![], true),
+            // Ashen Lord at G04: DM decoy (masked HP for non-DMs).
+            mk("Ashen Lord", Pos(6, 6), Faction::Hostile, true, vec![], false),
+            // Rogue at E08 (the ally PC).
+            mk("Rogue", Pos(4, 2), Faction::Party, false, vec![], false),
+            // Skeletons at F05, I04, F07.
+            mk("Skeleton", Pos(5, 5), Faction::Hostile, false, vec![], false),
+            mk("Skeleton", Pos(8, 6), Faction::Hostile, false, vec![], false),
+            mk("Skeleton", Pos(5, 3), Faction::Hostile, false, vec!["prone".into()], false),
+        ],
         zones: vec![],
     }
 }
