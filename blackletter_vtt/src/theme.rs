@@ -102,6 +102,30 @@ pub fn theme_cycle(
 #[derive(Resource, Default)]
 pub struct ThemeChanged(pub bool);
 
+/// The cockpit's tabular typeface (plan §2: JetBrains Mono for
+/// coordinates, stats, and keycaps). Vendored under `assets/fonts`
+/// (OFL, see the license file there) so the app never depends on
+/// system font resolution; loaded once at Startup.
+#[derive(Resource, Debug, Clone)]
+pub struct UiFonts {
+    pub regular: Handle<Font>,
+    pub bold: Handle<Font>,
+    /// Allo (variable 400-900), the ecosystem's prose face — matches
+    /// the blackletter GUI's `design::SANS`. Mono (JetBrains) stays
+    /// on technical surfaces: numbers, coords, keycaps, telemetry.
+    pub prose: Handle<Font>,
+}
+
+/// Load the vendored fonts (Startup; the asset server resolves
+/// paths against the crate's `assets/` dir).
+pub fn load_fonts(mut commands: Commands, assets: Res<AssetServer>) {
+    commands.insert_resource(UiFonts {
+        regular: assets.load("fonts/JetBrainsMonoNL-Regular.ttf"),
+        bold: assets.load("fonts/JetBrainsMonoNL-Bold.ttf"),
+        prose: assets.load("fonts/AlloVariable-400to900-Round62.ttf"),
+    });
+}
+
 impl Default for ActiveTheme {
     fn default() -> Self {
         let (palette, map_tokens) = blackletter_theme::charcoal_gold();
@@ -110,6 +134,18 @@ impl Default for ActiveTheme {
 }
 
 impl ActiveTheme {
+    /// The palette pair for a config name (unknown names fall back
+    /// to the ecosystem default, charcoal_gold).
+    #[must_use]
+    pub fn from_name(name: &str) -> Self {
+        let (n, pair) = match name {
+            "vellum_light" => ("vellum_light", blackletter_theme::vellum_light()),
+            "high_contrast" => ("high_contrast", blackletter_theme::high_contrast()),
+            _ => ("charcoal_gold", blackletter_theme::charcoal_gold()),
+        };
+        Self { name: n, palette: pair.0, map_tokens: pair.1 }
+    }
+
     /// Cycle Charcoal & Gold -> Vellum Light -> High Contrast.
     pub fn cycle(&mut self) {
         let (name, pair) = match self.name {
