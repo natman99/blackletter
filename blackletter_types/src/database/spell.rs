@@ -42,6 +42,30 @@ pub struct DatabaseSpell {
     pub dc: Option<Dc>,
     pub heal_at_slot_level: Option<HealAtSlotLevel>,
     pub area_of_effect: Option<AreaOfEffect>,
+    /// Zone semantics for the tactical table (VTT plan Phase 0/3):
+    /// authored on pack rows (never inferred from prose). `serde
+    /// (default)`: SRD rows carry no such field and load as empty,
+    /// byte-identical to before the field existed. A pack row that
+    /// shadows an SRD spell supplies the tags alongside the copied
+    /// row (pack-wins merge). Pack-facing spelling is kebab-case
+    /// (the `ZoneTag` FromStr grammar, matching the wiki DSL's
+    /// style), so this deserializes through `FromStr` rather than
+    /// the enum's PascalCase serde form — sheet JSON stays untouched.
+    #[serde(default, deserialize_with = "deserialize_zone_tags")]
+    pub zone_tags: Vec<crate::sheet::spells::ZoneTag>,
+}
+
+fn deserialize_zone_tags<'de, D>(
+    deserializer: D,
+) -> Result<Vec<crate::sheet::spells::ZoneTag>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use std::str::FromStr;
+    let raw: Vec<String> = serde::Deserialize::deserialize(deserializer)?;
+    raw.iter()
+        .map(|s| crate::sheet::spells::ZoneTag::from_str(s).map_err(serde::de::Error::custom))
+        .collect()
 }
 
 impl Display for DatabaseSpell {

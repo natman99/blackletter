@@ -383,9 +383,11 @@ impl Spell {
             casting_ability: None,
             from_feature: None,
             // Zone semantics are authored, never inferred from SRD
-            // prose (rule-verification invariant): corpus rows start
-            // empty and packs/library overrides fill them in.
-            zone_tags: Vec::new(),
+            // prose (rule-verification invariant): the SRD's own rows
+            // carry no zone_tags field (serde default = empty), and
+            // pack rows that shadow an SRD spell supply them. The
+            // conversion just carries the authored tags through.
+            zone_tags: value.zone_tags,
             name: value.name,
             desc: value.desc.join("\n"),
             range: value.range,
@@ -452,6 +454,34 @@ mod tests {
         assert_eq!(loaded.zone_tags, spell.zone_tags);
     }
 
+    #[cfg(feature = "serde")]
+    #[test]
+    fn database_spell_zone_tags_seam() {
+        // The pack seam (VTT plan Phase 3): an SRD-shaped row (no
+        // zone_tags key) loads empty, and a pack row that shadows it
+        // supplies the tags, which `try_from_database` carries
+        // through to the sheet spell the table reads.
+        let srd_row = r#"{"index":"spike-growth","name":"Spike Growth","desc":["x"],"range":"150 feet","components":["V","S","M"],"material":null,"ritual":false,"casting_time":"1 action","level":2,"school":{"index":"transmutation","name":"Transmutation","url":""},"duration":"Concentration, up to 10 minutes","concentration":true,"classes":[],"subclasses":[],"url":"","area_of_effect":{"type":"cylinder","size":20}}"#;
+        let bare: DatabaseSpell = serde_json::from_str(srd_row).expect("SRD row loads");
+        assert!(bare.zone_tags.is_empty(), "SRD rows stay tag-free");
+
+        let pack_row = srd_row.replace(
+            "\"area_of_effect\"",
+            "\"zone_tags\":[\"difficult-terrain\",\"movement-hazard\",\"hidden\"],\"area_of_effect\"",
+        );
+        let tagged: DatabaseSpell = serde_json::from_str(&pack_row).expect("pack row loads");
+        assert_eq!(
+            tagged.zone_tags,
+            vec![
+                crate::sheet::spells::ZoneTag::DifficultTerrain,
+                crate::sheet::spells::ZoneTag::MovementHazard,
+                crate::sheet::spells::ZoneTag::Hidden,
+            ]
+        );
+        let spell = Spell::try_from_database(tagged, &Character::default()).expect("converts");
+        assert_eq!(spell.zone_tags.len(), 3, "conversion carries the authored tags");
+    }
+
     #[test]
     fn test_school() {
         School::from_str("Conjuration").unwrap();
@@ -465,8 +495,7 @@ mod tests {
     /// "Missing component" with no way to find the row.
     #[cfg(feature = "serde")]
     #[test]
-    fn malformed_component_names_the_spell() {
-        let db = DatabaseSpell {
+    fn malformed_component_names_the_spell() {        let db = DatabaseSpell {
             name: "Leomund's Secret Chest".to_string(),
             components: vec!["V".to_string(), "3 feet by 2 feet by 2 feet".to_string()],
             ..Default::default()
