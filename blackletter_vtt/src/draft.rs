@@ -865,6 +865,15 @@ pub struct DraftMaterial {
     /// world coords from uv for the dot grid.
     #[uniform(8)]
     pub quad_rect: Vec4,
+    /// Cell-resolution elevation map (48x48, R8Unorm, z + 64
+    /// biased): NEAREST, sampled for the drop-off hachures.
+    #[texture(9)]
+    #[sampler(10)]
+    pub elev: Handle<Image>,
+    /// (cell size in world px, uv step per elevation texel,
+    /// hachure tick length px, hachure tick spacing px)
+    #[uniform(11)]
+    pub elev_params: Vec4,
 }
 
 impl Material2d for DraftMaterial {
@@ -887,6 +896,8 @@ pub fn register_draft_shader(app: &mut bevy::app::App) {
 pub struct DraftBaker {
     pub baker: SdfBaker,
     pub image: Handle<Image>,
+    /// The cell-resolution elevation texture (hachure source).
+    pub elev_image: Handle<Image>,
     pub material: Handle<DraftMaterial>,
     #[allow(dead_code)]
     pub quad: Entity,
@@ -921,6 +932,23 @@ pub fn sdf_image(baker: &SdfBaker) -> Image {
     img
 }
 
+/// Cell-resolution elevation image: one texel per draft cell,
+/// R8Unorm holding `z + 64` (NEAREST — levels are per-cell, never
+/// interpolated). The shader decodes `(texel * 255) - 64`.
+#[must_use]
+pub fn elev_image(elev: &std::collections::HashMap<Pos, i16>) -> Image {
+    let data = elev_texel_data(elev);
+    let mut img = Image::new(
+        Extent3d { width: TEX_CELLS as u32, height: TEX_CELLS as u32, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data,
+        TextureFormat::R8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    img.sampler = bevy::image::ImageSampler::nearest();
+    img
+}
+
 /// Spawn the draft quad (layer 1: DM cockpit only).
 pub fn spawn_draft_quad(
     mut commands: Commands,
@@ -936,6 +964,7 @@ pub fn spawn_draft_quad(
     let span = TEX_CELLS as f32 * CELL_PX;
     let lo = TEX_ORIGIN as f32 * CELL_PX;
     let img = images.add(sdf_image(&baker));
+    let elev_img = images.add(elev_image(&std::collections::HashMap::new()));
     let p = &theme.palette;
     let m = &theme.map_tokens;
     let mat = materials.add(DraftMaterial {
@@ -952,6 +981,14 @@ pub fn spawn_draft_quad(
         floor_fill: theme::rgb_vec4(m.room_fill, 1.0),
         dot_color: theme::rgb_vec4(p.border, 0.4),
         quad_rect: Vec4::new(lo, lo, span, span),
+        elev: elev_img.clone(),
+        // One elevation texel = one cell = 1/TEX_CELLS of the quad.
+        elev_params: Vec4::new(
+            CELL_PX,
+            1.0 / TEX_CELLS as f32,
+            CELL_PX * 0.34, // tick length: a third of a cell
+            CELL_PX * 0.25, // tick spacing: four ticks per cell edge
+        ),
     });
     let quad = commands
         .spawn((
@@ -968,7 +1005,13 @@ pub fn spawn_draft_quad(
         baker.width(),
         baker.height()
     );
-    commands.insert_resource(DraftBaker { baker, image: img, material: mat, quad });
+    commands.insert_resource(DraftBaker {
+        baker,
+        image: img,
+        elev_image: elev_img,
+        material: mat,
+        quad,
+    });
 }
 
 /// Re-bake the SDF over the carving's dirty bounds and push the
@@ -1012,6 +1055,28 @@ pub fn sync_draft_texture(
     if let Some(mut img) = images.get_mut(&baker.image) {
         img.data = Some(sdf_texel_data(baker.baker.field()));
     }
+    // The elevation map is 48x48 texels total — cheaper to rewrite
+    // wholesale than to track a dirty region for it.
+    if let Some(mut img) = images.get_mut(&baker.elev_image) {
+        img.data = Some(elev_texel_data(&draft.elev));
+    }
+}
+
+/// R8Unorm texel bytes for the elevation map (z + 64 biased).
+#[must_use]
+pub fn elev_texel_data(elev: &std::collections::HashMap<Pos, i16>) -> Vec<u8> {
+    let mut data = vec![64u8; (TEX_CELLS as usize) * (TEX_CELLS as usize)];
+    for (&Pos(x, y), &z) in elev {
+        let cx = x - TEX_ORIGIN;
+        let cy = y - TEX_ORIGIN;
+        if (0..TEX_CELLS).contains(&cx) && (0..TEX_CELLS).contains(&cy) {
+            // Row-major from the texture's bottom row (uv.y is
+            // flipped in the shader, matching the SDF convention).
+            data[(cy as usize) * TEX_CELLS as usize + cx as usize] =
+                (i16::from(z) + 64).clamp(0, 255) as u8;
+        }
+    }
+    data
 }
 
 // ---- ghost preview + pill ----
@@ -1302,6 +1367,19 @@ mod tests {
         d.redo_last();
         fold_into_table(&mut map, &mut d);
         assert_eq!(map.cells[&Pos(2, 2)].z, 1);
+    }
+
+    #[test]
+    fn elev_texels_bias_z_by_64_and_wrap_at_the_extent() {
+        let mut e = std::collections::HashMap::new();
+        e.insert(Pos(TEX_ORIGIN, TEX_ORIGIN), 2); // first texel
+        e.insert(Pos(TEX_ORIGIN + TEX_CELLS - 1, TEX_ORIGIN + TEX_CELLS - 1), -3); // last
+        e.insert(Pos(TEX_ORIGIN - 1, 0), 5); // outside: dropped
+        let d = elev_texel_data(&e);
+        assert_eq!(d.len(), (TEX_CELLS as usize) * (TEX_CELLS as usize));
+        assert_eq!(d[0], 64 + 2);
+        assert_eq!(d[d.len() - 1], 64 - 3);
+        assert_eq!(d[1], 64); // untouched texels read level 0
     }
 
     #[test]

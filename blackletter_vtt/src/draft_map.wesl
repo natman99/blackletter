@@ -33,6 +33,11 @@ import bevy_sprite_render::mesh2d::{vertex_output::VertexOutput, bindings::mesh}
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var<uniform> floor_fill: vec4<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(7) var<uniform> dot_color: vec4<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(8) var<uniform> quad_rect: vec4<f32>;
+// Cell-resolution elevation map (R8Unorm, z + 64 biased, NEAREST).
+@group(constants::MATERIAL_BIND_GROUP) @binding(9) var elev_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(10) var elev_sampler: sampler;
+// (cell size px, uv step per elevation texel, tick length px, tick spacing px)
+@group(constants::MATERIAL_BIND_GROUP) @binding(11) var<uniform> elev_params: vec4<f32>;
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
@@ -79,14 +84,70 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(wall_top.rgb, wall_top.a * outer_tail);
     }
 
-    // Floor interior: the room_fill surface step + the dot grid.
+    // Floor interior: the room_fill surface step + the dot grid +
+    // elevation cardstock steps with drop-off hachures (plan §2.2:
+    // "stairs, pillars, and elevation tiers as stacked matte
+    // cardstock layers with fine hairline hachure ticks along
+    // drop-offs").
     if (d_px < 0.0) {
         let g = fract(world / dot_spacing) - 0.5;
         let r = 0.14; // dot radius in spacing units
         let dd = length(g);
         let a = 1.0 - smoothstep(r - 0.06, r + 0.06, dd);
-        // Dots composite over the floor fill (both opaque-ish).
-        return mix(floor_fill, dot_color, a * dot_color.a);
+        var color = mix(floor_fill, dot_color, a * dot_color.a);
+
+        // Elevation: decode z (levels) at this cell and its four
+        // neighbors from the cell-resolution map.
+        let cell = elev_params.x;
+        let texel = elev_params.y;
+        let tick_len = elev_params.z;
+        let tick_space = elev_params.w;
+        let z_here = textureSampleLevel(elev_texture, elev_sampler, uv, 0.0).r * 255.0 - 64.0;
+
+        // Cardstock step: raised cells lighten one surface step per
+        // level (toward the wall_top face), pits darken toward bg —
+        // the same two-matte-steps vocabulary as the wall cap.
+        if (z_here > 0.5) {
+            color = mix(color, wall_top, min(z_here * 0.12, 0.5));
+        } else if (z_here < -0.5) {
+            color = mix(color, vec4<f32>(0.0, 0.0, 0.0, color.a), min(-z_here * 0.12, 0.5));
+        }
+
+        // Drop-off edges: where z changes across a cell boundary,
+        // draw a hairline ON the boundary and hachure ticks on the
+        // LOW side pointing at the edge (four ticks per cell edge,
+        // a third of a cell long — the plan's fine hairline ticks).
+        let f = fract(world / cell); // local position in the cell
+        let dirs = array(vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0),
+                         vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0));
+        for (var i = 0; i < 4; i = i + 1) {
+            let d = dirs[i];
+            let z_n = textureSampleLevel(elev_texture, elev_sampler, uv + d * texel, 0.0).r * 255.0 - 64.0;
+            if (abs(z_n - z_here) < 0.5) {
+                continue;
+            }
+            // Distance from this cell's boundary in direction d.
+            let along = abs(d.x) * (0.5 - abs(f.x - 0.5)) + abs(d.y) * (0.5 - abs(f.y - 0.5));
+            let edge_px = along * cell;
+            // Hairline ON the boundary (1px, same fwidth trick).
+            if (edge_px < 1.0) {
+                return hairline;
+            }
+            // Ticks only on the low side of the drop.
+            if (z_here < z_n) {
+                let tick = edge_px < tick_len;
+                // Position ALONG the edge (the perpendicular axis).
+                let perp = abs(d.y) * f.x + abs(d.x) * f.y;
+                let band = fract(perp * cell / tick_space) < 0.5;
+                if (tick && band) {
+                    // Ticks fade slightly so they read as ink, not
+                    // as a solid band.
+                    let fade = 1.0 - smoothstep(tick_len * 0.4, tick_len, edge_px);
+                    color = mix(color, hairline, 0.85 * fade);
+                }
+            }
+        }
+        return color;
     }
 
     // Outside the wall band: fully transparent.
