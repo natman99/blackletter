@@ -275,9 +275,10 @@ pub fn click_actions(
     // table; the chrome root is Pickable::IGNORE so the geometric
     // fallback would fire through them (a tray button click would
     // also click the table underneath). Treat those pixels as UI.
-    if cursor.y < crate::chrome::RAIL_PX
+    if cursor.y < crate::chrome::TOP_BAR_PX + crate::chrome::RAIL_PX
         || cursor.y > size.y - crate::chrome::TRAY_PX
-        || cursor.x < crate::chrome::LEFT_RAIL_PX
+        || cursor.x < crate::chrome::INIT_RAIL_PX + crate::chrome::LEFT_RAIL_PX
+        || (inspector.0 && cursor.x > size.x - crate::chrome::INSPECTOR_PX)
     {
         return;
     }
