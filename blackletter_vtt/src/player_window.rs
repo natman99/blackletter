@@ -46,6 +46,14 @@ pub fn on_player_button(
         .spawn((
             Window {
                 title: "Blackletter Table — Players".into(),
+                // Same Mailbox choice as the DM window (see
+                // `name_dm_window`): the player window is the one
+                // most often scrolled offscreen or left on another
+                // workspace for capture, exactly where Fifo's vblank
+                // blocking throttles the loop. Unsupported drivers
+                // fall back through Immediate to Fifo with a log
+                // line (bevy_render's swapchain chooser).
+                present_mode: bevy::window::PresentMode::Mailbox,
                 ..default()
             },
             PlayerWindow,

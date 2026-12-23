@@ -278,10 +278,22 @@ fn spawn_table(mut commands: Commands, dm: Single<Entity, With<PrimaryWindow>>) 
     commands.insert_resource(chrome::TableCameras { dm: dm_cam, player: None });
 }
 
-/// Title the primary window as the cockpit. (No `AlwaysOnTop`: the
-/// WM stacking is the user's; the flag fought the tiling compositor.)
+/// Title the primary window as the cockpit and pick its present mode.
+/// (No `AlwaysOnTop`: the WM stacking is the user's; the flag fought
+/// the tiling compositor.)
+///
+/// Mailbox kills niri's offscreen throttling under Continuous mode:
+/// Fifo's blocking `get_current_texture` parks the render loop on
+/// vblank, and an offscreen/occluded niri window loses that cadence,
+/// stalling frame pacing. Bevy 0.20.1's swapchain chooser
+/// (`bevy_render::view::window::present_mode`) resolves unsupported
+/// modes through a fallback chain — Mailbox -> Immediate -> Fifo —
+/// and logs the downgrade, so a driver without Mailbox support lands
+/// on Fifo instead of panicking. (Verified against the vendored
+/// 0.20.1 sources, not memory.)
 fn name_dm_window(mut q: Query<&mut Window, With<PrimaryWindow>>) {
     if let Ok(mut w) = q.single_mut() {
         w.title = "Blackletter Table — DM".into();
+        w.present_mode = bevy::window::PresentMode::Mailbox;
     }
 }
