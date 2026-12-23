@@ -423,6 +423,31 @@ pub fn apply_outcomes(
                         }
                     }
                 }
+                blackletter_protocol::messages::MessageBody::ConcentrationPrompt { caster, dc } => {
+                    zones.prompts.retain(|p| p.caster != caster);
+                    zones.prompts.push(ConcPrompt { caster, dc });
+                }
+                blackletter_protocol::messages::MessageBody::ConcentrationBroken { caster, zones: gone } => {
+                    zones.prompts.retain(|p| p.caster != caster);
+                    for z in gone {
+                        zones.zones.retain(|v| v.id != z);
+                        for (e, view) in zone_views.iter() {
+                            if view.id == z {
+                                commands.entity(e).despawn();
+                            }
+                        }
+                    }
+                }
+                blackletter_protocol::messages::MessageBody::RoundAdvanced { expired, .. } => {
+                    for z in expired {
+                        zones.zones.retain(|v| v.id != z);
+                        for (e, view) in zone_views.iter() {
+                            if view.id == z {
+                                commands.entity(e).despawn();
+                            }
+                        }
+                    }
+                }
                 blackletter_protocol::messages::MessageBody::Rejected { op_id, kind, reason } => {
                     // The cockpit's rejection toast (DM layer 1): the
                     // player window never sees rejections for commands
@@ -452,6 +477,17 @@ pub struct Ping {
 #[derive(bevy::prelude::Resource, Default)]
 pub struct ZoneMirror {
     pub zones: Vec<ZoneViewData>,
+    /// Open concentration prompts (2014 PHB: damage forces the CON
+    /// save). The DM answers with `y` (break + one-key teardown) or
+    /// ignores the prompt (the save was made). Newest last; the
+    /// banner shows the head.
+    pub prompts: Vec<ConcPrompt>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConcPrompt {
+    pub caster: blackletter_protocol::ids::TokenId,
+    pub dc: u8,
 }
 
 #[derive(Debug, Clone)]

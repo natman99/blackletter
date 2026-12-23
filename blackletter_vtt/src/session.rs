@@ -164,5 +164,6 @@ pub fn seed_snapshot(
             mk("Skeleton", Pos(5, 3), Faction::Hostile, false, vec!["prone".into()], false),
         ],
         zones: vec![],
+        ..Default::default()
     }
 }

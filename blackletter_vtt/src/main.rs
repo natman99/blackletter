@@ -223,6 +223,7 @@ fn main() {
                         input::draw_preview,
                         zones::zone_keys,
                         zones::end_zone_key,
+                        zones::concentration_keys,
                         zones::draw_zone_ghost,
                         overlay::draw_selection,
                     )
@@ -232,6 +233,7 @@ fn main() {
                         overlay::readout_pill,
                         fog::reveal_keys,
                         fog::sight_toggle_key,
+                        zones::conc_banner,
                     )
                         .chain(),
                 )

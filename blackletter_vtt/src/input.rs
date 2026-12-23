@@ -353,7 +353,7 @@ pub fn click_actions(
     // Zone brush active: the click places (modal-brush semantics —
     // same as Draft's brushes). Placement under a token is legal
     // (Spike Growth centered on a creature is a real 2014 play).
-    if crate::zones::try_place_zone(&zones, cell, &session, &table) {
+    if crate::zones::try_place_zone(&zones, &selection, cell, &session, &table) {
         return;
     }
     // Token occupying the clicked cell? (geometric hit test)

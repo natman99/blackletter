@@ -186,10 +186,13 @@ pub fn draw_zone_ghost(
 /// A zone brush active: a ground click places instead of moving
 /// (checked by `click_actions` before the move path). The command
 /// carries a client-minted ZoneId (the WAL row must reproduce the id
-/// `EndZone` later references). Returns true when the click was
-/// consumed.
+/// `EndZone` later references). When a token is selected, the zone
+/// rides that token's concentration (the actor mints the EffectLink
+/// only if the token exists in the encounter). Returns true when the
+/// click was consumed.
 pub fn try_place_zone(
     zones: &ZoneState,
+    selection: &crate::input::Selection,
     cell: Pos,
     session: &LocalSession,
     table: &LocalTable,
@@ -208,10 +211,109 @@ pub fn try_place_zone(
                 zone: ZoneId::new_v4(),
                 spell_index: zones.spell_slug.clone(),
                 shape,
+                caster: selection.token,
             },
         },
     ));
     true
+}
+
+/// `y` answers the head concentration prompt with a failed save:
+/// BreakConcentration through the actor, which cascades every linked
+/// zone (one-key teardown, plan §3.3). `n` advances the round
+/// (zones age; caps expire). Both Table-mode only.
+pub fn concentration_keys(
+    mode: Res<InputMode>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut mirror: ResMut<crate::mirror::ZoneMirror>,
+    session: Res<LocalSession>,
+    table: Res<LocalTable>,
+) {
+    if *mode != InputMode::Table {
+        return;
+    }
+    if keys.just_pressed(KeyCode::KeyY) {
+        if let Some(p) = mirror.prompts.first() {
+            let (caster, dc) = (p.caster, p.dc);
+            mirror.prompts.retain(|p| p.caster != caster);
+            session.send(crate::session::SessionIn::Command(
+                session.dm_session,
+                ClientCommand {
+                    op_id: OpId::new_v4(),
+                    expected_build_revision: None,
+                    expected_combat_revision: None,
+                    payload: CommandPayload::ApplySheetDelta {
+                        token: caster,
+                        delta: blackletter_protocol::deltas::SheetDelta::BreakConcentration,
+                    },
+                },
+            ));
+            let _ = dc;
+        }
+    }
+    if keys.just_pressed(KeyCode::KeyN) {
+        session.send(crate::session::SessionIn::Command(
+            session.dm_session,
+            ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                payload: CommandPayload::EncounterTurn { encounter: table.encounter },
+            },
+        ));
+    }
+}
+
+/// The concentration prompt banner: a text chip under the top rail,
+/// pinned to the DM camera (prompts are the DM's save call, not a
+/// player-facing modal). Shows the head prompt's DC; `y` breaks,
+/// ignoring it is the made save.
+#[derive(Component)]
+pub struct ConcBanner;
+
+pub fn conc_banner(
+    mirror: Res<crate::mirror::ZoneMirror>,
+    theme: Res<crate::theme::ActiveTheme>,
+    fonts: Res<crate::theme::UiFonts>,
+    cams: Res<crate::chrome::TableCameras>,
+    mut last: Local<Option<u8>>,
+    mut commands: Commands,
+    banners: Query<Entity, With<ConcBanner>>,
+) {
+    let head = mirror.prompts.first().map(|p| p.dc);
+    if *last == head {
+        return;
+    }
+    *last = head;
+    for e in banners.iter() {
+        commands.entity(e).despawn();
+    }
+    let Some(dc) = head else { return };
+    let p = &theme.palette;
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(96.0),
+                top: Val::Px(56.0),
+                padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                ..default()
+            },
+            BackgroundColor(crate::chrome::col(p.surface)),
+            BorderColor::all(crate::chrome::col(p.warning)),
+            ConcBanner,
+            bevy::ui::UiTargetCamera(cams.dm),
+        ))
+        .with_child((
+            Text::new(format!("CON save DC {dc} — y breaks, ignore = saved")),
+            TextFont {
+                font: fonts.prose.clone().into(),
+                font_size: bevy::text::FontSize::Px(13.0),
+                ..default()
+            },
+            TextColor(crate::chrome::col(p.warning)),
+        ));
 }
 
 /// `q` ends the zone whose shape covers the hovered cell (the
