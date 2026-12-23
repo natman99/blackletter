@@ -59,6 +59,10 @@ pub enum CommandPayload {
     // --- zones ---
     PlaceZone {
         encounter: EncounterId,
+        /// Client-minted zone id (same pattern as `op_id`): the WAL
+        /// row carries it, so replay reproduces the exact id that
+        /// later `EndZone` commands reference.
+        zone: ZoneId,
         /// Corpus spell slug (corpus refs stay slugs per the ID
         /// strategy) or authored zone label; the table resolves tags
         /// from the corpus row.
@@ -202,6 +206,7 @@ mod tests {
             },
             CommandPayload::PlaceZone {
                 encounter: EncounterId::new_v4(),
+                zone: ZoneId::new_v4(),
                 spell_index: "spike-growth".into(),
                 shape: ZoneShape::Circle { center: (0, 0), radius_ft: 20 },
             },

@@ -143,6 +143,18 @@ impl Encounter {
         self.tokens.iter_mut().find(|t| t.id == id)
     }
 
+    #[must_use]
+    pub fn zone(&self, id: blackletter_protocol::ids::ZoneId) -> Option<&Zone> {
+        self.zones.iter().find(|z| z.id == id)
+    }
+
+    /// Remove a zone by id (EndZone); returns it so the caller can
+    /// report what ended.
+    pub fn remove_zone(&mut self, id: blackletter_protocol::ids::ZoneId) -> Option<Zone> {
+        let at = self.zones.iter().position(|z| z.id == id)?;
+        Some(self.zones.remove(at))
+    }
+
     /// Apply a semantic delta (the ONLY mutation path; the server
     /// calls this inside the actor loop after CAS + dedup). Returns
     /// the new combat_revision.

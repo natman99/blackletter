@@ -14,7 +14,9 @@ use blackletter_protocol::commands::{ClientCommand, CommandPayload};
 use blackletter_protocol::ids::{OpId, SessionId, TokenId};
 use blackletter_protocol::messages::{MessageBody, RejectKind};
 use blackletter_table::state::Encounter;
+use blackletter_table::zones::Zone;
 
+use crate::reload::CorpusHandle;
 use crate::wal;
 
 /// Bounded per-session op_id ring (plan: "bounded per-session ring
@@ -72,6 +74,53 @@ pub struct TableActor {
     /// Exact snapshots, not inverted deltas (temp-HP absorption is
     /// not invertible by negation).
     undo_stack: Vec<(TokenId, blackletter_protocol::commands::TokenSnapshot)>,
+    /// The corpus the actor reads zone rows from (plan: tags are
+    /// authored on corpus rows, resolved server-side — the client
+    /// sends a slug, never tags). Default = empty corpus (headless
+    /// sims that never place zones stay honest about it: an unknown
+    /// slug lands as a DM-authored zone, see the PlaceZone handler).
+    pub corpus: CorpusHandle,
+}
+
+/// Zone shape sanity clamp (same discipline as light radii: the
+/// client's numbers are inputs, not truth). 200 ft is well past the
+/// largest SRD spell area (80 ft). Rect corners are cell-aligned by
+/// construction (dungeon Region links), so they pass through.
+#[must_use]
+fn clamp_shape(shape: blackletter_protocol::commands::ZoneShape) -> blackletter_protocol::commands::ZoneShape {
+    use blackletter_protocol::commands::ZoneShape;
+    const MAX_FT: u16 = 200;
+    match shape {
+        ZoneShape::Circle { center, radius_ft } => ZoneShape::Circle { center, radius_ft: radius_ft.min(MAX_FT) },
+        ZoneShape::Square { center, side_ft } => ZoneShape::Square { center, side_ft: side_ft.min(MAX_FT) },
+        ZoneShape::Rect { min, max } => ZoneShape::Rect { min, max },
+    }
+}
+
+/// Resolve a PlaceZone slug against the corpus: (label, authored
+/// tags, rounds cap, corpus slug). An unresolvable slug is a
+/// DM-authored zone: the slug is the label, no tags, untimed.
+/// Shared by the live path and WAL replay so both agree. A free
+/// function over the corpus handle so the live path can call it
+/// while holding a mutable borrow of one encounter.
+fn zone_row(corpus: &CorpusHandle, spell_index: &str) -> (String, Vec<blackletter_types::sheet::spells::ZoneTag>, Option<i32>, Option<String>) {
+    let bundle = corpus.get();
+    match bundle.corpus.spell(spell_index) {
+        Some(sp) => {
+            // The corpus row is a DatabaseSpell: normalize its raw
+            // duration string (the same grammar the sheet conversion
+            // uses).
+            let rounds =
+                blackletter_types::sheet::spells::duration::normalize_duration(&sp.duration)
+                    .and_then(|d| match d {
+                        blackletter_types::sheet::spells::DurationNorm::Timed { rounds, .. } =>
+                            Some(rounds as i32),
+                        _ => None,
+                    });
+            (sp.name.clone(), sp.zone_tags.clone(), rounds, Some(spell_index.to_string()))
+        }
+        None => (spell_index.to_string(), Vec::new(), None, None),
+    }
 }
 
 /// Outcome of handling one command: what to broadcast (already
@@ -97,6 +146,7 @@ impl TableActor {
             rings: std::collections::HashMap::new(),
             ring_capacity,
             undo_stack: Vec::new(),
+            corpus: CorpusHandle::default(),
         }
     }
 
@@ -129,6 +179,8 @@ impl TableActor {
                 let enc = self.find_token_encounter(*token);
                 (enc, Some(*token))
             }
+            CommandPayload::PlaceZone { encounter, .. } => (Some(*encounter), None),
+            CommandPayload::EndZone { zone } => (self.find_zone_encounter(*zone), None),
             // Undo/Ping are table-wide: resolve to any encounter is
             // wrong; they bypass the token-subject path.
             CommandPayload::Undo {} | CommandPayload::Ping { .. } => (None, None),
@@ -316,9 +368,58 @@ impl TableActor {
                     };
                 }
             }
+            CommandPayload::PlaceZone { encounter: _, zone, spell_index, shape } => {
+                // Tags are resolved SERVER-side from the corpus row
+                // (the client sends a slug, never tags — authored
+                // semantics can't be client-forged). Same helper WAL
+                // replay uses, so live and replay agree.
+                if enc.zone(*zone).is_some() {
+                    return Outcome::Rejected {
+                        kind: RejectKind::UnknownId,
+                        reason: format!("zone {zone} already on the table"),
+                    };
+                }
+                let (label, tags, rounds_left, slug) = zone_row(&self.corpus, spell_index);
+                // Clamp shape sizes to a sane table range rather than
+                // trusting client numbers (same discipline as light).
+                let shape = clamp_shape(shape.clone());
+                enc.zones.push(Zone {
+                    id: *zone,
+                    encounter: enc.id,
+                    spell_index: slug,
+                    label: label.clone(),
+                    shape: shape.clone(),
+                    tags: tags.clone(),
+                    rounds_left,
+                    link: None,
+                });
+                let tag_names = tags.iter().map(|t| t.to_string()).collect();
+                vec![
+                    MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                    MessageBody::ZonePlaced {
+                        zone: *zone,
+                        encounter: enc.id,
+                        label,
+                        shape,
+                        tags: tag_names,
+                    },
+                ]
+            }
+            CommandPayload::EndZone { zone } => {
+                let Some(z) = enc.remove_zone(*zone) else {
+                    return Outcome::Rejected {
+                        kind: RejectKind::UnknownId,
+                        reason: format!("no zone {zone} on the table"),
+                    };
+                };
+                vec![
+                    MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                    MessageBody::ZoneEnded { zone: z.id },
+                ]
+            }
             other => {
-                // Rolls/zones/chat land with their table-side
-                // handlers in the next step; accepted + logged now.
+                // Rolls/chat land with their table-side handlers in
+                // the next Phase 3 slice; accepted + logged now.
                 vec![
                     MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
                     MessageBody::Chat {
@@ -337,6 +438,14 @@ impl TableActor {
             .encounters
             .iter()
             .find(|(_, e)| e.token(token).is_some())
+            .map(|(id, _)| *id)
+    }
+
+    fn find_zone_encounter(&self, zone: blackletter_protocol::ids::ZoneId) -> Option<blackletter_protocol::ids::EncounterId> {
+        self.world
+            .encounters
+            .iter()
+            .find(|(_, e)| e.zone(zone).is_some())
             .map(|(id, _)| *id)
     }
 
@@ -381,6 +490,37 @@ impl TableActor {
                             // stores the client's numbers; the apply
                             // normalizes them identically).
                             t.light = radii_ft.map(|(b, d)| (b.min(300), d.min(600)));
+                            applied += 1;
+                            break;
+                        }
+                    }
+                }
+                CommandPayload::PlaceZone { encounter, zone, spell_index, shape } => {
+                    // Replay resolves tags from the CURRENT corpus
+                    // (authored semantics are pack truth, and a pack
+                    // edit between crash and replay re-tags the zone
+                    // the same way a hot-reload would — the WAL row
+                    // carries the slug, not the tags).
+                    let (label, tags, rounds_left, slug) = zone_row(&self.corpus, spell_index);
+                    let Some(enc) = self.world.encounters.get_mut(encounter) else { continue };
+                    if enc.zone(*zone).is_some() {
+                        continue;
+                    }
+                    enc.zones.push(Zone {
+                        id: *zone,
+                        encounter: *encounter,
+                        spell_index: slug,
+                        label,
+                        shape: clamp_shape(shape.clone()),
+                        tags,
+                        rounds_left,
+                        link: None,
+                    });
+                    applied += 1;
+                }
+                CommandPayload::EndZone { zone } => {
+                    for enc in self.world.encounters.values_mut() {
+                        if enc.remove_zone(*zone).is_some() {
                             applied += 1;
                             break;
                         }
@@ -703,6 +843,164 @@ mod tests {
         a2.replay().unwrap();
         assert_eq!(a2.world.encounters[&enc].token(token).unwrap().light, Some((0, 20)),
             "replay: light + clamp + undo land the live state");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A pack dir with one shadowing spike-growth row carrying the
+    /// authored zone tags (the Phase 3 seam: tags are pack data).
+    fn tagged_corpus(tag: &str) -> (CorpusHandle, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("bl_zone_corpus_{tag}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spell = r#"[{"index":"spike-growth","name":"Spike Growth","desc":["x"],"range":"150 feet","components":["V","S","M"],"material":null,"ritual":false,"casting_time":"1 action","level":2,"school":{"index":"transmutation","name":"Transmutation","url":""},"duration":"Up to 10 minutes","concentration":true,"classes":[],"subclasses":[],"url":"","area_of_effect":{"type":"cylinder","size":20},"zone_tags":["difficult-terrain","movement-hazard","hidden"]}]"#;
+        std::fs::write(dir.join("5e-SRD-Spells.json"), spell).unwrap();
+        (CorpusHandle::load(&dir, blackletter_types::database::reference::Edition::Y2014).unwrap(), dir)
+    }
+
+    #[test]
+    fn place_zone_resolves_tags_from_corpus_and_replays() {
+        let (mut a, dir) = actor("zone");
+        let (corpus, corpus_dir) = tagged_corpus("place");
+        a.corpus = corpus;
+        let enc = EncounterId::new_v4();
+        a.world.encounters.entry(enc).or_default();
+        let zone = blackletter_protocol::ids::ZoneId::new_v4();
+        let session = blackletter_protocol::ids::SessionId::new_v4();
+        let place = ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            payload: CommandPayload::PlaceZone {
+                encounter: enc,
+                zone,
+                spell_index: "spike-growth".into(),
+                shape: blackletter_protocol::commands::ZoneShape::Circle { center: (3, 3), radius_ft: 999 },
+            },
+        };
+        let out = a.handle(session, &place);
+        let bodies = match &out {
+            Outcome::Applied { bodies, .. } => bodies.clone(),
+            other => panic!("expected applied, got {other:?}"),
+        };
+        // The ZonePlaced body carries the corpus-resolved tags.
+        let placed = bodies.iter().find_map(|b| match b {
+            MessageBody::ZonePlaced { label, tags, shape, .. } => Some((label.clone(), tags.clone(), shape.clone())),
+            _ => None,
+        })
+        .expect("ZonePlaced body");
+        assert_eq!(placed.0, "Spike Growth");
+        assert_eq!(
+            placed.1,
+            vec!["difficult-terrain".to_string(), "movement-hazard".into(), "hidden".into()]
+        );
+        // The client's 999 ft radius clamps to the table max.
+        assert_eq!(
+            placed.2,
+            blackletter_protocol::commands::ZoneShape::Circle { center: (3, 3), radius_ft: 200 }
+        );
+        let z = a.world.encounters[&enc].zone(zone).expect("zone on the table");
+        // "Concentration, Up to 10 minutes" -> 100 rounds cap.
+        assert_eq!(z.rounds_left, Some(100));
+        assert_eq!(z.spell_index.as_deref(), Some("spike-growth"));
+
+        // EndZone removes it.
+        let end = ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            payload: CommandPayload::EndZone { zone },
+        };
+        assert!(matches!(a.handle(session, &end), Outcome::Applied { .. }));
+        assert!(a.world.encounters[&enc].zone(zone).is_none());
+        // Ending it twice rejects (unknown id).
+        let end2 = ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            payload: CommandPayload::EndZone { zone },
+        };
+        assert!(matches!(a.handle(session, &end2), Outcome::Rejected { kind: RejectKind::UnknownId, .. }));
+
+        // Replay onto a fresh actor + empty encounter: place + end
+        // replay to the same (empty) zone set, and a place-only log
+        // reconstructs the zone with the same id.
+        let conn = wal::open(&dir.join("events.db")).unwrap();
+        let mut a2 = TableActor::new(conn, 8);
+        a2.corpus = CorpusHandle::load(&corpus_dir, blackletter_types::database::reference::Edition::Y2014).unwrap();
+        a2.world.encounters.entry(enc).or_default();
+        a2.replay().unwrap();
+        assert!(a2.world.encounters[&enc].zone(zone).is_none(), "place+end replay to empty");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&corpus_dir).ok();
+    }
+
+    #[test]
+    fn place_zone_replay_reconstructs_the_zone_with_same_id() {
+        let (mut a, dir) = actor("zone2");
+        let (corpus, corpus_dir) = tagged_corpus("replay");
+        a.corpus = corpus;
+        let enc = EncounterId::new_v4();
+        a.world.encounters.entry(enc).or_default();
+        let zone = blackletter_protocol::ids::ZoneId::new_v4();
+        let out = a.handle(
+            blackletter_protocol::ids::SessionId::new_v4(),
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                payload: CommandPayload::PlaceZone {
+                    encounter: enc,
+                    zone,
+                    spell_index: "spike-growth".into(),
+                    shape: blackletter_protocol::commands::ZoneShape::Circle { center: (0, 0), radius_ft: 20 },
+                },
+            },
+        );
+        assert!(matches!(out, Outcome::Applied { .. }));
+        let conn = wal::open(&dir.join("events.db")).unwrap();
+        let mut a2 = TableActor::new(conn, 8);
+        a2.corpus = CorpusHandle::load(&corpus_dir, blackletter_types::database::reference::Edition::Y2014).unwrap();
+        a2.world.encounters.entry(enc).or_default();
+        a2.replay().unwrap();
+        let z = a2.world.encounters[&enc].zone(zone).expect("same client-minted id survives replay");
+        assert_eq!(z.rounds_left, Some(100));
+        assert_eq!(z.tags.len(), 3);
+        // An EndZone referencing the replayed id resolves (the
+        // encounter lookup goes through find_zone_encounter).
+        let end = ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            payload: CommandPayload::EndZone { zone },
+        };
+        assert!(matches!(a2.handle(blackletter_protocol::ids::SessionId::new_v4(), &end), Outcome::Applied { .. }));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&corpus_dir).ok();
+    }
+
+    #[test]
+    fn unknown_slug_lands_as_dm_authored_zone() {
+        let (mut a, dir) = actor("zone3");
+        let enc = EncounterId::new_v4();
+        a.world.encounters.entry(enc).or_default();
+        let zone = blackletter_protocol::ids::ZoneId::new_v4();
+        let out = a.handle(
+            blackletter_protocol::ids::SessionId::new_v4(),
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                payload: CommandPayload::PlaceZone {
+                    encounter: enc,
+                    zone,
+                    spell_index: "murder-holes".into(),
+                    shape: blackletter_protocol::commands::ZoneShape::Rect { min: (0, 0), max: (2, 2) },
+                },
+            },
+        );
+        assert!(matches!(out, Outcome::Applied { .. }));
+        let z = a.world.encounters[&enc].zone(zone).unwrap();
+        assert_eq!(z.label, "murder-holes", "the slug is the label");
+        assert!(z.tags.is_empty() && z.rounds_left.is_none() && z.spell_index.is_none());
         std::fs::remove_dir_all(&dir).ok();
     }
 }
