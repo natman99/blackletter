@@ -192,10 +192,15 @@ pub fn hover_preview(
     // CLEAR, not freeze at the last cell (a stale hover made `f`
     // reveal wherever the cursor last was, not where it is).
     let cell = pointer_cell(&windows, &cam);
-    if *last_cell == cell {
-        return; // same cell: preview unchanged
+    // Recompute on hover change OR selection change: selecting a
+    // token while the cursor sits still must show its path too
+    // (the last_cell gate alone left a fresh selection previewless
+    // until the mouse moved).
+    if *last_cell == cell && *last_sel == selection.token {
+        return; // nothing moved: preview unchanged
     }
     *last_cell = cell;
+    *last_sel = selection.token;
     flag.0 = true;
     preview.hover = cell;
     let (Some(cell), Some(sel)) = (cell, selection.token) else {
@@ -243,9 +248,11 @@ pub fn click_actions(
     windows: Query<&Window, With<PrimaryWindow>>,
     cam: Res<crate::cam::DmCamera>,
     tokens: Query<(&crate::mirror::TokenView, &Transform)>,
-    preview: Res<MovePreview>,
+    mut preview: ResMut<MovePreview>,
+    mut flag: ResMut<PreviewChanged>,
     session: Res<LocalSession>,
     table: Res<LocalTable>,
+    inspector: Res<crate::chrome::InspectorOpen>,
 ) {
     if *mode != InputMode::Table {
         return;
@@ -323,8 +330,14 @@ pub fn click_actions(
     // A committed move ends the selection: the path preview and
     // ring would otherwise linger on a token that has "finished
     // its turn". (Deselect client-side NOW — the mirror's TokenMoved
-    // arrives after, and nothing else clears it.)
+    // arrives after, and nothing else clears it.) Clear the preview
+    // HERE too: hover_preview only recomputes when the hovered cell
+    // *changes*, so after a commit the old path quads sat on the
+    // board until the cursor moved to a new cell.
     selection.token = None;
+    preview.path.clear();
+    preview.cost_ft = 0;
+    flag.0 = true;
     let _ = table;
 }
 
@@ -334,8 +347,11 @@ pub fn click_actions(
 /// (`despawn_all` is the 0.20 command idiom).
 pub fn draw_preview(
     preview: Res<MovePreview>,
+    map: Res<crate::mapload::TableMap>,
     theme: Res<crate::theme::ActiveTheme>,
     mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<ColorMaterial>>,
     mut flag: ResMut<PreviewChanged>,
 ) {
     if !flag.0 {
@@ -352,27 +368,66 @@ pub fn draw_preview(
     let p = &theme.palette;
     let m = &theme.map_tokens;
     let over_speed = preview.cost_ft > SPEED_FT;
-    for (i, pth) in preview.path.iter().enumerate() {
-        if i == 0 {
-            continue; // skip the origin cell
-        }
-        let last = i == preview.path.len() - 1;
-        // Theme tokens: preview_ok / preview_bad, destination in
-        // accent; every quad carries the 1px bg casing (§3.7).
-        let fill = if last {
-            crate::chrome::col(m.ping).with_alpha(0.85)
-        } else if over_speed {
-            crate::chrome::col(m.preview_bad).with_alpha(0.45)
+    // Connected polyline, not per-cell squares: one cased segment
+    // between consecutive path cells, plus an accent dot on the
+    // destination. The 1px bg casing rides as a slightly thicker
+    // segment behind each line (§3.7 knock-out, flat).
+    let line_col = if over_speed { m.preview_bad } else { m.preview_ok };
+    let line = crate::chrome::col(line_col).with_alpha(0.9);
+    // Difficult-terrain segments ride `warning` (the mockup's
+    // amber): a segment ENTERING a difficult cell reads yellow, so
+    // the doubled cost is visible on the path itself.
+    let diff_line = crate::chrome::col(p.warning).with_alpha(0.95);
+    let casing = crate::chrome::col(p.bg);
+    const THICK: f32 = 5.0;
+    for pair in preview.path.windows(2) {
+        let a = cell_to_world(pair[0]);
+        let b = cell_to_world(pair[1]);
+        let seg_col = if map.cells.get(&pair[1]).is_some_and(|c| c.difficult) {
+            diff_line
         } else {
-            crate::chrome::col(m.preview_ok).with_alpha(0.45)
+            line
         };
+        let mid = (a + b) * 0.5;
+        let d = b - a;
+        let len = d.length();
+        if len <= 0.0 {
+            continue;
+        }
+        let angle = d.y.atan2(d.x);
+        // Casing first (thicker, behind), then the colored line.
         commands.spawn((
-            crate::overlay::cased_quad(
-                Vec2::splat(CELL_PX * 0.9),
-                fill,
-                crate::chrome::col(p.bg),
-            ),
-            Transform::from_translation(cell_to_world(*pth) + Vec3::Z),
+            Mesh2d(meshes.add(Rectangle::new(len + THICK, THICK + 3.0))),
+            MeshMaterial2d(materials.add(ColorMaterial::from(casing))),
+            Transform::from_xyz(mid.x, mid.y, 0.9).with_rotation(Quat::from_rotation_z(angle)),
+            PreviewQuad,
+            crate::DM_LAYER,
+        ));
+        commands.spawn((
+            Mesh2d(meshes.add(Rectangle::new(len + THICK, THICK))),
+            MeshMaterial2d(materials.add(ColorMaterial::from(seg_col))),
+            Transform::from_xyz(mid.x, mid.y, 1.0).with_rotation(Quat::from_rotation_z(angle)),
+            PreviewQuad,
+            crate::DM_LAYER,
+        ));
+    }
+    // Destination marker: accent dot with bg casing (reads as the
+    // "you will land here" pip at any zoom).
+    if let Some(&dest) = preview.path.last() {
+        let at = cell_to_world(dest);
+        commands.spawn((
+            Mesh2d(meshes.add(Circle { radius: 9.5 })),
+            MeshMaterial2d(materials.add(ColorMaterial::from(casing))),
+            Transform::from_xyz(at.x, at.y, 0.9),
+            PreviewQuad,
+            crate::DM_LAYER,
+        ));
+        commands.spawn((
+            Mesh2d(meshes.add(Circle { radius: 8.0 })),
+            MeshMaterial2d(materials.add(ColorMaterial::from(
+                crate::chrome::col(m.ping).with_alpha(0.95),
+            ))),
+            Transform::from_xyz(at.x, at.y, 1.0),
             PreviewQuad,
             crate::DM_LAYER,
         ));
