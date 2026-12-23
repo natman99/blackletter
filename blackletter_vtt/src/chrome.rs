@@ -748,11 +748,13 @@ pub struct CheatSheet(pub bool);
 /// on `!CheatSheet` — otherwise Draft mode's Escape (back to Table)
 /// fires first and the help stays up.
 pub fn cheat_key(
+    // One ButtonInput param (not keys + modifiers): ResMut and Res
+    // of the same resource in one signature is a B0002 runtime
+    // panic. Shift state reads from the same input map.
     mut keys: ResMut<ButtonInput<KeyCode>>,
-    modifiers: Res<ButtonInput<KeyCode>>,
     mut open: ResMut<CheatSheet>,
 ) {
-    let shift = modifiers.pressed(KeyCode::ShiftLeft) || modifiers.pressed(KeyCode::ShiftRight);
+    let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
     if keys.just_pressed(KeyCode::Slash) && shift {
         open.0 = !open.0;
     }
