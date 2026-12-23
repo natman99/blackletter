@@ -93,15 +93,33 @@ pub fn discover_map() -> Option<PathBuf> {
 }
 
 /// Start both views centered on the map extent (tokens seed there
-/// too, so frame one shows the table).
+/// too, so frame one shows the table), zoomed so the map fills
+/// ~75% of the viewport (reviewer: the map sat small in a black
+/// void on load). Zoom is per-axis fit of the map's world span;
+/// the larger axis governs (the map must fit whole).
 fn center_cameras(
     table_cam: &mut crate::cam::TableCamera,
     dm_cam: &mut crate::cam::DmCamera,
     map: &TableMap,
+    window: Option<&Window>,
+    anchor: &mut crate::cam::FocusAnchor,
 ) {
     let c = map.center_world();
     table_cam.center = c;
     dm_cam.center = c;
+    if let Some(w) = window {
+        let span_x = map.cells_x as f32 * crate::mirror::CELL_PX;
+        let span_y = map.cells_y as f32 * crate::mirror::CELL_PX;
+        // Bevy zoom semantics: scale >1 zooms OUT. Fit each axis to
+        // 75% of the viewport; the governing (larger) scale keeps
+        // the whole map inside.
+        let fit = (span_x / (w.width() * 0.75)).max(span_y / (w.height() * 0.75));
+        let zoom = fit.clamp(0.25, 4.0);
+        table_cam.zoom = zoom;
+        dm_cam.zoom = zoom;
+        anchor.center = c;
+        anchor.zoom = zoom;
+    }
 }
 
 /// Load + spawn: backdrop quad (if the image exists), fog resized to
@@ -117,11 +135,14 @@ pub fn load_map(
     mut table_map: ResMut<TableMap>,
     mut table_cam: ResMut<crate::cam::TableCamera>,
     mut dm_cam: ResMut<crate::cam::DmCamera>,
+    mut anchor: ResMut<crate::cam::FocusAnchor>,
     table: Res<LocalTable>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
 ) {
     let Some(path) = discover_map() else {
         info!("no map file: Tactical Sketch fallback ({} cells)", table_map.cells.len());
-        center_cameras(&mut table_cam, &mut dm_cam, &table_map);
+        let win = windows.single().ok();
+        center_cameras(&mut table_cam, &mut dm_cam, &table_map, win, &mut anchor);
         return;
     };
     let text = match std::fs::read_to_string(&path) {
@@ -214,7 +235,8 @@ pub fn load_map(
     } else {
         warn!("map references {img_path:?} which does not exist: grid-only");
     }
-    center_cameras(&mut table_cam, &mut dm_cam, &table_map);
+    let win = windows.single().ok();
+    center_cameras(&mut table_cam, &mut dm_cam, &table_map, win, &mut anchor);
     let _ = table.encounter;
 }
 

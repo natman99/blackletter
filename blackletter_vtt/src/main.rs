@@ -202,9 +202,13 @@ fn main() {
         // Reaction-menu buttons -> ResolveReaction against the newest card.
         .add_observer(rolls::on_reaction_button)
         // load_map first: it resizes the fog before spawn_fog builds
-        // the texture/quad from FogState.
-        .add_systems(Startup, (mapload::load_map, fog::spawn_fog).chain())
-        .add_systems(Startup, draft::spawn_draft_quad)
+        // the texture/quad from FogState, and it fills TableMap's
+        // blocked cells before spawn_draft_quad seeds the SDF from
+        // them (imported walls get the cap/bevel/hairline mass).
+        .add_systems(
+            Startup,
+            (mapload::load_map, fog::spawn_fog, draft::spawn_draft_quad).chain(),
+        )
         .add_systems(Startup, mirror::build_zone_materials)
         .add_systems(
             Update,

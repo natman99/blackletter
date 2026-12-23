@@ -949,6 +949,14 @@ pub fn elev_image(elev: &std::collections::HashMap<Pos, i16>) -> Image {
     img
 }
 
+/// Texel -> cell floor division (texels per cell = SDF_PX_PER_CELL;
+/// matches the carver's `covers` mapping, which floors
+/// (texel + 0.5) / SDF_PX_PER_CELL — identical for integer texels).
+#[must_use]
+fn div_f(texel: i32, per_cell: i32) -> i32 {
+    texel.div_euclid(per_cell)
+}
+
 /// Spawn the draft quad (layer 1: DM cockpit only).
 pub fn spawn_draft_quad(
     mut commands: Commands,
@@ -956,10 +964,29 @@ pub fn spawn_draft_quad(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<DraftMaterial>>,
     theme: Res<crate::theme::ActiveTheme>,
+    table_map: Res<TableMap>,
 ) {
     let mut baker = SdfBaker::new(TEX_CELLS * SDF_PX_PER_CELL, TEX_CELLS * SDF_PX_PER_CELL);
-    // Empty carver baseline: everything outside.
-    baker.bake_dirty(|_x, _y| false);
+    // Seed the SDF from the loaded map's blocked cells: imported
+    // walls then render with the same architectural mass as carved
+    // ones (solid cap + bevel + hairline) instead of reading as flat
+    // backdrop texture. The carver's own coverage composites on top
+    // of this baseline (a carve over an imported wall replaces it by
+    // design, per the module header).
+    let blocked: Vec<(i32, i32)> = table_map
+        .cells
+        .iter()
+        .filter(|(_, c)| c.blocked)
+        .map(|(p, _)| (p.0, p.1))
+        .collect();
+    let blocked: std::collections::HashSet<(i32, i32)> = blocked.into_iter().collect();
+    baker.bake_dirty(|x, y| {
+        let cell = (
+            TEX_ORIGIN + div_f(x, SDF_PX_PER_CELL),
+            TEX_ORIGIN + div_f(y, SDF_PX_PER_CELL),
+        );
+        blocked.contains(&cell)
+    });
 
     let span = TEX_CELLS as f32 * CELL_PX;
     let lo = TEX_ORIGIN as f32 * CELL_PX;
