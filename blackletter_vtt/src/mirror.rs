@@ -448,6 +448,15 @@ pub fn apply_outcomes(
                         }
                     }
                 }
+                blackletter_protocol::messages::MessageBody::Roll(card) => {
+                    // Newest-last, bounded: the reaction menu answers
+                    // the head of the queue.
+                    zones.cards.retain(|c| c.spec_op != card.spec_op);
+                    zones.cards.push(card.clone());
+                    if zones.cards.len() > 16 {
+                        zones.cards.remove(0);
+                    }
+                }
                 blackletter_protocol::messages::MessageBody::Rejected { op_id, kind, reason } => {
                     // The cockpit's rejection toast (DM layer 1): the
                     // player window never sees rejections for commands
@@ -482,6 +491,11 @@ pub struct ZoneMirror {
     /// ignores the prompt (the save was made). Newest last; the
     /// banner shows the head.
     pub prompts: Vec<ConcPrompt>,
+    /// The newest resolved RollCards (the actor is the authority;
+    /// this mirror feeds the reaction menu's "react to this roll"
+    /// path). Bounded to the newest 16 — reaction windows are
+    /// immediate.
+    pub cards: Vec<blackletter_protocol::rolls::RollCard>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

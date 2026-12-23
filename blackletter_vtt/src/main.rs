@@ -30,6 +30,7 @@ mod mapload;
 mod mirror;
 mod overlay;
 mod player_window;
+mod rolls;
 mod session;
 mod theme;
 mod zones;
@@ -94,7 +95,7 @@ fn main() {
         }
     };
     let session =
-        session::LocalSession::spawn(campaign_dir, corpus).expect("local session actor starts");
+        session::LocalSession::spawn(campaign_dir, corpus.clone()).expect("local session actor starts");
     // Frame-rate toggle: default is the battery-friendly 60Hz focused
     // cap; `--uncapped` (or BLACKLETTER_UNCAPPED=1) restores the
     // uncapped Continuous loop. The niri offscreen throttle is owned
@@ -170,6 +171,8 @@ fn main() {
         .insert_resource(mapload::TableMap::sketch())
         .insert_resource(fog::FogDirty::default())
         .insert_resource(zones::ZoneState::default())
+        .insert_resource(rolls::ReactionMenu::default())
+        .insert_resource(rolls::CorpusRes(corpus))
         .insert_resource(mirror::ZoneMirror::default())
         .insert_resource(mirror::ZoneMaterials::default())
         // The player window is opt-in (tray button), so startup
@@ -194,6 +197,8 @@ fn main() {
         .add_observer(chrome::on_init_row_activate)
         // Draft tray brush buttons -> brush selection.
         .add_observer(chrome::on_brush_button)
+        // Reaction-menu buttons -> ResolveReaction against the newest card.
+        .add_observer(rolls::on_reaction_button)
         // load_map first: it resizes the fog before spawn_fog builds
         // the texture/quad from FogState.
         .add_systems(Startup, (mapload::load_map, fog::spawn_fog).chain())
@@ -206,26 +211,34 @@ fn main() {
             (
                 (
                     (
-                        input::mode_keys,
-                        input::mode_switch_cleanup,
-                        input::turn_anchor,
-                        draft::draft_input,
-                        draft::draw_draft_ghost,
-                        draft::sync_draft_texture,
-                        mirror::sync_tokens,
-                        mirror::apply_outcomes,
-                        mirror::ping_visuals,
-                        input::undo_and_pull,
-                        input::ping_key,
-                        input::light_key,
-                        input::hover_preview,
-                        input::click_actions,
-                        input::draw_preview,
-                        zones::zone_keys,
-                        zones::end_zone_key,
-                        zones::concentration_keys,
-                        zones::draw_zone_ghost,
-                        overlay::draw_selection,
+                        (
+                            input::mode_keys,
+                            input::mode_switch_cleanup,
+                            input::turn_anchor,
+                            draft::draft_input,
+                            draft::draw_draft_ghost,
+                            draft::sync_draft_texture,
+                            mirror::sync_tokens,
+                            mirror::apply_outcomes,
+                            mirror::ping_visuals,
+                            input::undo_and_pull,
+                            input::ping_key,
+                        )
+                            .chain(),
+                        (
+                            input::light_key,
+                            input::hover_preview,
+                            input::click_actions,
+                            input::draw_preview,
+                            zones::zone_keys,
+                            zones::end_zone_key,
+                            zones::concentration_keys,
+                            rolls::roll_key,
+                            rolls::reaction_menu_key,
+                            zones::draw_zone_ghost,
+                            overlay::draw_selection,
+                        )
+                            .chain(),
                     )
                         .chain(),
                     (
@@ -234,6 +247,7 @@ fn main() {
                         fog::reveal_keys,
                         fog::sight_toggle_key,
                         zones::conc_banner,
+                        rolls::reaction_menu,
                     )
                         .chain(),
                 )

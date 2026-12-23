@@ -734,6 +734,8 @@ fn tray_keys(mode: InputMode) -> &'static [&'static str] {
             "z zone",
             "q end zone",
             "n round",
+            "r roll",
+            "x react",
             "f fog",
             "v sight",
             "x ping",

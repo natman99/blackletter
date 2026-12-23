@@ -168,6 +168,7 @@ pub fn readout_pill(
     cams: Query<(&Transform, &Projection)>,
     preview: Res<MovePreview>,
     selection: Res<Selection>,
+    mirror: Res<crate::mirror::ZoneMirror>,
     tokens: Query<(&TokenView, &Transform)>,
     fog: Res<crate::fog::FogState>,
     map: Res<crate::mapload::TableMap>,
@@ -176,7 +177,6 @@ pub fn readout_pill(
     table_cams: Res<TableCameras>,
     mut commands: Commands,
     mut pills: Query<(Entity, &ReadoutPill, &mut Node)>,
-    texts: Query<(), With<ReadoutText>>,
     pill_children: Query<&Children, With<ReadoutPill>>,
     // (window entity, label) last shown, per pill slot.
     mut shown: Local<HashMap<Entity, (String, Entity)>>,
@@ -288,6 +288,16 @@ pub fn readout_pill(
                     view.label, view.hp_current, view.hp_max
                 ));
             }
+            // Newest roll card (the DM's dice readout: the result the
+            // actor rolled, so reaction windows are visible without
+            // opening the menu).
+            if let Some(card) = mirror.cards.last() {
+                label.push_str(&format!(
+                    " \u{b7} {} {}",
+                    card.spec.label,
+                    card.total.map(|t| t.to_string()).unwrap_or_else(|| "…".into())
+                ));
+            }
         } else {
             // Player infosec: coords only over explored cells; no
             // DM hover state. Selection is DM-side state in this
@@ -319,11 +329,12 @@ pub fn readout_pill(
                 // Text children, spawn the new runs (0.20 colors
                 // per Text node, so an amber LoS warning is its own
                 // sibling run).
+                // The pill's only children are its Text runs (the
+                // pill node itself carries the background), so all
+                // children go.
                 if let Ok(children) = pill_children.get(e) {
                     for child in children.iter() {
-                        if texts.get(child).is_ok() {
-                            commands.entity(child).despawn();
-                        }
+                        commands.entity(child).despawn();
                     }
                 }
                 for (txt, color) in pill_runs(&label, &sections, p) {
