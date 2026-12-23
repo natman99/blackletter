@@ -319,27 +319,37 @@ pub fn draft_input(
         changed.0 = true;
     }
 
-    // Brush selection.
+    // Brush selection. Every branch sets the change flag: the ghost
+    // quads and the brush pill rebuild only when DraftChanged is
+    // raised, so switching brushes with a stationary cursor used to
+    // leave the pill reading the OLD brush (and the ghost the old
+    // shape) until the mouse moved.
     if keys.just_pressed(KeyCode::KeyR) {
         draft.brush = Brush::Room;
         draft.poly.clear();
+        changed.0 = true;
     }
     if keys.just_pressed(KeyCode::KeyC) {
         draft.brush = Brush::Corridor;
         draft.poly.clear();
+        changed.0 = true;
     }
     if keys.just_pressed(KeyCode::KeyP) {
         draft.brush = Brush::Polygon;
+        changed.0 = true;
     }
     if keys.just_pressed(KeyCode::KeyD) {
         draft.brush = Brush::Door;
         draft.poly.clear();
+        changed.0 = true;
     }
     if keys.just_pressed(KeyCode::BracketLeft) {
         draft.width_cells = (draft.width_cells - 1).max(1);
+        changed.0 = true;
     }
     if keys.just_pressed(KeyCode::BracketRight) {
         draft.width_cells = (draft.width_cells + 1).min(6);
+        changed.0 = true;
     }
     if keys.just_pressed(KeyCode::KeyU) {
         draft.undo_last();
