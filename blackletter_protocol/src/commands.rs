@@ -68,6 +68,14 @@ pub enum CommandPayload {
     EndZone {
         zone: ZoneId,
     },
+    // --- token light (plan v2.1 "one-key token light toggle") ---
+    /// Set the token's light radii in feet, (bright, dim); `None`
+    /// extinguishes. The actor validates the range and answers with
+    /// a `TokenLight` body so every viewer's mirror updates.
+    SetTokenLight {
+        token: crate::ids::TokenId,
+        radii_ft: Option<(u16, u16)>,
+    },
     // --- chat/whispers (language-gating and PublicScreen exclusion
     // are projection-side; the command just records intent) ---
     Say {
@@ -113,6 +121,11 @@ pub struct TokenSnapshot {
     pub concentrating: bool,
     pub exhaustion: u8,
     pub death_saves: (u8, u8),
+    /// Light radii (bright, dim) in feet; `None` = unlit.
+    /// `serde(default)`: WAL snapshots predating the field replay
+    /// as unlit rather than failing.
+    #[serde(default)]
+    pub light: Option<(u16, u16)>,
 }
 
 /// Zone geometry: circles/squares in grid cells, centered or anchored.
@@ -163,6 +176,7 @@ mod tests {
             "end-zone",
             "say",
             "undo",
+            "set-token-light",
             "undo-state",
             "ping",
         ];
@@ -194,6 +208,7 @@ mod tests {
             CommandPayload::EndZone { zone: ZoneId::new_v4() },
             CommandPayload::Say { text: "hi".into(), whisper_to: vec![] },
             CommandPayload::Undo {},
+            CommandPayload::SetTokenLight { token: TokenId::new_v4(), radii_ft: Some((20, 20)) },
             CommandPayload::UndoState {
                 token: TokenId::new_v4(),
                 prev: Box::new(crate::commands::TokenSnapshot {
@@ -207,6 +222,7 @@ mod tests {
                     concentrating: false,
                     exhaustion: 0,
                     death_saves: (0, 0),
+                    light: None,
                 }),
             },
             CommandPayload::Ping { cell: (3, 4) },

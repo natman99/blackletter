@@ -65,6 +65,11 @@ pub struct Token {
     pub concentrating: bool,
     pub exhaustion: u8,
     pub death_saves: (u8, u8), // successes, failures
+    /// Light radii in feet, (bright, dim) per the SRD's two-radius
+    /// light rule; `None` = unlit. `serde(default)`: WAL/snapshot
+    /// data predating the field deserializes as unlit.
+    #[serde(default)]
+    pub light: Option<(u16, u16)>,
     pub combat_revision: u64,
     /// The sheet this token mirrors (server-side; projection uses it
     /// for own-token Full views and reaction queries).
@@ -89,6 +94,7 @@ impl Token {
             concentrating: self.concentrating,
             exhaustion: self.exhaustion,
             death_saves: self.death_saves,
+            light: self.light,
         }
     }
 
@@ -105,6 +111,7 @@ impl Token {
         self.concentrating = s.concentrating;
         self.exhaustion = s.exhaustion;
         self.death_saves = s.death_saves;
+        self.light = s.light;
         self.combat_revision += 1;
     }
 }
@@ -255,6 +262,7 @@ mod tests {
             concentrating: true,
             exhaustion: 0,
             death_saves: (0, 0),
+            light: None,
             combat_revision: 0,
             sheet: None,
         }

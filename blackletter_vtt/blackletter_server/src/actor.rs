@@ -125,6 +125,10 @@ impl TableActor {
                 let enc = self.find_token_encounter(*token);
                 (enc, Some(*token))
             }
+            CommandPayload::SetTokenLight { token, .. } => {
+                let enc = self.find_token_encounter(*token);
+                (enc, Some(*token))
+            }
             // Undo/Ping are table-wide: resolve to any encounter is
             // wrong; they bypass the token-subject path.
             CommandPayload::Undo {} | CommandPayload::Ping { .. } => (None, None),
@@ -278,6 +282,17 @@ impl TableActor {
                     }
                 }
             }
+            CommandPayload::SetTokenLight { token, radii_ft } => {
+                // SRD light is in feet; clamp to a sane table range
+                // rather than trusting the client's numbers.
+                let clamped = radii_ft.map(|(b, d)| (b.min(300), d.min(600)));
+                let t = enc.token_mut(*token).expect("found above");
+                t.light = clamped;
+                vec![
+                    MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                    MessageBody::TokenLight { token: *token, radii_ft: clamped },
+                ]
+            }
             CommandPayload::MoveToken { token, to } => {
                 let (from, ok) = {
                     let t = enc.token(*token).expect("found above");
@@ -359,6 +374,18 @@ impl TableActor {
                         }
                     }
                 }
+                CommandPayload::SetTokenLight { token, radii_ft } => {
+                    for enc in self.world.encounters.values_mut() {
+                        if let Some(t) = enc.token_mut(*token) {
+                            // Same clamp as the live path (the log
+                            // stores the client's numbers; the apply
+                            // normalizes them identically).
+                            t.light = radii_ft.map(|(b, d)| (b.min(300), d.min(600)));
+                            applied += 1;
+                            break;
+                        }
+                    }
+                }
                 CommandPayload::UndoState { token, prev } => {
                     for enc in self.world.encounters.values_mut() {
                         if let Some(t) = enc.token_mut(*token) {
@@ -410,6 +437,7 @@ mod tests {
             concentrating: false,
             exhaustion: 0,
             death_saves: (0, 0),
+            light: None,
             combat_revision: 0,
             sheet: None,
         };
@@ -500,6 +528,7 @@ mod tests {
                 concentrating: false,
                 exhaustion: 0,
                 death_saves: (0, 0),
+                light: None,
                 combat_revision: 0,
                 sheet: None,
             });
@@ -530,6 +559,7 @@ mod tests {
             concentrating: false,
             exhaustion: 0,
             death_saves: (0, 0),
+            light: None,
             combat_revision: 0,
             sheet: None,
         });
@@ -597,11 +627,82 @@ mod tests {
             faction: blackletter_table::state::Faction::Hostile,
             hp_current: 10, hp_max: 10, temp_hp: 0, decoy_hp: None,
             slots: vec![], conditions: vec![], concentrating: false,
-            exhaustion: 0, death_saves: (0, 0), combat_revision: 0, sheet: None,
+            exhaustion: 0, death_saves: (0, 0), light: None, combat_revision: 0, sheet: None,
         });
         a2.replay().unwrap();
         assert_eq!(a2.world.encounters[&enc].token(token).unwrap().pos, blackletter_table::grid::Pos(0, 0),
             "replay: move then restore lands the live state");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn light_apply_undo_and_replay_round_trip() {
+        let (mut a, dir) = actor("light");
+        let enc = EncounterId::new_v4();
+        let token = {
+            let t = Token {
+                id: blackletter_protocol::ids::TokenId::new_v4(),
+                encounter: enc,
+                label: "T".into(),
+                pos: blackletter_table::grid::Pos(0, 0),
+                faction: blackletter_table::state::Faction::Party,
+                hp_current: 10, hp_max: 10, temp_hp: 0, decoy_hp: None,
+                slots: vec![], conditions: vec![], concentrating: false,
+                exhaustion: 0, death_saves: (0, 0), light: None, combat_revision: 0, sheet: None,
+            };
+            let id = t.id;
+            a.world.encounters.entry(enc).or_default().tokens.push(t);
+            id
+        };
+        // Light it (torch: bright 0, dim 20).
+        let out = a.handle(
+            blackletter_protocol::ids::SessionId::new_v4(),
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                payload: CommandPayload::SetTokenLight { token, radii_ft: Some((0, 20)) },
+            },
+        );
+        assert!(matches!(out, Outcome::Applied { .. }));
+        assert_eq!(a.world.encounters[&enc].token(token).unwrap().light, Some((0, 20)));
+        // Out-of-range radii clamp rather than trusting the client.
+        a.handle(
+            blackletter_protocol::ids::SessionId::new_v4(),
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                payload: CommandPayload::SetTokenLight { token, radii_ft: Some((9999, 9999)) },
+            },
+        );
+        assert_eq!(a.world.encounters[&enc].token(token).unwrap().light, Some((300, 600)));
+        // Undo (light rides the token snapshot).
+        a.handle(
+            blackletter_protocol::ids::SessionId::new_v4(),
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                payload: CommandPayload::Undo {},
+            },
+        );
+        assert_eq!(a.world.encounters[&enc].token(token).unwrap().light, Some((0, 20)));
+        // Replay onto a fresh unlit token: both sets replay, the
+        // final state matches the live run.
+        let conn = wal::open(&dir.join("events.db")).unwrap();
+        let mut a2 = TableActor::new(conn, 8);
+        a2.world.encounters.entry(enc).or_default().tokens.push(Token {
+            id: token, encounter: enc, label: "T".into(),
+            pos: blackletter_table::grid::Pos(0, 0),
+            faction: blackletter_table::state::Faction::Party,
+            hp_current: 10, hp_max: 10, temp_hp: 0, decoy_hp: None,
+            slots: vec![], conditions: vec![], concentrating: false,
+            exhaustion: 0, death_saves: (0, 0), light: None, combat_revision: 0, sheet: None,
+        });
+        a2.replay().unwrap();
+        assert_eq!(a2.world.encounters[&enc].token(token).unwrap().light, Some((0, 20)),
+            "replay: light + clamp + undo land the live state");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

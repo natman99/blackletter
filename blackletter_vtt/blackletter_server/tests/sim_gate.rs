@@ -64,6 +64,7 @@ fn seed_actor(dir: &PathBuf, n_tokens: usize, decoy: bool) -> (TableActor, Encou
             concentrating: true,
             exhaustion: 0,
             death_saves: (0, 0),
+            light: None,
             combat_revision: 0,
             sheet: None,
         };
@@ -229,6 +230,7 @@ proptest! {
                 slots: vec![(1, 4), (2, 3)],
                 concentrating: true,
                 death_saves: (0, 0),
+                light: None,
                 ..t.clone()
             });
         }

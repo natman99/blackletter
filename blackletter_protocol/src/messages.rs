@@ -63,6 +63,13 @@ pub enum MessageBody {
         from: (i32, i32),
         to: (i32, i32),
     },
+    /// Token light radii changed (bright, dim) in feet; `None` =
+    /// extinguished. Broadcast to every viewer allowed to see the
+    /// token (light is observable — a lit torch is not a secret).
+    TokenLight {
+        token: TokenId,
+        radii_ft: Option<(u16, u16)>,
+    },
     TokenRemoved {
         token: TokenId,
     },

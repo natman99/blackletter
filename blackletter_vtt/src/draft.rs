@@ -569,29 +569,6 @@ pub fn draft_input(
                 changed.0 = true;
             }
         }
-        Brush::Zone => {
-            // Drag a rectangle of difficult terrain; Alt-drag
-            // erases. Zones never touch the carver (no SDF bake).
-            if buttons.just_pressed(MouseButton::Left) {
-                draft.drag = Some(Drag { start: hover, subtract });
-            } else if draft.drag.is_some() && buttons.just_released(MouseButton::Left) {
-                let drag_state = draft.drag.take().expect("checked above");
-                let cells = rect_cells(drag_state.start, hover);
-                draft.commit_zones(|z| {
-                    if drag_state.subtract {
-                        z.retain(|p| !cells.contains(p));
-                    } else {
-                        for p in cells {
-                            if !z.contains(&p) {
-                                z.push(p);
-                            }
-                        }
-                    }
-                });
-                fold_into_table(&mut map, &mut draft);
-                changed.0 = true;
-            }
-        }
         Brush::Polygon => {
             if buttons.just_pressed(MouseButton::Left) {
                 draft.poly.push(hover);

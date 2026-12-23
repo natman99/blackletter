@@ -136,6 +136,7 @@ pub fn seed_snapshot(
         concentrating: conc,
         exhaustion: 0,
         death_saves: (0, 0),
+        light: None,
         combat_revision: 0,
         sheet: None,
     };
