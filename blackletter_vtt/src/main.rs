@@ -20,6 +20,7 @@ use bevy::{
 };
 
 mod cam;
+mod config;
 mod chrome;
 mod draft;
 mod fog;
@@ -79,6 +80,7 @@ fn player_layers() -> RenderLayers {
 
 fn main() {
     let campaign_dir = std::path::Path::new("scratch/vtt-local");
+    let cfg = config::TableConfig::discover();
     let session =
         session::LocalSession::spawn(campaign_dir).expect("local session actor starts");
     App::new()
@@ -99,7 +101,16 @@ fn main() {
                 std::time::Duration::from_secs_f64(1.0 / 10.0),
             ),
         })
-        .add_plugins(DefaultPlugins)
+        // Asset root pinned to the crate's assets/ dir (fonts, icon
+        // PNGs): the default is CWD-relative, and the run script's
+        // CWD is not guaranteed (the binary lives in target/debug).
+        .add_plugins(DefaultPlugins.set(bevy::asset::AssetPlugin {
+            file_path: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("assets")
+                .to_string_lossy()
+                .into_owned(),
+            ..default()
+        }))
         .add_plugins(bevy::sprite_render::Material2dPlugin::<fog::FogMaterial>::default())
         .add_plugins(bevy::sprite_render::Material2dPlugin::<fog::FogDmMaterial>::default())
         .add_plugins(bevy::sprite_render::Material2dPlugin::<grade::BackdropMaterial>::default())
@@ -108,8 +119,14 @@ fn main() {
         .add_plugins(GradeShaderPlugin)
         .add_plugins(DraftShaderPlugin)
         .insert_resource(session)
-        .insert_resource(theme::ActiveTheme::default())
+        .insert_resource(cfg.clone())
+        .insert_resource(theme::ActiveTheme::from_name(&cfg.theme))
         .insert_resource(theme::ThemeChanged::default())
+        // The void outside the map is the theme's `bg` (plan §2.2:
+        // solid bg outside the dungeon). `t` re-pushes it.
+        .insert_resource(bevy::camera::ClearColor(chrome::col(
+            theme::ActiveTheme::from_name(&cfg.theme).palette.bg,
+        )))
         .insert_resource(grade::GradeState::from_env())
         .insert_resource(session::LocalTable {
             encounter: blackletter_protocol::ids::EncounterId::new_v4(),
@@ -121,6 +138,7 @@ fn main() {
         .insert_resource(input::Selection::default())
         .insert_resource(input::MovePreview::default())
         .insert_resource(input::PreviewChanged::default())
+        .insert_resource(chrome::InspectorOpen::default())
         .insert_resource(draft::DraftState::default())
         .insert_resource(draft::DraftChanged::default())
         .insert_resource(fog::FogState::new_all_fogged())
@@ -129,8 +147,12 @@ fn main() {
         // The player window is opt-in (tray button), so startup
         // spawns only the DM cockpit window + camera.
         .add_systems(Startup, spawn_table)
-        // Chrome needs TableCameras from spawn_table.
-        .add_systems(Startup, chrome::spawn_chrome.after(spawn_table))
+        .add_systems(Startup, theme::load_fonts)
+        // Chrome needs TableCameras from spawn_table (and the fonts).
+        .add_systems(
+            Startup,
+            chrome::spawn_chrome.after(spawn_table).after(theme::load_fonts),
+        )
         // A closed window despawns its Window component (winit's
         // despawn_windows runs in Last); a camera still targeting the
         // dead entity panics the renderer's extractor. Drop those
@@ -138,6 +160,10 @@ fn main() {
         .add_systems(Update, cleanup_dead_cameras)
         // The tray button's Activate -> player window.
         .add_observer(player_window::on_player_button)
+        // The top bar's panel-toggle button -> the inspector drawer.
+        .add_observer(chrome::on_panel_toggle)
+        // Initiative-rail row clicks select their token.
+        .add_observer(chrome::on_init_row_activate)
         // load_map first: it resizes the fog before spawn_fog builds
         // the texture/quad from FogState.
         .add_systems(Startup, (mapload::load_map, fog::spawn_fog).chain())
@@ -173,6 +199,9 @@ fn main() {
                     theme::theme_cycle,
                     chrome::retheme_chrome,
                     chrome::sync_tray,
+                    chrome::inspector_key,
+                    chrome::sync_init_rail,
+                    chrome::sync_inspector,
                     cam::camera_input,
                     cam::apply_camera,
                     player_window::sync_player_cam,
