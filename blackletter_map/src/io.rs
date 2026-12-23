@@ -359,11 +359,22 @@ pub struct ExportMap<'a> {
     pub polylines: &'a [Vec<[f64; 2]>],
     pub doors: &'a [([f64; 2], [f64; 2])],
     pub lights: &'a [LightSource],
+    /// Semantic zones (world-frame CELLS, y up — our extension
+    /// block, not the community schema; the importer reads them
+    /// back without a flip). `kind` is e.g. "difficult_terrain".
+    pub zones: &'a [BlZoneOut],
     /// Backdrop filename ("" for none — a pure drafted map).
     pub image: &'a str,
     pub cells_x: i32,
     pub cells_y: i32,
     pub ppi: f64,
+}
+
+/// One exported zone: kind + world cells (see `ExportMap::zones`).
+#[derive(Debug, Clone)]
+pub struct BlZoneOut {
+    pub kind: String,
+    pub cells: Vec<[i32; 2]>,
 }
 
 /// Export-side mirror of the import y-flip: world-frame grid pixels
@@ -428,11 +439,25 @@ pub fn to_uvtt(m: &ExportMap) -> String {
     objects.insert("wall".into(), Value::Array(wall_objs));
     objects.insert("door".into(), Value::Array(door_objs));
     objects.insert("light".into(), Value::Array(light_objs));
+    // Our extension block: zones in WORLD cells (no flip) — the
+    // community schema ignores unknown keys, and our importer reads
+    // these back (see BlZone).
+    let zones: Vec<Value> = m
+        .zones
+        .iter()
+        .map(|z| {
+            json!({
+                "kind": z.kind,
+                "cells": z.cells.iter().map(|c| json!([c[0], c[1]])).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
     let doc = json!({
         "version": 2,
         "resolution": Value::Object(resolution),
         "objects": Value::Object(objects),
         "tokens": [],
+        "blackletter": { "zones": zones },
     });
     // preserve_order keeps the key order above (the community
     // reference docs list version/resolution/objects/tokens).
@@ -587,10 +612,15 @@ mod tests {
         let walls = vec![vec![[0.0, 0.0], [5.0, 0.0], [5.0, 5.0], [0.0, 5.0], [0.0, 0.0]]];
         let doors = vec![([2.0, 0.0], [3.0, 0.0])];
         let lights = vec![LightSource { at: Pos(1, 1), radius_ft: 30.0 }];
+        let zones = vec![BlZoneOut {
+            kind: "difficult_terrain".into(),
+            cells: vec![[2, 2], [3, 2]],
+        }];
         let m = ExportMap {
             polylines: &walls,
             doors: &doors,
             lights: &lights,
+            zones: &zones,
             image: "art.png",
             cells_x: 5,
             cells_y: 5,
@@ -606,6 +636,8 @@ mod tests {
         assert!(!back.blocked.contains(&Pos(2, 2)), "interior stays open");
         assert_eq!(back.portals.len(), 1);
         assert_eq!(back.lights[0].radius_ft, 30.0);
+        // The extension block round-trips: world cells, no flip.
+        assert_eq!(back.difficult, vec![Pos(2, 2), Pos(3, 2)]);
     }
 
     #[test]
@@ -617,6 +649,7 @@ mod tests {
             polylines: &walls,
             doors: &doors,
             lights: &lights,
+            zones: &[],
             image: "",
             cells_x: 10,
             cells_y: 10,
