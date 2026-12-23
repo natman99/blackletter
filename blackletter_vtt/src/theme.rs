@@ -42,6 +42,7 @@ pub fn theme_cycle(
     mut dm_fog_materials: ResMut<Assets<crate::fog::FogDmMaterial>>,
     mut draft_materials: ResMut<Assets<crate::draft::DraftMaterial>>,
     draft_baker: Res<crate::draft::DraftBaker>,
+    mut changed_clear: ResMut<bevy::camera::ClearColor>,
     mut changed: ResMut<ThemeChanged>,
     backdrops: Query<&MeshMaterial2d<BackdropMaterial>>,
     fogs: Query<&MeshMaterial2d<crate::fog::FogMaterial>>,
@@ -76,13 +77,23 @@ pub fn theme_cycle(
             m.accent = accent;
         }
     }
-    // Draft quad: wall/dot/hairline follow the theme.
+    // Draft quad: wall/floor/hairline follow the theme.
     if let Some(mut m) = draft_materials.get_mut(&draft_baker.material) {
-        m.wall_color = rgb_vec4(theme.palette.text, 1.0);
-        m.dot_color = rgb_vec4(theme.palette.accent, 0.35);
-        m.accent = rgb_vec4(theme.palette.accent, 1.0);
+        let pal = &theme.palette;
+        let mt = &theme.map_tokens;
+        m.wall_top = rgb_vec4(mt.wall_light, 1.0);
+        m.wall_bevel = rgb_vec4(mt.wall_dark, 1.0);
+        m.hairline = rgb_vec4(pal.text_dim, 1.0);
+        m.floor_fill = rgb_vec4(mt.room_fill, 1.0);
+        m.dot_color = rgb_vec4(pal.border, 0.4);
     }
     bevy::log::info!("theme: {}", theme.name);
+    // The void outside the map follows the theme.
+    changed_clear.0 = Color::srgb(
+        f32::from(theme.palette.bg.0) / 255.0,
+        f32::from(theme.palette.bg.1) / 255.0,
+        f32::from(theme.palette.bg.2) / 255.0,
+    );
     // Chrome (rails/tray) re-reads the palette wholesale.
     changed.0 = true;
 }
