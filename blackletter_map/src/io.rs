@@ -115,7 +115,11 @@ fn parse_dd2vtt(v: &serde_json::Value) -> Result<ImportedMap, MapError> {
     }
     let cells_x = (doc.width / doc.ppi).ceil() as i32;
     let cells_y = (doc.height / doc.ppi).ceil() as i32;
-    let to_cell = |x: f64, y: f64| Pos((x / doc.ppi).floor() as i32, (y / doc.ppi).floor() as i32);
+    // Same y-flip as the uvtt path: dd2vtt pixel y=0 is the image
+    // top, world cell y grows upward.
+    let to_cell = |x: f64, y: f64| {
+        Pos((x / doc.ppi).floor() as i32, cells_y - 1 - (y / doc.ppi).floor() as i32)
+    };
 
     let mut blocked = Vec::new();
     for poly in &doc.walls {
@@ -217,9 +221,14 @@ fn parse_uvtt(v: &serde_json::Value) -> Result<ImportedMap, MapError> {
     // uvtt pixel coords are in grid pixels; if gridPixelSize is
     // absent, 1 unit = 1 cell is the community convention.
     let ppi = if doc.resolution.ppi > 0.0 { doc.resolution.ppi } else { 1.0 };
-    let to_cell = |x: f64, y: f64| Pos((x / ppi).floor() as i32, (y / ppi).floor() as i32);
     let cells_x = doc.resolution.cells_x.max(1);
     let cells_y = doc.resolution.cells_y.max(1);
+    // uvtt pixel y=0 is the TOP of the image (Foundry convention);
+    // world cell y grows UPWARD, and the backdrop quad renders the
+    // image's top row at the top of the world. Flip y on import or
+    // every wall lands mirrored against the art it belongs to.
+    let to_cell =
+        |x: f64, y: f64| Pos((x / ppi).floor() as i32, cells_y - 1 - (y / ppi).floor() as i32);
 
     let mut blocked = Vec::new();
     for w in doc.objects.walls.iter().chain(doc.objects.doors.iter()) {
@@ -316,6 +325,17 @@ pub struct ExportMap<'a> {
     pub ppi: f64,
 }
 
+/// Export-side mirror of the import y-flip: world-frame grid pixels
+/// (y up, cell c covers [c*ppi, (c+1)*ppi)) -> Foundry frame (y
+/// down). Flips the cell index and preserves the offset within the
+/// cell, so cell-boundary geometry lands on the exact mirror cell.
+#[must_use]
+pub fn flip_y(y: f64, cells_y: i32, ppi: f64) -> f64 {
+    let c = (y / ppi).floor() as i64;
+    let off = y - c as f64 * ppi;
+    (i64::from(cells_y) - 1 - c) as f64 * ppi + off
+}
+
 /// Render a `.uvtt` (Universal VTT) document. `.df2vtt` is the same
 /// contract under DungeonFog's filename; `.dd2vtt` gets its own
 /// writer below since its wall encoding is polyline-of-points rather
@@ -327,12 +347,22 @@ pub fn to_uvtt(m: &ExportMap) -> String {
         .polylines
         .iter()
         .flat_map(|poly| poly.windows(2))
-        .map(|seg| json!({"x1": seg[0][0], "y1": seg[0][1], "x2": seg[1][0], "y2": seg[1][1]}))
+        .map(|seg| {
+            json!({
+                "x1": seg[0][0], "y1": flip_y(seg[0][1], m.cells_y, m.ppi),
+                "x2": seg[1][0], "y2": flip_y(seg[1][1], m.cells_y, m.ppi),
+            })
+        })
         .collect();
     let door_objs: Vec<Value> = m
         .doors
         .iter()
-        .map(|(a, b)| json!({"x1": a[0], "y1": a[1], "x2": b[0], "y2": b[1]}))
+        .map(|(a, b)| {
+            json!({
+                "x1": a[0], "y1": flip_y(a[1], m.cells_y, m.ppi),
+                "x2": b[0], "y2": flip_y(b[1], m.cells_y, m.ppi),
+            })
+        })
         .collect();
     let light_objs: Vec<Value> = m
         .lights
@@ -340,7 +370,7 @@ pub fn to_uvtt(m: &ExportMap) -> String {
         .map(|l| {
             json!({
                 "x": (f64::from(l.at.0) + 0.5) * m.ppi,
-                "y": (f64::from(l.at.1) + 0.5) * m.ppi,
+                "y": flip_y((f64::from(l.at.1) + 0.5) * m.ppi, m.cells_y, m.ppi),
                 "range": l.radius_ft,
             })
         })
@@ -374,11 +404,16 @@ pub fn to_uvtt(m: &ExportMap) -> String {
 #[must_use]
 pub fn to_dd2vtt(m: &ExportMap) -> String {
     use serde_json::{json, Value};
-    let los: Vec<Vec<[f64; 2]>> = m.polylines.to_vec();
+    let fy = |y: f64| flip_y(y, m.cells_y, m.ppi);
+    let los: Vec<Vec<[f64; 2]>> = m
+        .polylines
+        .iter()
+        .map(|poly| poly.iter().map(|p| [p[0], fy(p[1])]).collect())
+        .collect();
     let portals: Vec<Vec<serde_json::Value>> = m
         .doors
         .iter()
-        .map(|(a, b)| vec![json!(a[0]), json!(a[1]), json!(b[0]), json!(b[1]), json!("door")])
+        .map(|(a, b)| vec![json!(a[0]), json!(fy(a[1])), json!(b[0]), json!(fy(b[1])), json!("door")])
         .collect();
     let lights: Vec<Value> = m
         .lights
@@ -424,13 +459,14 @@ mod tests {
         let m = parse(doc).unwrap();
         assert_eq!(m.format, MapFormat::Dd2vtt);
         assert_eq!((m.cells_x, m.cells_y, m.ppi), (10, 10, 10.0));
-        // Wall along y=0 from x=0..50 blocks cells (0..5, 0).
-        assert!(m.blocked.contains(&Pos(2, 0)) && m.blocked.contains(&Pos(5, 0)));
-        assert!(!m.blocked.contains(&Pos(2, 1)));
+        // Wall along image y=0 (the image TOP) blocks the top cell
+        // row: cells_y-1 = 9, not row 0 (the y-flip).
+        assert!(m.blocked.contains(&Pos(2, 9)) && m.blocked.contains(&Pos(5, 9)));
+        assert!(!m.blocked.contains(&Pos(2, 8)));
         assert_eq!(m.portals.len(), 1);
         assert_eq!(m.lights[0].radius_ft, 20.0);
         let cells = to_cells(&m);
-        assert!(cells[&Pos(2, 0)].blocked && !cells[&Pos(2, 1)].blocked);
+        assert!(cells[&Pos(2, 9)].blocked && !cells[&Pos(2, 8)].blocked);
     }
 
     #[test]
@@ -447,9 +483,33 @@ mod tests {
         }"#;
         let m = parse(doc).unwrap();
         assert_eq!(m.format, MapFormat::Uvtt);
-        assert!(m.blocked.contains(&Pos(2, 5)));
-        assert_eq!(m.portals, vec![(Pos(5, 5), Pos(6, 5))]);
+        // Image y=5 in a 20-row map mirrors to cell y=14 (the flip).
+        assert!(m.blocked.contains(&Pos(2, 14)));
+        assert_eq!(m.portals, vec![(Pos(5, 14), Pos(6, 14))]);
         assert_eq!(m.lights[0].radius_ft, 30.0);
+    }
+
+    #[test]
+    fn import_flips_y_so_walls_match_the_art() {
+        // The bug this pins: a wall drawn at the image's top edge
+        // (pixel y=0) must block the TOP cell row (cells_y-1), which
+        // is where the backdrop renders that edge. Unflipped, the
+        // blocked cells were mirrored against the art: invisible
+        // walls blocked walkable tiles and vice versa.
+        let doc = r#"{
+            "version": 2,
+            "resolution": {"gridType": "square", "gridCellsX": 4, "gridCellsY": 3,
+                           "gridPixelSize": 50, "map": "art.png"},
+            "objects": {
+                "wall": [{"x1": 0, "y1": 0, "x2": 200, "y2": 0}],
+                "light": [{"x": 25, "y": 25, "range": 5}]
+            }
+        }"#;
+        let m = parse(doc).unwrap();
+        assert!(m.blocked.contains(&Pos(1, 2)), "top-edge wall blocks the top row");
+        assert!(!m.blocked.contains(&Pos(1, 0)));
+        // Light at image (25,25) = cell (0,0) of the image = world cell (0, 2).
+        assert_eq!(m.lights[0].at, Pos(0, 2));
     }
 
     #[test]
