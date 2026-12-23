@@ -121,6 +121,17 @@ pub struct Encounter {
     pub id: EncounterId,
     pub tokens: Vec<Token>,
     pub zones: Vec<Zone>,
+    /// Round counter (2014 combat runs in rounds; the DM advances it
+    /// with `EncounterTurn`). `serde(default)`: WAL rows and snapshots
+    /// predating the field replay as round 0.
+    #[serde(default)]
+    pub round: u32,
+    /// EffectLink teardown groups (plan §3.3): a concentration anchor
+    /// binding zones (and future statuses) to one caster. Breaking
+    /// the anchor — failed save, `y`, expiry — tears down every
+    /// linked zone in one cascade.
+    #[serde(default)]
+    pub links: Vec<crate::zones::EffectLink>,
 }
 
 impl Default for Encounter {
@@ -129,6 +140,8 @@ impl Default for Encounter {
             id: EncounterId::new_v4(),
             tokens: Vec::new(),
             zones: Vec::new(),
+            round: 0,
+            links: Vec::new(),
         }
     }
 }
@@ -153,6 +166,61 @@ impl Encounter {
     pub fn remove_zone(&mut self, id: blackletter_protocol::ids::ZoneId) -> Option<Zone> {
         let at = self.zones.iter().position(|z| z.id == id)?;
         Some(self.zones.remove(at))
+    }
+
+    /// Tear down every EffectLink anchored to `caster`'s
+    /// concentration: the links go, and every zone referencing a
+    /// dead link goes with them (one-key teardown, plan §3.3).
+    /// Returns the removed zone ids for the broadcast.
+    pub fn break_concentration(
+        &mut self,
+        caster: TokenId,
+    ) -> Vec<blackletter_protocol::ids::ZoneId> {
+        use crate::zones::LinkAnchor;
+        let dead: Vec<_> = self
+            .links
+            .iter()
+            .filter(|l| matches!(&l.anchor, LinkAnchor::Concentration { caster: c } if *c == caster))
+            .map(|l| l.id)
+            .collect();
+        if dead.is_empty() {
+            return Vec::new();
+        }
+        self.links.retain(|l| !dead.contains(&l.id));
+        let gone: Vec<_> = self
+            .zones
+            .iter()
+            .filter(|z| z.link.is_some_and(|lk| dead.contains(&lk)))
+            .map(|z| z.id)
+            .collect();
+        self.zones.retain(|z| !(z.link.is_some_and(|lk| dead.contains(&lk))));
+        gone
+    }
+
+    /// Advance the round counter and age every timed zone by one
+    /// round; zones whose cap hits zero expire (and their links go).
+    /// Returns (new round, expired zone ids).
+    pub fn advance_round(&mut self) -> (u32, Vec<blackletter_protocol::ids::ZoneId>) {
+        self.round += 1;
+        let expired: Vec<_> = self
+            .zones
+            .iter()
+            .filter_map(|z| {
+                let left = z.rounds_left?;
+                (left - 1 <= 0).then_some((z.id, z.link))
+            })
+            .collect();
+        for z in self.zones.iter_mut() {
+            if let Some(left) = z.rounds_left {
+                z.rounds_left = Some(left - 1);
+            }
+        }
+        let ids: Vec<_> = expired.iter().map(|(id, _)| *id).collect();
+        self.zones.retain(|z| !ids.contains(&z.id));
+        for link in expired.iter().flat_map(|(_, l)| *l) {
+            self.links.retain(|l| l.id != link);
+        }
+        (self.round, ids)
     }
 
     /// Apply a semantic delta (the ONLY mutation path; the server

@@ -47,7 +47,7 @@ fn seed_actor(dir: &PathBuf, n_tokens: usize, decoy: bool) -> (TableActor, Encou
     let mut a = TableActor::new(conn, 64);
     let enc = EncounterId::new_v4();
     let mut ids = Vec::new();
-    let mut e = Encounter { id: enc, tokens: vec![], zones: vec![] };
+    let mut e = Encounter { id: enc, tokens: vec![], zones: vec![], ..Default::default() };
     for i in 0..n_tokens {
         let t = Token {
             id: TokenId::new_v4(),
@@ -219,7 +219,7 @@ proptest! {
         drop(a);
         let conn = wal::open(&dir.join("events.db")).unwrap();
         let mut a2 = TableActor::new(conn, 64);
-        let mut e = Encounter { id: enc, tokens: vec![], zones: vec![] };
+        let mut e = Encounter { id: enc, tokens: vec![], zones: vec![], ..Default::default() };
         for t in before.iter() {
             e.tokens.push(Token {
                 hp_current: 30,

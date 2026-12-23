@@ -11,6 +11,7 @@
 use std::collections::VecDeque;
 
 use blackletter_protocol::commands::{ClientCommand, CommandPayload};
+use blackletter_protocol::deltas::SheetDelta;
 use blackletter_protocol::ids::{OpId, SessionId, TokenId};
 use blackletter_protocol::messages::{MessageBody, RejectKind};
 use blackletter_table::state::Encounter;
@@ -181,6 +182,7 @@ impl TableActor {
             }
             CommandPayload::PlaceZone { encounter, .. } => (Some(*encounter), None),
             CommandPayload::EndZone { zone } => (self.find_zone_encounter(*zone), None),
+            CommandPayload::EncounterTurn { encounter } => (Some(*encounter), None),
             // Undo/Ping are table-wide: resolve to any encounter is
             // wrong; they bypass the token-subject path.
             CommandPayload::Undo {} | CommandPayload::Ping { .. } => (None, None),
@@ -320,8 +322,51 @@ impl TableActor {
                 ]
             }
             CommandPayload::ApplySheetDelta { token, delta } => {
+                // Damage is the NEGATIVE amount (apply_delta's
+                // convention: -7 deals 7). Concentration holders get
+                // the 2014 PHB prompt on damage: DC 10 or half the
+                // damage, whichever is higher.
+                let dmg = match delta {
+                    SheetDelta::AdjustHp { amount, .. } if *amount < 0 => -*amount,
+                    _ => 0,
+                };
+                let broke = matches!(delta, SheetDelta::BreakConcentration);
                 match enc.apply_delta(*token, delta) {
-                    Some(_rev) => vec![MessageBody::Applied { op_id: cmd.op_id, duplicate: false }],
+                    Some(_rev) => {
+                        let mut bodies = vec![MessageBody::Applied {
+                            op_id: cmd.op_id,
+                            duplicate: false,
+                        }];
+                        if broke {
+                            let gone = enc.break_concentration(*token);
+                            bodies.push(MessageBody::ConcentrationBroken {
+                                caster: *token,
+                                zones: gone,
+                            });
+                        } else if dmg > 0 {
+                            let prompt = enc
+                                .token(*token)
+                                .filter(|t| t.concentrating)
+                                .filter(|_| {
+                                    // Only prompt when a link actually
+                                    // hangs on this caster — a
+                                    // concentration with nothing bound
+                                    // has no teardown to warn about.
+                                    use blackletter_table::zones::LinkAnchor;
+                                    enc.links.iter().any(|l| {
+                                        matches!(&l.anchor, LinkAnchor::Concentration { caster: c } if *c == *token)
+                                    })
+                                })
+                                .map(|_| (10u8).max((dmg as i64 / 2).min(255) as u8));
+                            if let Some(dc) = prompt {
+                                bodies.push(MessageBody::ConcentrationPrompt {
+                                    caster: *token,
+                                    dc,
+                                });
+                            }
+                        }
+                        bodies
+                    }
                     None => {
                         // The WAL row exists but the token vanished
                         // between find and apply — impossible in the
@@ -368,7 +413,7 @@ impl TableActor {
                     };
                 }
             }
-            CommandPayload::PlaceZone { encounter: _, zone, spell_index, shape } => {
+            CommandPayload::PlaceZone { encounter: _, zone, spell_index, shape, caster } => {
                 // Tags are resolved SERVER-side from the corpus row
                 // (the client sends a slug, never tags — authored
                 // semantics can't be client-forged). Same helper WAL
@@ -379,6 +424,24 @@ impl TableActor {
                         reason: format!("zone {zone} already on the table"),
                     };
                 }
+                // A caster must exist in this encounter for the
+                // concentration link (a forged slug-token pair would
+                // strand the teardown anchor).
+                let link = match caster {
+                    Some(c) if enc.token(*c).is_some() => {
+                        let id = blackletter_protocol::ids::EffectLinkId::new_v4();
+                        enc.links.push(blackletter_table::zones::EffectLink {
+                            id,
+                            anchor: blackletter_table::zones::LinkAnchor::Concentration {
+                                caster: *c,
+                            },
+                            zones: vec![*zone],
+                            statuses: vec![],
+                        });
+                        Some(id)
+                    }
+                    _ => None,
+                };
                 let (label, tags, rounds_left, slug) = zone_row(&self.corpus, spell_index);
                 // Clamp shape sizes to a sane table range rather than
                 // trusting client numbers (same discipline as light).
@@ -391,7 +454,7 @@ impl TableActor {
                     shape: shape.clone(),
                     tags: tags.clone(),
                     rounds_left,
-                    link: None,
+                    link,
                 });
                 let tag_names = tags.iter().map(|t| t.to_string()).collect();
                 vec![
@@ -412,10 +475,47 @@ impl TableActor {
                         reason: format!("no zone {zone} on the table"),
                     };
                 };
+                // An explicitly ended zone also drops its link row
+                // (the anchor may still hold other zones).
+                if let Some(lk) = z.link {
+                    enc.links.retain(|l| l.id != lk);
+                }
                 vec![
                     MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
                     MessageBody::ZoneEnded { zone: z.id },
                 ]
+            }
+            CommandPayload::EncounterTurn { .. } => {
+                // Anchors before the tick: casters whose every linked
+                // zone expired lose the anchor too (their concentration
+                // has nothing left to hold), and viewers clear chips.
+                let anchors_before: Vec<_> = enc
+                    .links
+                    .iter()
+                    .filter_map(|l| match &l.anchor {
+                        blackletter_table::zones::LinkAnchor::Concentration { caster } =>
+                            Some(*caster),
+                        _ => None,
+                    })
+                    .collect();
+                let (round, expired) = enc.advance_round();
+                let mut bodies = vec![
+                    MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                    MessageBody::RoundAdvanced {
+                        encounter: enc.id,
+                        round,
+                        expired: expired.clone(),
+                    },
+                ];
+                for caster in anchors_before {
+                    let still_held = enc.links.iter().any(|l| {
+                        matches!(&l.anchor, blackletter_table::zones::LinkAnchor::Concentration { caster: c } if *c == caster)
+                    });
+                    if !still_held {
+                        bodies.push(MessageBody::ConcentrationBroken { caster, zones: vec![] });
+                    }
+                }
+                bodies
             }
             other => {
                 // Rolls/chat land with their table-side handlers in
@@ -469,6 +569,13 @@ impl TableActor {
                     for enc in self.world.encounters.values_mut() {
                         if enc.token(*token).is_some() {
                             enc.apply_delta(*token, delta);
+                            // The teardown cascade replays identically
+                            // (zones gone in the live run are gone in
+                            // replay — the delta row is the trigger).
+                            if matches!(delta, blackletter_protocol::deltas::SheetDelta::BreakConcentration)
+                            {
+                                enc.break_concentration(*token);
+                            }
                             applied += 1;
                             break;
                         }
@@ -495,17 +602,36 @@ impl TableActor {
                         }
                     }
                 }
-                CommandPayload::PlaceZone { encounter, zone, spell_index, shape } => {
+                CommandPayload::PlaceZone { encounter, zone, spell_index, shape, caster } => {
                     // Replay resolves tags from the CURRENT corpus
                     // (authored semantics are pack truth, and a pack
                     // edit between crash and replay re-tags the zone
                     // the same way a hot-reload would — the WAL row
-                    // carries the slug, not the tags).
+                    // carries the slug, not the tags). The link is
+                    // re-minted with a FRESH id: the id is internal
+                    // (EndZone addresses zones, never links), and
+                    // live/replay only need link<->zone consistency
+                    // within one actor.
                     let (label, tags, rounds_left, slug) = zone_row(&self.corpus, spell_index);
                     let Some(enc) = self.world.encounters.get_mut(encounter) else { continue };
                     if enc.zone(*zone).is_some() {
                         continue;
                     }
+                    let link = match caster {
+                        Some(c) if enc.token(*c).is_some() => {
+                            let id = blackletter_protocol::ids::EffectLinkId::new_v4();
+                            enc.links.push(blackletter_table::zones::EffectLink {
+                                id,
+                                anchor: blackletter_table::zones::LinkAnchor::Concentration {
+                                    caster: *c,
+                                },
+                                zones: vec![*zone],
+                                statuses: vec![],
+                            });
+                            Some(id)
+                        }
+                        _ => None,
+                    };
                     enc.zones.push(Zone {
                         id: *zone,
                         encounter: *encounter,
@@ -514,16 +640,25 @@ impl TableActor {
                         shape: clamp_shape(shape.clone()),
                         tags,
                         rounds_left,
-                        link: None,
+                        link,
                     });
                     applied += 1;
                 }
                 CommandPayload::EndZone { zone } => {
                     for enc in self.world.encounters.values_mut() {
-                        if enc.remove_zone(*zone).is_some() {
+                        if let Some(z) = enc.remove_zone(*zone) {
+                            if let Some(lk) = z.link {
+                                enc.links.retain(|l| l.id != lk);
+                            }
                             applied += 1;
                             break;
                         }
+                    }
+                }
+                CommandPayload::EncounterTurn { encounter } => {
+                    if let Some(enc) = self.world.encounters.get_mut(encounter) {
+                        enc.advance_round();
+                        applied += 1;
                     }
                 }
                 CommandPayload::UndoState { token, prev } => {
@@ -549,7 +684,6 @@ impl TableActor {
 mod tests {
     use super::*;
     use blackletter_protocol::commands::{ClientCommand, CommandPayload};
-    use blackletter_protocol::deltas::SheetDelta;
     use blackletter_protocol::ids::{EncounterId, OpId};
     use blackletter_table::state::Token;
 
@@ -874,6 +1008,7 @@ mod tests {
                 zone,
                 spell_index: "spike-growth".into(),
                 shape: blackletter_protocol::commands::ZoneShape::Circle { center: (3, 3), radius_ft: 999 },
+                caster: None,
             },
         };
         let out = a.handle(session, &place);
@@ -952,6 +1087,7 @@ mod tests {
                     zone,
                     spell_index: "spike-growth".into(),
                     shape: blackletter_protocol::commands::ZoneShape::Circle { center: (0, 0), radius_ft: 20 },
+                    caster: None,
                 },
             },
         );
@@ -978,6 +1114,199 @@ mod tests {
     }
 
     #[test]
+    fn concentration_prompt_and_one_key_teardown_cascade() {
+        // The Phase 3b exit-gate flow, headless: place Spike Growth
+        // anchored to a concentrating caster, damage them -> the 2014
+        // CON-save prompt (DC 10 or half damage), BreakConcentration
+        // -> every linked zone tears down in one cascade, and WAL
+        // replay reconstructs the torn-down state.
+        let (mut a, dir) = actor("conc");
+        let (corpus, corpus_dir) = tagged_corpus("conc");
+        a.corpus = corpus;
+        let enc = EncounterId::new_v4();
+        let caster = {
+            let t = Token {
+                id: blackletter_protocol::ids::TokenId::new_v4(),
+                encounter: enc,
+                label: "Druid".into(),
+                pos: blackletter_table::grid::Pos(0, 0),
+                faction: blackletter_table::state::Faction::Party,
+                hp_current: 30, hp_max: 30, temp_hp: 0, decoy_hp: None,
+                slots: vec![], conditions: vec![], concentrating: true,
+                exhaustion: 0, death_saves: (0, 0), light: None, combat_revision: 0, sheet: None,
+            };
+            let id = t.id;
+            a.world.encounters.entry(enc).or_default().tokens.push(t);
+            id
+        };
+        let session = blackletter_protocol::ids::SessionId::new_v4();
+        let zone = blackletter_protocol::ids::ZoneId::new_v4();
+        a.handle(session, &ClientCommand {
+            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+            payload: CommandPayload::PlaceZone {
+                encounter: enc,
+                zone,
+                spell_index: "spike-growth".into(),
+                shape: blackletter_protocol::commands::ZoneShape::Circle { center: (2, 2), radius_ft: 20 },
+                caster: Some(caster),
+            },
+        });
+        // The link exists and binds the zone.
+        {
+            let e = &a.world.encounters[&enc];
+            assert_eq!(e.links.len(), 1);
+            let z = e.zone(zone).unwrap();
+            assert!(z.link.is_some(), "the zone hangs on the caster's anchor");
+        }
+        // Damage 18 -> DC max(10, 9) = 10 (2014 PHB: DC 10 or half
+        // the damage taken, whichever is higher).
+        let out = a.handle(session, &ClientCommand {
+            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+            payload: CommandPayload::ApplySheetDelta {
+                token: caster,
+                delta: blackletter_protocol::deltas::SheetDelta::AdjustHp { amount: -18, temp: 0 },
+            },
+        });
+        let bodies = match out { Outcome::Applied { bodies, .. } => bodies, o => panic!("{o:?}") };
+        assert!(bodies.contains(&MessageBody::ConcentrationPrompt { caster, dc: 10 }), "{bodies:?}");
+        // Heavy damage 30 -> DC 15.
+        let out = a.handle(session, &ClientCommand {
+            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+            payload: CommandPayload::ApplySheetDelta {
+                token: caster,
+                delta: blackletter_protocol::deltas::SheetDelta::AdjustHp { amount: -30, temp: 0 },
+            },
+        });
+        let bodies = match out { Outcome::Applied { bodies, .. } => bodies, o => panic!("{o:?}") };
+        assert!(bodies.contains(&MessageBody::ConcentrationPrompt { caster, dc: 15 }), "{bodies:?}");
+        // One-key teardown (the DM's `y` after a failed save): the
+        // delta breaks concentration AND cascades the zones.
+        let out = a.handle(session, &ClientCommand {
+            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+            payload: CommandPayload::ApplySheetDelta {
+                token: caster,
+                delta: blackletter_protocol::deltas::SheetDelta::BreakConcentration,
+            },
+        });
+        let bodies = match out { Outcome::Applied { bodies, .. } => bodies, o => panic!("{o:?}") };
+        assert!(
+            bodies.contains(&MessageBody::ConcentrationBroken { caster, zones: vec![zone] }),
+            "{bodies:?}"
+        );
+        {
+            let e = &a.world.encounters[&enc];
+            assert!(e.links.is_empty() && e.zones.is_empty(), "one cascade tears it all down");
+            assert!(!e.token(caster).unwrap().concentrating);
+        }
+        // Replay: fresh actor, same log -> still torn down.
+        let conn = wal::open(&dir.join("events.db")).unwrap();
+        let mut a2 = TableActor::new(conn, 8);
+        a2.corpus = CorpusHandle::load(&corpus_dir, blackletter_types::database::reference::Edition::Y2014).unwrap();
+        a2.world.encounters.entry(enc).or_default().tokens.push(Token {
+            id: caster, encounter: enc, label: "Druid".into(),
+            pos: blackletter_table::grid::Pos(0, 0),
+            faction: blackletter_table::state::Faction::Party,
+            hp_current: 30, hp_max: 30, temp_hp: 0, decoy_hp: None,
+            slots: vec![], conditions: vec![], concentrating: true,
+            exhaustion: 0, death_saves: (0, 0), light: None, combat_revision: 0, sheet: None,
+        });
+        a2.replay().unwrap();
+        let e = &a2.world.encounters[&enc];
+        assert!(e.zones.is_empty() && e.links.is_empty(), "replay lands the torn-down state");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&corpus_dir).ok();
+    }
+
+    #[test]
+    fn damage_to_a_non_link_holder_prompts_nothing() {
+        // A concentrating token with no EffectLink bound has no
+        // teardown to warn about: no prompt body.
+        let (mut a, dir) = actor("noprompt");
+        let enc = EncounterId::new_v4();
+        let tok = {
+            let t = Token {
+                id: blackletter_protocol::ids::TokenId::new_v4(),
+                encounter: enc,
+                label: "Cleric".into(),
+                pos: blackletter_table::grid::Pos(0, 0),
+                faction: blackletter_table::state::Faction::Party,
+                hp_current: 30, hp_max: 30, temp_hp: 0, decoy_hp: None,
+                slots: vec![], conditions: vec![], concentrating: true,
+                exhaustion: 0, death_saves: (0, 0), light: None, combat_revision: 0, sheet: None,
+            };
+            let id = t.id;
+            a.world.encounters.entry(enc).or_default().tokens.push(t);
+            id
+        };
+        let out = a.handle(
+            blackletter_protocol::ids::SessionId::new_v4(),
+            &ClientCommand {
+                op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                payload: CommandPayload::ApplySheetDelta {
+                    token: tok,
+                    delta: blackletter_protocol::deltas::SheetDelta::AdjustHp { amount: -12, temp: 0 },
+                },
+            },
+        );
+        match out {
+            Outcome::Applied { bodies, .. } => {
+                assert_eq!(bodies.len(), 1, "just the Applied ack: {bodies:?}");
+            }
+            o => panic!("{o:?}"),
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn round_ticks_expire_zones_at_their_cap() {
+        let (mut a, dir) = actor("rounds");
+        let (corpus, corpus_dir) = tagged_corpus("rounds");
+        a.corpus = corpus;
+        let enc = EncounterId::new_v4();
+        a.world.encounters.entry(enc).or_default();
+        let session = blackletter_protocol::ids::SessionId::new_v4();
+        let zone = blackletter_protocol::ids::ZoneId::new_v4();
+        a.handle(session, &ClientCommand {
+            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+            payload: CommandPayload::PlaceZone {
+                encounter: enc,
+                zone,
+                spell_index: "spike-growth".into(),
+                shape: blackletter_protocol::commands::ZoneShape::Circle { center: (0, 0), radius_ft: 20 },
+                caster: None,
+            },
+        });
+        // 100-round cap ("Up to 10 minutes"): 99 ticks leave 1, the
+        // 100th expires it.
+        for i in 0..99 {
+            let out = a.handle(session, &ClientCommand {
+                op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                payload: CommandPayload::EncounterTurn { encounter: enc },
+            });
+            match out {
+                Outcome::Applied { bodies, .. } => {
+                    let MessageBody::RoundAdvanced { round, expired, .. } = &bodies[1] else {
+                        panic!("expected RoundAdvanced, got {bodies:?}");
+                    };
+                    assert_eq!(*round, i + 1);
+                    assert!(expired.is_empty(), "zone alive at round {}", i + 1);
+                }
+                o => panic!("{o:?}"),
+            }
+        }
+        let out = a.handle(session, &ClientCommand {
+            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+            payload: CommandPayload::EncounterTurn { encounter: enc },
+        });
+        let bodies = match out { Outcome::Applied { bodies, .. } => bodies, o => panic!("{o:?}") };
+        let real_enc = a.world.encounters[&enc].id;
+        assert_eq!(bodies[1], MessageBody::RoundAdvanced { encounter: real_enc, round: 100, expired: vec![zone] });
+        assert!(a.world.encounters[&enc].zone(zone).is_none(), "expiry tears the zone down");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&corpus_dir).ok();
+    }
+
+    #[test]
     fn unknown_slug_lands_as_dm_authored_zone() {
         let (mut a, dir) = actor("zone3");
         let enc = EncounterId::new_v4();
@@ -994,6 +1323,7 @@ mod tests {
                     zone,
                     spell_index: "murder-holes".into(),
                     shape: blackletter_protocol::commands::ZoneShape::Rect { min: (0, 0), max: (2, 2) },
+                    caster: None,
                 },
             },
         );

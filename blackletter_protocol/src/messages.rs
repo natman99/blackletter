@@ -85,6 +85,28 @@ pub enum MessageBody {
     ZoneEnded {
         zone: ZoneId,
     },
+    /// A concentration holder took damage: the DM owes a CON save
+    /// (2014 PHB: DC 10 or half the damage, whichever is higher).
+    /// The prompt is a message, not a modal — the DM resolves it
+    /// with `y` (teardown) or ignores it (success).
+    ConcentrationPrompt {
+        caster: TokenId,
+        /// The save DC, computed server-side from the damage dealt.
+        dc: u8,
+    },
+    /// A concentration anchor broke (failed save, `y`, or expiry):
+    /// every linked zone tore down in one cascade.
+    ConcentrationBroken {
+        caster: TokenId,
+        zones: Vec<ZoneId>,
+    },
+    /// The round advanced; `expired` zones hit their duration cap
+    /// and tore down with it.
+    RoundAdvanced {
+        encounter: EncounterId,
+        round: u32,
+        expired: Vec<ZoneId>,
+    },
     Roll(RollCard),
     Chat {
         from: String,

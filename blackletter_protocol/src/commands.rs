@@ -68,9 +68,23 @@ pub enum CommandPayload {
         /// from the corpus row.
         spell_index: String,
         shape: ZoneShape,
+        /// The caster, when the zone rides their concentration
+        /// (Spike Growth et al.): the actor mints an EffectLink
+        /// anchored to them, so damage prompts a CON save and one
+        /// teardown clears every linked zone. `None` = unanchored
+        /// (a DM-authored hazard, a non-concentration spell).
+        #[serde(default)]
+        caster: Option<crate::ids::TokenId>,
     },
     EndZone {
         zone: ZoneId,
+    },
+    /// Advance the encounter's round counter (the DM ends a round):
+    /// every timed zone ages one round, and zones whose cap hits
+    /// zero expire. 2014 combat time — rounds are what durations
+    /// count in.
+    EncounterTurn {
+        encounter: EncounterId,
     },
     // --- token light (plan v2.1 "one-key token light toggle") ---
     /// Set the token's light radii in feet, (bright, dim); `None`
@@ -178,6 +192,7 @@ mod tests {
             "submit-physical-roll",
             "place-zone",
             "end-zone",
+            "encounter-turn",
             "say",
             "undo",
             "set-token-light",
@@ -209,8 +224,10 @@ mod tests {
                 zone: ZoneId::new_v4(),
                 spell_index: "spike-growth".into(),
                 shape: ZoneShape::Circle { center: (0, 0), radius_ft: 20 },
+                caster: None,
             },
             CommandPayload::EndZone { zone: ZoneId::new_v4() },
+            CommandPayload::EncounterTurn { encounter: EncounterId::new_v4() },
             CommandPayload::Say { text: "hi".into(), whisper_to: vec![] },
             CommandPayload::Undo {},
             CommandPayload::SetTokenLight { token: TokenId::new_v4(), radii_ft: Some((20, 20)) },
