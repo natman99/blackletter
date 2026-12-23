@@ -186,6 +186,7 @@ fn main() {
                     mirror::ping_visuals,
                     input::undo_and_pull,
                     input::ping_key,
+                    input::light_key,
                     input::hover_preview,
                     input::click_actions,
                     input::draw_preview,

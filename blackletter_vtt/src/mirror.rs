@@ -44,6 +44,9 @@ pub struct TokenView {
     /// Condition names (mirrored from the actor's `Token`): the
     /// rail's status pills. `concentrating` rides its own entry.
     pub conditions: Vec<String>,
+    /// Light radii (bright, dim) in feet, mirrored from the actor:
+    /// drives the flat light discs under the token (L cycles).
+    pub light: Option<(u16, u16)>,
     /// Cache string for the rail/inspector change signatures.
     pub faction_str: &'static str,
 }
@@ -178,6 +181,12 @@ pub fn sync_tokens(
         let tag_mat = materials.add(ColorMaterial::from(crate::chrome::col(
             if t.faction == Faction::Hostile { p.danger } else { p.accent },
         )));
+        // Light discs (if the seed carries any): children of the
+        // stack, so a move carries the light with the token.
+        let light_children: Vec<Entity> = t
+            .light
+            .map(|r| spawn_light_discs(&mut commands, &mut meshes, &mut materials, t.id, r))
+            .unwrap_or_default();
         // The body entity itself stays UNSCALED (a move translates
         // it; children ride along), and every disc child carries
         // its own absolute scale — parent scale 1.0 keeps child
@@ -189,7 +198,7 @@ pub fn sync_tokens(
                 Transform::from_xyz(0.0, 0.0, z).with_scale(Vec3::splat(diameter / CIRCLE_DIAMETER)),
             )
         };
-        commands.spawn((
+        let token_entity = commands.spawn((
             // The body disc is a child too (uniform treatment);
             // the TokenView entity is the stack's anchor.
             // Visibility on the anchor: the disc/tag/text children
@@ -209,6 +218,7 @@ pub fn sync_tokens(
                 instance,
                 instance_label: instance_label.clone(),
                 conditions,
+                light: t.light,
                 faction_str: faction_str(t.faction),
             },
             // Shared table content: both windows draw it (layer 0).
@@ -238,9 +248,77 @@ pub fn sync_tokens(
                     Transform::from_xyz(0.0, -2.0, 0.2),
                 ),
             ],
-        ));
+        )).id();
+        // Light discs attach after the spawn (the children! macro
+        // takes bundles, not pre-spawned entities).
+        if !light_children.is_empty() {
+            commands.entity(token_entity).add_children(&light_children);
+        }
     }
     let _ = &existing;
+}
+
+/// Marker for a token's light discs (children of the token stack,
+/// rebuilt whenever `TokenLight` lands). Carries the owning token so
+/// a light change despawns only that token's discs.
+#[derive(Component)]
+pub struct TokenLightDisc(pub TokenId);
+
+/// Light radius in feet -> world px (5 ft per cell).
+#[must_use]
+pub fn light_radius_px(ft: u16) -> f32 {
+    f32::from(ft) * CELL_PX / 5.0
+}
+
+/// Spawn the token's light discs (dim halo + bright core, flat
+/// warm fills — rubrication: light is live gameplay state, so it
+/// earns color; no glow, no shadows). Returns the entities to
+/// parent under the token stack.
+fn spawn_light_discs(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<ColorMaterial>,
+    owner: TokenId,
+    radii: (u16, u16),
+) -> Vec<Entity> {
+    let (bright, dim) = radii;
+    let circle = meshes.add(Circle { radius: 1.0 });
+    let mut out = Vec::new();
+    // Dim halo first (behind), bright core on top; both under the
+    // token ring (-0.5) and above the map backdrop (-1.0).
+    if dim > 0 {
+        out.push(
+            commands
+                .spawn((
+                    Mesh2d(circle.clone()),
+                    MeshMaterial2d(materials.add(ColorMaterial::from(Color::srgba(
+                        0.95, 0.80, 0.45, 0.06,
+                    )))),
+                    Transform::from_xyz(0.0, 0.0, -0.7)
+                        .with_scale(Vec3::splat(light_radius_px(dim))),
+                    TokenLightDisc(owner),
+                    crate::TABLE_LAYER,
+                ))
+                .id(),
+        );
+    }
+    if bright > 0 {
+        out.push(
+            commands
+                .spawn((
+                    Mesh2d(circle),
+                    MeshMaterial2d(materials.add(ColorMaterial::from(Color::srgba(
+                        0.95, 0.80, 0.45, 0.12,
+                    )))),
+                    Transform::from_xyz(0.0, 0.0, -0.6)
+                        .with_scale(Vec3::splat(light_radius_px(bright))),
+                    TokenLightDisc(owner),
+                    crate::TABLE_LAYER,
+                ))
+                .id(),
+        );
+    }
+    out
 }
 
 /// Marks a token's instance-tag chip (child of the token body).
@@ -255,8 +333,11 @@ pub struct TokenTag;
 pub fn apply_outcomes(
     session: Res<crate::session::LocalSession>,
     time: Res<Time>,
-    mut q: Query<(&TokenView, &mut Transform)>,
+    mut q: Query<(Entity, &mut TokenView, &mut Transform)>,
+    discs: Query<(Entity, &TokenLightDisc)>,
     mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<ColorMaterial>>,
 ) {
     for out in session.drain() {
         let _ = (out.seq, &out.outcome); // future toasts key on seq+outcome
@@ -265,10 +346,40 @@ pub fn apply_outcomes(
                 blackletter_protocol::messages::MessageBody::TokenMoved { token, to, .. } => {
                     // The ring/tag stack rides with the body (they
                     // are children of the token entity).
-                    for (view, mut t) in q.iter_mut() {
+                    for (_, view, mut t) in q.iter_mut() {
                         if view.id == token {
                             t.translation = cell_to_world(Pos(to.0, to.1)).into();
                         }
+                    }
+                }
+                blackletter_protocol::messages::MessageBody::TokenLight { token, radii_ft } => {
+                    // Rebuild only this token's light discs: the
+                    // marker carries the owner, so the despawn is
+                    // per-token, and the discs respawn as children
+                    // of the same stack anchor (moves carry light).
+                    let mut anchor = None;
+                    for (entity, mut view, _) in q.iter_mut() {
+                        if view.id == token {
+                            view.light = radii_ft;
+                            anchor = Some(entity);
+                            break;
+                        }
+                    }
+                    let Some(anchor) = anchor else { continue };
+                    for (e, disc) in discs.iter() {
+                        if disc.0 == token {
+                            commands.entity(e).despawn();
+                        }
+                    }
+                    if let Some(radii) = radii_ft {
+                        let kids = spawn_light_discs(
+                            &mut commands,
+                            &mut meshes,
+                            &mut materials,
+                            token,
+                            radii,
+                        );
+                        commands.entity(anchor).add_children(&kids);
                     }
                 }
                 blackletter_protocol::messages::MessageBody::Pinged { cell } => {

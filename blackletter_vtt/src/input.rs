@@ -563,7 +563,41 @@ pub fn undo_and_pull(
     }
 }
 
-/// `x` pings the hovered cell (attention ring for both windows).
+/// `l` cycles the selected token's light through the SRD presets
+/// (off -> torch 0/20 -> hooded lantern 30/30 -> light spell
+/// 20/20 -> off). The command rides the actor like every mutation:
+/// WAL, undo, and the TokenLight broadcast come free.
+pub fn light_key(
+    mode: Res<InputMode>,
+    keys: Res<ButtonInput<KeyCode>>,
+    selection: Res<Selection>,
+    tokens: Query<&crate::mirror::TokenView>,
+    session: Res<LocalSession>,
+) {
+    if *mode != InputMode::Table || !keys.just_pressed(KeyCode::KeyL) {
+        return;
+    }
+    let Some(token) = selection.token else { return };
+    // The cycle order is client-side (a display preference); the
+    // actor stores whatever radii arrive, clamped. The current
+    // radii come from the mirror (the client's view of the token).
+    const PRESETS: [Option<(u16, u16)>; 4] =
+        [None, Some((0, 20)), Some((30, 30)), Some((20, 20))];
+    let cur = tokens.iter().find(|v| v.id == token).and_then(|v| v.light);
+    let next = PRESETS
+        .iter()
+        .position(|p| *p == cur)
+        .map_or(0, |i| (i + 1) % PRESETS.len());
+    session.send(crate::session::SessionIn::Command(
+        session.dm_session,
+        ClientCommand {
+            op_id: blackletter_protocol::ids::OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            payload: CommandPayload::SetTokenLight { token, radii_ft: PRESETS[next] },
+        },
+    ));
+}
 pub fn ping_key(
     mode: Res<InputMode>,
     keys: Res<ButtonInput<KeyCode>>,
