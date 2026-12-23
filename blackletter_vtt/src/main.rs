@@ -83,20 +83,33 @@ fn main() {
     let cfg = config::TableConfig::discover();
     let session =
         session::LocalSession::spawn(campaign_dir).expect("local session actor starts");
+    // Frame-rate toggle: default is the battery-friendly 60Hz focused
+    // cap; `--uncapped` (or BLACKLETTER_UNCAPPED=1) restores the
+    // uncapped Continuous loop. The niri offscreen throttle is owned
+    // by Mailbox present mode, so the cap is safe to keep.
+    let uncapped = std::env::args().any(|a| a == "--uncapped")
+        || std::env::var_os("BLACKLETTER_UNCAPPED").is_some_and(|v| v != "0");
     App::new()
         // Capped updates, not fully reactive: on Wayland, winit only
         // dispatches pointer events when a frame is drawn, so a
         // reactive app freezes hover/cursor state until something
-        // forces a redraw (focus, resize). Focused: Continuous
-        // (vsync caps it at the refresh rate) — Reactive's wait
-        // timer goes stale under niri when a window scrolls/moves
-        // (upstream winit/niri bookkeeping bug: the window stays
-        // pinned at the unfocused fps limit until a focus switch
-        // re-fires events; size-dependent, resize does not heal
-        // it). Unfocused: 10Hz low-power (the HDMI-TV / Discord
-        // screen-share case).
+        // forces a redraw (focus, resize). Focused: Reactive capped
+        // at 60Hz — the cap was lifted once (df86ef8) chasing the
+        // niri stale-timer bug, but that was the wrong lever: the
+        // present mode (Mailbox, cda8470) is what kills niri's
+        // offscreen throttle, not an uncapped loop. With Mailbox
+        // there is no vsync brake, so Continuous now means
+        // genuinely uncapped — battery-hostile. `--uncapped` opts
+        // back in for max frame rate / lowest latency. Unfocused:
+        // 10Hz low-power (the HDMI-TV / Discord screen-share case).
         .insert_resource(WinitSettings {
-            focused_mode: bevy::winit::UpdateMode::Continuous,
+            focused_mode: if uncapped {
+                bevy::winit::UpdateMode::Continuous
+            } else {
+                bevy::winit::UpdateMode::reactive(std::time::Duration::from_secs_f64(
+                    1.0 / 60.0,
+                ))
+            },
             unfocused_mode: bevy::winit::UpdateMode::reactive_low_power(
                 std::time::Duration::from_secs_f64(1.0 / 10.0),
             ),
