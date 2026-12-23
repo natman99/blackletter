@@ -421,7 +421,7 @@ pub fn to_dd2vtt(m: &ExportMap) -> String {
         .map(|l| {
             json!({
                 "posx": (f64::from(l.at.0) + 0.5) * m.ppi,
-                "posy": (f64::from(l.at.1) + 0.5) * m.ppi,
+                "posy": fy((f64::from(l.at.1) + 0.5) * m.ppi),
                 "range": l.radius_ft,
                 "color": "0xffffbb",
                 "operation": "Torch",
