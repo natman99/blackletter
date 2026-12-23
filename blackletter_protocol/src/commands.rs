@@ -118,6 +118,14 @@ pub enum CommandPayload {
         token: crate::ids::TokenId,
         radii_ft: Option<(u16, u16)>,
     },
+    /// Author (or clear) a decoy HP mask: what non-DM viewers see
+    /// instead of the true HP. Zero-leak: the mask never crosses the
+    /// wire as a mask — the projection resolves `Decoy(v)` to the
+    /// same `HpView::Number(v)` an `Exact` would produce.
+    SetDecoy {
+        token: crate::ids::TokenId,
+        decoy: Option<(i32, i32)>,
+    },
     // --- chat/whispers (language-gating and PublicScreen exclusion
     // are projection-side; the command just records intent) ---
     Say {
@@ -222,6 +230,7 @@ mod tests {
             "say",
             "undo",
             "set-token-light",
+            "set-decoy",
             "undo-state",
             "ping",
         ];
@@ -280,6 +289,7 @@ mod tests {
             CommandPayload::Say { text: "hi".into(), whisper_to: vec![] },
             CommandPayload::Undo {},
             CommandPayload::SetTokenLight { token: TokenId::new_v4(), radii_ft: Some((20, 20)) },
+            CommandPayload::SetDecoy { token: TokenId::new_v4(), decoy: Some((42, 42)) },
             CommandPayload::UndoState {
                 token: TokenId::new_v4(),
                 prev: Box::new(crate::commands::TokenSnapshot {

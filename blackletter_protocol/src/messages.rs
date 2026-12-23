@@ -85,6 +85,14 @@ pub enum MessageBody {
     ZoneEnded {
         zone: ZoneId,
     },
+    /// A decoy mask was authored (or cleared) on a token. DM-cockpit
+    /// state: the transport's viewer filter sends this to DM viewers
+    /// only — non-DM viewers learn nothing (their HP views already
+    /// carry the masked number through the projection).
+    DecoySet {
+        token: TokenId,
+        decoy: Option<(i32, i32)>,
+    },
     /// A concentration holder took damage: the DM owes a CON save
     /// (2014 PHB: DC 10 or half the damage, whichever is higher).
     /// The prompt is a message, not a modal — the DM resolves it

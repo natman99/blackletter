@@ -228,6 +228,10 @@ impl TableActor {
                 let enc = self.find_token_encounter(*token);
                 (enc, Some(*token))
             }
+            CommandPayload::SetDecoy { token, .. } => {
+                let enc = self.find_token_encounter(*token);
+                (enc, Some(*token))
+            }
             CommandPayload::PlaceZone { encounter, .. } => (Some(*encounter), None),
             CommandPayload::EndZone { zone } => (self.find_zone_encounter(*zone), None),
             CommandPayload::EncounterTurn { encounter } => (Some(*encounter), None),
@@ -715,6 +719,22 @@ impl TableActor {
                     MessageBody::TokenLight { token: *token, radii_ft: clamped },
                 ]
             }
+            CommandPayload::SetDecoy { token, decoy } => {
+                // Author the mask on the table state. The Zero-Leak
+                // invariant lives in the projection (policy.rs): the
+                // decoy never crosses the wire AS a mask — non-DM
+                // viewers get the same HpView::Number a true value
+                // would produce. The body here is DM-cockpit state
+                // (the `[decoy: 42/42]` annotation), so it is sent
+                // only to the DM viewer by the transport's policy
+                // filter; the local app's DM window reads it directly.
+                let t = enc.token_mut(*token).expect("found above");
+                t.decoy_hp = *decoy;
+                vec![
+                    MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                    MessageBody::DecoySet { token: *token, decoy: *decoy },
+                ]
+            }
             CommandPayload::MoveToken { token, to } => {
                 let (from, ok) = {
                     let t = enc.token(*token).expect("found above");
@@ -922,6 +942,15 @@ impl TableActor {
                             // stores the client's numbers; the apply
                             // normalizes them identically).
                             t.light = radii_ft.map(|(b, d)| (b.min(300), d.min(600)));
+                            applied += 1;
+                            break;
+                        }
+                    }
+                }
+                CommandPayload::SetDecoy { token, decoy } => {
+                    for enc in self.world.encounters.values_mut() {
+                        if let Some(t) = enc.token_mut(*token) {
+                            t.decoy_hp = *decoy;
                             applied += 1;
                             break;
                         }
@@ -1259,6 +1288,38 @@ mod tests {
         assert_eq!(replayed.natural, reroll.natural, "replay lands the same reroll");
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&corpus_dir).ok();
+    }
+
+    #[test]
+    fn set_decoy_authors_the_mask_and_replays() {
+        let (mut a, dir) = actor("decoy");
+        let (enc, tok) = seed_token(&mut a);
+        let session = blackletter_protocol::ids::SessionId::new_v4();
+        let out = a.handle(session, &ClientCommand {
+            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+            payload: CommandPayload::SetDecoy { token: tok, decoy: Some((42, 42)) },
+        });
+        let bodies = match out { Outcome::Applied { bodies, .. } => bodies, o => panic!("{o:?}") };
+        assert!(bodies.contains(&MessageBody::DecoySet { token: tok, decoy: Some((42, 42)) }));
+        assert_eq!(a.world.encounters[&enc].token(tok).unwrap().decoy_hp, Some((42, 42)));
+        // Zero-leak spot check: the non-DM HP view is the decoy
+        // number, byte-identical to what an Exact(42/42) renders.
+        let e = &a.world.encounters[&enc];
+        let player = blackletter_table::policy::Viewer::Player(blackletter_protocol::ids::SessionId::new_v4());
+        let view = e.hp_view(tok, &player, false).unwrap();
+        assert_eq!(
+            view,
+            blackletter_protocol::view::HpView::Number { current: 42, max: 42 },
+            "the decoy renders as a plain number",
+        );
+        // Replay reconstructs the mask.
+        let conn = wal::open(&dir.join("events.db")).unwrap();
+        let mut a2 = TableActor::new(conn, 8);
+        a2.world.encounters.insert(enc, a.world.encounters[&enc].clone());
+        a2.world.encounters.get_mut(&enc).unwrap().token_mut(tok).unwrap().decoy_hp = None;
+        a2.replay().unwrap();
+        assert_eq!(a2.world.encounters[&enc].token(tok).unwrap().decoy_hp, Some((42, 42)));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
