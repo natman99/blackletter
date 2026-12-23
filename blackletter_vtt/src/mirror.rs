@@ -355,9 +355,28 @@ pub fn apply_outcomes(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
+    mut log: ResMut<crate::log::TableLog>,
 ) {
+    // Log name/label snapshots: built once per frame from the
+    // mirror's own state (the applier's queries are mutable, so
+    // `record` takes snapshots, not the queries).
+    let names: Vec<(blackletter_protocol::ids::TokenId, String)> = q
+        .iter()
+        .map(|(_, v, _)| (v.id, v.instance_label.clone()))
+        .collect();
+    let zone_labels: Vec<(blackletter_protocol::ids::ZoneId, String)> = zones
+        .zones
+        .iter()
+        .map(|z| (z.id, z.label.clone()))
+        .collect();
     for out in session.drain() {
-        let _ = (out.seq, &out.outcome); // future toasts key on seq+outcome
+        // Duplicate acks carry no bodies (the dedup ring caught a
+        // replayed op): nothing to record, but read the outcome so
+        // the field's use stays explicit.
+        if matches!(out.outcome, blackletter_server::actor::Outcome::Duplicate { .. }) {
+            continue;
+        }
+        crate::log::record(&mut log, &out, &names, &zone_labels);
         for body in out.bodies {
             match body {
                 blackletter_protocol::messages::MessageBody::TokenMoved { token, to, .. } => {

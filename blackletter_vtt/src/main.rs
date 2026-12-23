@@ -26,6 +26,7 @@ mod draft;
 mod fog;
 mod grade;
 mod input;
+mod log;
 mod mapload;
 mod mirror;
 mod overlay;
@@ -175,6 +176,10 @@ fn main() {
         .insert_resource(rolls::ReactionMenu::default())
         .insert_resource(rolls::ReactionSlots::default())
         .insert_resource(chrome::CheatSheet::default())
+        .insert_resource(log::TableLog::default())
+        .insert_resource(log::LogOpen(false))
+        .insert_resource(log::LogHighlight::default())
+        .insert_resource(rolls::ReactionTarget::default())
         .insert_resource(viewas::ViewAs::default())
         .insert_resource(rolls::CorpusRes(corpus))
         .insert_resource(mirror::ZoneMirror::default())
@@ -203,6 +208,7 @@ fn main() {
         .add_observer(chrome::on_brush_button)
         // Reaction-menu buttons -> ResolveReaction against the newest card.
         .add_observer(rolls::on_reaction_button)
+        .add_observer(log::on_log_row)
         // load_map first: it resizes the fog before spawn_fog builds
         // the texture/quad from FogState, and it fills TableMap's
         // blocked cells before spawn_draft_quad seeds the SDF from
@@ -261,6 +267,7 @@ fn main() {
                         rolls::reaction_menu,
                         viewas::view_as_banner,
                         chrome::cheat_overlay,
+                        log::sync_log_panel,
                     )
                         .chain(),
                 )
@@ -274,6 +281,7 @@ fn main() {
                     chrome::sync_tray,
                     chrome::inspector_key,
                     chrome::cheat_key,
+                    log::log_key,
                     chrome::sync_init_rail,
                     chrome::sync_inspector,
                     cam::camera_input,

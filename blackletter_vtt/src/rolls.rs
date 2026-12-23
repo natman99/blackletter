@@ -65,12 +65,19 @@ pub fn roll_key(
 #[derive(Resource, Default)]
 pub struct ReactionMenu(pub bool);
 
+/// Which roll card the menu answers: `Some(op)` when opened from a
+/// log row (the user's rule: reactions come from interacting with a
+/// roll in the log), `None` = the newest card (`x` shortcut).
+#[derive(Resource, Default)]
+pub struct ReactionTarget(pub Option<OpId>);
+
 /// `x` (Table mode, token selected): toggle the reaction menu.
 pub fn reaction_menu_key(
     mode: Res<InputMode>,
     keys: Res<ButtonInput<KeyCode>>,
     selection: Res<crate::input::Selection>,
     mut menu: ResMut<ReactionMenu>,
+    mut target: ResMut<ReactionTarget>,
     // The ? cheat sheet owns Escape with top priority.
     cheat: Res<crate::chrome::CheatSheet>,
 ) {
@@ -84,6 +91,9 @@ pub fn reaction_menu_key(
         menu.0 = false;
     }
     if keys.just_pressed(KeyCode::KeyX) && selection.token.is_some() {
+        // The `x` shortcut answers the NEWEST card; a log-row click
+        // sets a specific target instead.
+        target.0 = None;
         menu.0 = !menu.0;
     }
 }
@@ -111,12 +121,26 @@ pub struct ReactionSlots(pub Vec<String>);
 #[derive(Component)]
 pub struct RollToast;
 
-/// The menu itself: corpus reaction spells, newest-first card line
-/// on top. Rebuilt only when the open state, selection, or newest
+/// The card the menu answers: the log-selected one when a target
+/// is set, else the newest.
+#[must_use]
+pub fn target_card(
+    mirror: &ZoneMirror,
+    target: Option<OpId>,
+) -> Option<blackletter_protocol::rolls::RollCard> {
+    match target {
+        Some(op) => mirror.cards.iter().rev().find(|c| c.spec_op == op).cloned(),
+        None => mirror.cards.last().cloned(),
+    }
+}
+
+/// The menu itself: corpus reaction spells, the targeted card line
+/// on top. Rebuilt only when the open state, selection, or targeted
 /// card changes (cheap change key).
 #[allow(clippy::too_many_arguments)]
 pub fn reaction_menu(
     menu: Res<ReactionMenu>,
+    target: Res<ReactionTarget>,
     selection: Res<crate::input::Selection>,
     mirror: Res<ZoneMirror>,
     tokens: Query<&crate::mirror::TokenView>,
@@ -130,7 +154,8 @@ pub fn reaction_menu(
     roots: Query<Entity, With<ReactionMenuRoot>>,
     toasts: Query<Entity, With<RollToast>>,
 ) {
-    let card_key = mirror.cards.last().map(|c| {
+    let card = target_card(&mirror, target.0);
+    let card_key = card.as_ref().map(|c| {
         // A stable-ish identity for the change key: the card's
         // natural/total pair (op ids are random per request, so any
         // change in the visible card counts).
@@ -208,10 +233,11 @@ pub fn reaction_menu(
     // The card the reactions answer rides its own toast above the
     // menu (the reviewer: a roll result mixed into the button list
     // read as one of the options).
-    match mirror.cards.last() {
+    match card {
         Some(c) => {
             let line = format!(
-                "1d20: {}{}",
+                "{}: {}{}",
+                c.spec.label,
                 c.total.map(|t| t.to_string()).unwrap_or_else(|| "pending".into()),
                 if c.crit { " \u{2717} CRIT" } else { "" }
             );
@@ -313,9 +339,12 @@ pub fn reaction_slot_keys(
     mode: Res<InputMode>,
     keys: Res<ButtonInput<KeyCode>>,
     mut menu: ResMut<ReactionMenu>,
+    target: Res<ReactionTarget>,
     slots: Res<ReactionSlots>,
     selection: Res<crate::input::Selection>,
     mirror: Res<ZoneMirror>,
+    tokens: Query<&crate::mirror::TokenView>,
+    mut log: ResMut<crate::log::TableLog>,
     session: Res<LocalSession>,
 ) {
     if *mode != InputMode::Table || !menu.0 {
@@ -340,13 +369,26 @@ pub fn reaction_slot_keys(
         return;
     };
     let Some(slug) = slots.0.get(slot).cloned() else { return };
-    let (Some(token), Some(card)) = (selection.token, mirror.cards.last()) else {
+    let (Some(token), Some(card)) = (
+        selection.token,
+        target_card(&mirror, target.0),
+    ) else {
         return;
     };
+    let op_id = OpId::new_v4();
+    // The log keeps the reaction→roll linkage the wire bodies don't
+    // carry: register the intent, it confirms on the Applied ack.
+    log.pending(
+        crate::log::LogKind::Reaction,
+        tokens.iter().find(|v| v.id == token).map(|v| v.instance_label.clone()),
+        format!("reaction: {slug} \u{b7} vs {}", card.spec.label),
+        op_id,
+        Some(card.spec_op),
+    );
     session.send(crate::session::SessionIn::Command(
         session.dm_session,
         ClientCommand {
-            op_id: OpId::new_v4(),
+            op_id,
             expected_build_revision: None,
             expected_combat_revision: None,
             payload: CommandPayload::ResolveReaction {
@@ -367,18 +409,29 @@ pub fn on_reaction_button(
     buttons: Query<&ReactionButton>,
     selection: Res<crate::input::Selection>,
     mirror: Res<ZoneMirror>,
+    target: Res<ReactionTarget>,
+    tokens: Query<&crate::mirror::TokenView>,
+    mut log: ResMut<crate::log::TableLog>,
     session: Res<LocalSession>,
     mut menu: ResMut<ReactionMenu>,
 ) {
     let Ok(rb) = buttons.get(ev.entity) else { return };
-    let (Some(token), Some(card)) = (selection.token, mirror.cards.last()) else {
+    let (Some(token), Some(card)) = (selection.token, target_card(&mirror, target.0)) else {
         return;
     };
     info!("reaction {} against card {}", rb.0, card.spec_op);
+    let op_id = OpId::new_v4();
+    log.pending(
+        crate::log::LogKind::Reaction,
+        tokens.iter().find(|v| v.id == token).map(|v| v.instance_label.clone()),
+        format!("reaction: {} \u{b7} vs {}", rb.0, card.spec.label),
+        op_id,
+        Some(card.spec_op),
+    );
     session.send(crate::session::SessionIn::Command(
         session.dm_session,
         ClientCommand {
-            op_id: OpId::new_v4(),
+            op_id,
             expected_build_revision: None,
             expected_combat_revision: None,
             payload: CommandPayload::ResolveReaction {
