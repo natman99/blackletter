@@ -259,10 +259,16 @@ fn parse_uvtt(v: &serde_json::Value) -> Result<ImportedMap, MapError> {
         |x: f64, y: f64| Pos((x / ppi).floor() as i32, cells_y - 1 - (y / ppi).floor() as i32);
 
     let mut blocked = Vec::new();
-    for w in doc.objects.walls.iter().chain(doc.objects.doors.iter()) {
+    for w in &doc.objects.walls {
         rasterize(to_cell(w.x1, w.y1), to_cell(w.x2, w.y2), cells_x, cells_y, &mut blocked);
     }
-    // uvtt doors are portals (openable walls): record their endpoints.
+    // uvtt doors are portals (openable walls): record their
+    // endpoints, and do NOT rasterize them into `blocked`. Doors sit
+    // in the gaps the wall polylines leave for them — blocking the
+    // door cell seals the gap, renders wall mass over the door art,
+    // and makes the doorway impassable. Same convention as the
+    // dd2vtt path (portals recorded, never blocked) and the Draft
+    // door brush (a door opens the wall cell).
     let portals = doc
         .objects
         .doors
