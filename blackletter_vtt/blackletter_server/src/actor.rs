@@ -81,6 +81,27 @@ pub struct TableActor {
     /// sims that never place zones stay honest about it: an unknown
     /// slug lands as a DM-authored zone, see the PlaceZone handler).
     pub corpus: CorpusHandle,
+    /// RollCards the actor has resolved, newest last (bounded):
+    /// reaction commands address a card by its `spec_op`, and the
+    /// actor must be able to verify the card exists and read its
+    /// natural before honoring a reaction (a client cannot forge a
+    /// "the d20 came up 19" claim — the card is the actor's record).
+    pub cards: Vec<blackletter_protocol::rolls::RollCard>,
+    /// Deterministic RNG for Digital rolls: seeded in tests (via
+    /// `rng_seed`), OS entropy in production (`None` -> seed from
+    /// the OS at first use). Replay does NOT re-roll (the WAL row
+    /// carries the spec; the card is re-derived from the seed only
+    /// in tests — production replay re-derives from the logged
+    /// method, see the replay arm).
+    rng: Option<rand::rngs::StdRng>,
+    pub rng_seed: Option<u64>,
+}
+
+/// The spec's flat bonus (the physical-roll path adds modifiers
+/// app-side: the player attests the raw die, the app adds the mod).
+#[must_use]
+fn spec_bonus(spec: &blackletter_protocol::rolls::RollSpec) -> i64 {
+    spec.bonus
 }
 
 /// Zone shape sanity clamp (same discipline as light radii: the
@@ -148,6 +169,9 @@ impl TableActor {
             ring_capacity,
             undo_stack: Vec::new(),
             corpus: CorpusHandle::default(),
+            cards: Vec::new(),
+            rng: None,
+            rng_seed: None,
         }
     }
 
@@ -155,6 +179,30 @@ impl TableActor {
         self.rings
             .entry(session)
             .or_insert_with(|| DedupRing::new(self.ring_capacity))
+    }
+
+    /// The table's dice: seeded in tests (`rng_seed`), OS entropy in
+    /// production. Digital results are logged as `RecordRoll` rows,
+    /// so replay never re-rolls — the RNG only ever runs live.
+    fn rng(&mut self) -> &mut rand::rngs::StdRng {
+        self.rng.get_or_insert_with(|| {
+            use rand::SeedableRng;
+            match self.rng_seed {
+                Some(s) => rand::rngs::StdRng::seed_from_u64(s),
+                None => rand::SeedableRng::try_from_rng(&mut rand::rngs::SysRng)
+                    .expect("OS entropy: the table dice need it"),
+            }
+        })
+    }
+
+    /// Remember a resolved card (bounded: the newest 64 — reaction
+    /// windows are immediate, an older card is unreactable anyway).
+    fn note_card(&mut self, card: blackletter_protocol::rolls::RollCard) {
+        self.cards.retain(|c| c.spec_op != card.spec_op);
+        self.cards.push(card);
+        if self.cards.len() > 64 {
+            self.cards.remove(0);
+        }
     }
 
     /// The full accept path, in order: dedup -> CAS -> WAL -> apply.
@@ -195,6 +243,163 @@ impl TableActor {
         // Undo/Ping have no token subject: handle them before the
         // encounter gate.
         match &cmd.payload {
+            CommandPayload::RecordRoll { card } => {
+                // Server-generated row (the Digital-roll / reroll
+                // record). A client could in principle send one; the
+                // Phase 4 transport filters this variant inbound.
+                // Replay re-inserts the card verbatim — no re-roll.
+                let seq = match wal::append(&self.log, cmd) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return Outcome::Rejected {
+                            kind: RejectKind::UnknownId,
+                            reason: format!("event log write failed: {e}"),
+                        };
+                    }
+                };
+                self.seq = seq;
+                self.note_card(card.clone());
+                return Outcome::Applied {
+                    seq,
+                    bodies: vec![
+                        MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                        MessageBody::Roll(card.clone()),
+                    ],
+                };
+            }
+            CommandPayload::RequestRoll { spec, method } => {
+                let seq = match wal::append(&self.log, cmd) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return Outcome::Rejected {
+                            kind: RejectKind::UnknownId,
+                            reason: format!("event log write failed: {e}"),
+                        };
+                    }
+                };
+                self.seq = seq;
+                // Digital: the server rolls (its RNG is the table's
+                // dice — a client cannot forge a natural 20). The
+                // result rides a follow-up RecordRoll WAL row so
+                // replay rebuilds the identical card without
+                // re-rolling. Physical/AnnounceOnly: the card exists
+                // with the value hidden until SubmitPhysicalRoll (or
+                // never, for AnnounceOnly).
+                let card = match method {
+                    blackletter_protocol::rolls::RollMethod::Digital => {
+                        let Some(parsed) = spec.dice.as_deref().and_then(|d| {
+                            d.parse::<blackletter_types::sheet::roll::Roll>().ok()
+                        }) else {
+                            return Outcome::Rejected {
+                                kind: RejectKind::UnknownId,
+                                reason: format!("unparseable dice {:?}", spec.dice),
+                            };
+                        };
+                        let parsed = blackletter_types::sheet::roll::Roll {
+                            dice: parsed.dice,
+                            bonus: parsed.bonus + i32::try_from(spec.bonus).unwrap_or(i32::MAX),
+                        };
+                        let res = parsed.roll(self.rng(), None);
+                        blackletter_protocol::rolls::RollCard {
+                            spec_op: cmd.op_id,
+                            spec: spec.clone(),
+                            method: method.clone(),
+                            natural: res.natural,
+                            total: Some(res.total),
+                            crit: res.is_critical_hit(),
+                            fumble: res.is_critical_miss(),
+                            outcome: None,
+                        }
+                    }
+                    _ => blackletter_protocol::rolls::RollCard {
+                        spec_op: cmd.op_id,
+                        spec: spec.clone(),
+                        method: method.clone(),
+                        natural: None,
+                        total: None,
+                        crit: false,
+                        fumble: false,
+                        outcome: None,
+                    },
+                };
+                self.note_card(card.clone());
+                let bodies = vec![
+                    MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                    MessageBody::Roll(card.clone()),
+                ];
+                if matches!(method, blackletter_protocol::rolls::RollMethod::Digital) {
+                    let record = ClientCommand {
+                        op_id: OpId::new_v4(),
+                        expected_build_revision: None,
+                        expected_combat_revision: None,
+                        payload: CommandPayload::RecordRoll { card },
+                    };
+                    // The follow-up row is best-effort: if the log
+                    // write fails the card still lives in this
+                    // process, but replay would lose it — reject
+                    // loudly instead of pretending durability.
+                    match wal::append(&self.log, &record) {
+                        Ok(s) => self.seq = s,
+                        Err(e) => {
+                            return Outcome::Rejected {
+                                kind: RejectKind::UnknownId,
+                                reason: format!("roll record write failed: {e}"),
+                            };
+                        }
+                    }
+                }
+                return Outcome::Applied { seq, bodies };
+            }
+            CommandPayload::SubmitPhysicalRoll { spec_op, method } => {
+                let seq = match wal::append(&self.log, cmd) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return Outcome::Rejected {
+                            kind: RejectKind::UnknownId,
+                            reason: format!("event log write failed: {e}"),
+                        };
+                    }
+                };
+                self.seq = seq;
+                // The player attests the number; the app adds
+                // modifiers and flags crits (plan §Physical Dice:
+                // app-flags, not player-flags).
+                let Some(card) = self.cards.iter().find(|c| c.spec_op == *spec_op).cloned() else {
+                    return Outcome::Rejected {
+                        kind: RejectKind::UnknownId,
+                        reason: format!("no roll request {spec_op} to answer"),
+                    };
+                };
+                let (natural, total, crit) = match method {
+                    blackletter_protocol::rolls::RollMethod::PhysicalRawDie { natural } => {
+                        let total = natural + spec_bonus(&card.spec);
+                        (*natural, Some(total), *natural == 20)
+                    }
+                    blackletter_protocol::rolls::RollMethod::PhysicalFinalTotal { total } => {
+                        // No breakdown claimed, no crit derived.
+                        (0, Some(*total), false)
+                    }
+                    _ => (0, None, false),
+                };
+                let card = blackletter_protocol::rolls::RollCard {
+                    spec_op: *spec_op,
+                    spec: card.spec.clone(),
+                    method: method.clone(),
+                    natural: (natural != 0).then_some(natural),
+                    total,
+                    crit,
+                    fumble: natural == 1,
+                    outcome: card.outcome.clone(),
+                };
+                self.note_card(card.clone());
+                return Outcome::Applied {
+                    seq,
+                    bodies: vec![
+                        MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                        MessageBody::Roll(card),
+                    ],
+                };
+            }
             CommandPayload::Ping { cell } => {
                 let seq = match wal::append(&self.log, cmd) {
                     Ok(s) => s,
@@ -213,6 +418,126 @@ impl TableActor {
                         MessageBody::Pinged { cell: *cell },
                     ],
                 };
+            }
+            CommandPayload::ResolveReaction { reaction, source, target_op } => {
+                // Corpus-resolved reaction (the client names a slug;
+                // the actor verifies the row IS a reaction and reads
+                // its level — authored semantics, never client data).
+                let seq = match wal::append(&self.log, cmd) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return Outcome::Rejected {
+                            kind: RejectKind::UnknownId,
+                            reason: format!("event log write failed: {e}"),
+                        };
+                    }
+                };
+                self.seq = seq;
+                let bundle = self.corpus.get();
+                let Some(row) = bundle.corpus.spell(reaction) else {
+                    return Outcome::Rejected {
+                        kind: RejectKind::UnknownId,
+                        reason: format!("no corpus row for reaction {reaction:?}"),
+                    };
+                };
+                if !row.casting_time.to_ascii_lowercase().contains("reaction") {
+                    return Outcome::Rejected {
+                        kind: RejectKind::UnknownId,
+                        reason: format!("{} is not a reaction", row.name),
+                    };
+                }
+                let level = row.level.clamp(0, 9) as u8;
+                drop(bundle);
+                let Some(target) = self.cards.iter().find(|c| c.spec_op == *target_op).cloned() else {
+                    return Outcome::Rejected {
+                        kind: RejectKind::UnknownId,
+                        reason: format!("no roll card {target_op} to react to"),
+                    };
+                };
+                // Pay the cost: a slot at the row's level from the
+                // source token (Silvery Barbs is a 1st-level spell —
+                // its cost is a 1st-level-or-higher slot).
+                let enc_id = match self.find_token_encounter(*source) {
+                    Some(e) => e,
+                    None => {
+                        return Outcome::Rejected {
+                            kind: RejectKind::UnknownId,
+                            reason: "reaction source not on the table".into(),
+                        };
+                    }
+                };
+                let paid = {
+                    let enc = self.world.encounters.get_mut(&enc_id).expect("just found");
+                    match enc.token_mut(*source) {
+                        Some(t) => {
+                            if let Some(slot) = t.slots.iter_mut().find(|(l, n)| *l == level && *n > 0) {
+                                slot.1 -= 1;
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        None => false,
+                    }
+                };
+                if !paid {
+                    return Outcome::Rejected {
+                        kind: RejectKind::StaleRevision,
+                        reason: format!("no level-{level} slot left to pay {reaction}"),
+                    };
+                }
+                // The effect (Silvery Barbs, the exit-gate reaction):
+                // "the target must reroll the d20 and use the new
+                // roll." The reroll re-uses the target card's spec
+                // dice; the outcome line records the compulsion.
+                let reroll = {
+                    let parsed = target
+                        .spec
+                        .dice
+                        .as_deref()
+                        .and_then(|d| d.parse::<blackletter_types::sheet::roll::Roll>().ok())
+                        .map(|p| blackletter_types::sheet::roll::Roll {
+                            dice: p.dice,
+                            bonus: p.bonus + i32::try_from(target.spec.bonus).unwrap_or(i32::MAX),
+                        });
+                    match parsed {
+                        Some(parsed) => {
+                            let res = parsed.roll(self.rng(), None);
+                            Some(blackletter_protocol::rolls::RollCard {
+                                spec_op: target.spec_op,
+                                spec: target.spec.clone(),
+                                method: target.method.clone(),
+                                natural: res.natural,
+                                total: Some(res.total),
+                                crit: res.is_critical_hit(),
+                                fumble: res.is_critical_miss(),
+                                outcome: Some(format!("silvery barbs: must use the new roll")),
+                            })
+                        }
+                        None => None,
+                    }
+                };
+                let mut bodies = vec![MessageBody::Applied { op_id: cmd.op_id, duplicate: false }];
+                if let Some(card) = reroll {
+                    self.note_card(card.clone());
+                    bodies.push(MessageBody::Roll(card.clone()));
+                    let record = ClientCommand {
+                        op_id: OpId::new_v4(),
+                        expected_build_revision: None,
+                        expected_combat_revision: None,
+                        payload: CommandPayload::RecordRoll { card },
+                    };
+                    match wal::append(&self.log, &record) {
+                        Ok(s) => self.seq = s,
+                        Err(e) => {
+                            return Outcome::Rejected {
+                                kind: RejectKind::UnknownId,
+                                reason: format!("reroll record write failed: {e}"),
+                            };
+                        }
+                    }
+                }
+                return Outcome::Applied { seq, bodies };
             }
             CommandPayload::Undo {} => {
                 let Some((token, prev)) = self.undo_stack.pop() else {
@@ -661,6 +986,64 @@ impl TableActor {
                         applied += 1;
                     }
                 }
+                CommandPayload::RecordRoll { card } => {
+                    // The Digital result is IN the row: replay
+                    // re-inserts the card verbatim, no re-roll.
+                    self.note_card(card.clone());
+                    applied += 1;
+                }
+                CommandPayload::RequestRoll { .. } => {
+                    // Live path rolled and logged a RecordRoll row;
+                    // replay honors the row, not a re-roll. Nothing
+                    // to do here.
+                }
+                CommandPayload::SubmitPhysicalRoll { spec_op, method } => {
+                    // Deterministic reconstruction (no RNG): the
+                    // player-attested number is in the row.
+                    if let Some(card) = self.cards.iter().find(|c| c.spec_op == *spec_op).cloned() {
+                        let (natural, total, crit) = match method {
+                            blackletter_protocol::rolls::RollMethod::PhysicalRawDie { natural } => {
+                                (*natural, Some(*natural + spec_bonus(&card.spec)), *natural == 20)
+                            }
+                            blackletter_protocol::rolls::RollMethod::PhysicalFinalTotal { total } => {
+                                (0, Some(*total), false)
+                            }
+                            _ => (0, None, false),
+                        };
+                        self.note_card(blackletter_protocol::rolls::RollCard {
+                            spec_op: *spec_op,
+                            spec: card.spec.clone(),
+                            method: method.clone(),
+                            natural: (natural != 0).then_some(natural),
+                            total,
+                            crit,
+                            fumble: natural == 1,
+                            outcome: card.outcome.clone(),
+                        });
+                        applied += 1;
+                    }
+                }
+                CommandPayload::ResolveReaction { reaction, source, target_op } => {
+                    // Pay the slot (deterministic) and trust the
+                    // RecordRoll row for the reroll result.
+                    let bundle = self.corpus.get();
+                    let level = bundle
+                        .corpus
+                        .spell(reaction)
+                        .map(|r| r.level.clamp(0, 9) as u8)
+                        .unwrap_or(1);
+                    drop(bundle);
+                    for enc in self.world.encounters.values_mut() {
+                        if let Some(t) = enc.token_mut(*source) {
+                            if let Some(slot) = t.slots.iter_mut().find(|(l, n)| *l == level && *n > 0) {
+                                slot.1 -= 1;
+                            }
+                            let _ = target_op;
+                            applied += 1;
+                            break;
+                        }
+                    }
+                }
                 CommandPayload::UndoState { token, prev } => {
                     for enc in self.world.encounters.values_mut() {
                         if let Some(t) = enc.token_mut(*token) {
@@ -718,6 +1101,164 @@ mod tests {
         let id = t.id;
         a.world.encounters.entry(enc).or_default().tokens.push(t);
         (enc, id)
+    }
+
+    fn reaction_corpus(tag: &str) -> (CorpusHandle, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("bl_roll_corpus_{tag}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spell = r#"[{"index":"silvery-barbs","name":"Silvery Barbs","desc":["x"],"range":"60 feet","components":["V"],"material":null,"ritual":false,"casting_time":"1 reaction, which you take when a creature you can see within 60 feet of yourself succeeds on an attack roll, an ability check, or a saving throw","level":1,"school":{"index":"enchantment","name":"Enchantment","url":""},"duration":"Instantaneous","concentration":false,"classes":[],"subclasses":[],"url":""},{"index":"spike-growth","name":"Spike Growth","desc":["x"],"range":"150 feet","components":["V","S","M"],"material":null,"ritual":false,"casting_time":"1 action","level":2,"school":{"index":"transmutation","name":"Transmutation","url":""},"duration":"Up to 10 minutes","concentration":true,"classes":[],"subclasses":[],"url":""}]"#;
+        std::fs::write(dir.join("5e-SRD-Spells.json"), spell).unwrap();
+        (CorpusHandle::load(&dir, blackletter_types::database::reference::Edition::Y2014).unwrap(), dir)
+    }
+
+    fn roll_spec(token: TokenId) -> blackletter_protocol::rolls::RollSpec {
+        blackletter_protocol::rolls::RollSpec {
+            label: "1d20+5".into(),
+            dice: Some("1d20".into()),
+            bonus: 5,
+            token,
+            against: None,
+        }
+    }
+
+    #[test]
+    fn digital_roll_is_server_rolled_and_replays_identically() {
+        let (mut a, dir) = actor("roll");
+        a.rng_seed = Some(0xC0FFEE);
+        let (enc, tok) = seed_token(&mut a);
+        let session = blackletter_protocol::ids::SessionId::new_v4();
+        let spec_op = OpId::new_v4();
+        let out = a.handle(session, &ClientCommand {
+            op_id: spec_op, expected_build_revision: None, expected_combat_revision: None,
+            payload: CommandPayload::RequestRoll {
+                spec: roll_spec(tok),
+                method: blackletter_protocol::rolls::RollMethod::Digital,
+            },
+        });
+        let bodies = match out { Outcome::Applied { bodies, .. } => bodies, o => panic!("{o:?}") };
+        let card = bodies.iter().find_map(|b| match b {
+            MessageBody::Roll(c) => Some(c.clone()),
+            _ => None,
+        }).expect("a Roll body");
+        let natural = card.natural.expect("digital natural");
+        assert!((1..=20).contains(&natural), "d20 face: {natural}");
+        assert_eq!(card.total, Some(natural + 5), "the app adds the modifier");
+        assert_eq!(card.crit, natural == 20, "crit flag follows the natural");
+        assert_eq!(card.fumble, natural == 1);
+        // Replay: the RecordRoll row carries the result — the fresh
+        // actor (with NO seed) rebuilds the identical card.
+        let conn = wal::open(&dir.join("events.db")).unwrap();
+        let mut a2 = TableActor::new(conn, 8);
+        a2.world.encounters.insert(enc, a.world.encounters[&enc].clone());
+        a2.replay().unwrap();
+        let replayed = a2.cards.iter().find(|c| c.spec_op == spec_op).expect("card after replay");
+        assert_eq!(replayed.natural, Some(natural), "replay does not re-roll");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn physical_roll_attestation_adds_mods_and_flags_crits() {
+        let (mut a, dir) = actor("phys");
+        let (_enc, tok) = seed_token(&mut a);
+        let session = blackletter_protocol::ids::SessionId::new_v4();
+        let spec_op = OpId::new_v4();
+        a.handle(session, &ClientCommand {
+            op_id: spec_op, expected_build_revision: None, expected_combat_revision: None,
+            payload: CommandPayload::RequestRoll {
+                spec: roll_spec(tok),
+                method: blackletter_protocol::rolls::RollMethod::PhysicalRawDie { natural: 0 },
+            },
+        });
+        let out = a.handle(session, &ClientCommand {
+            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+            payload: CommandPayload::SubmitPhysicalRoll {
+                spec_op,
+                method: blackletter_protocol::rolls::RollMethod::PhysicalRawDie { natural: 20 },
+            },
+        });
+        let bodies = match out { Outcome::Applied { bodies, .. } => bodies, o => panic!("{o:?}") };
+        let card = bodies.iter().find_map(|b| match b {
+            MessageBody::Roll(c) => Some(c.clone()),
+            _ => None,
+        }).expect("a Roll body");
+        assert_eq!(card.natural, Some(20));
+        assert_eq!(card.total, Some(25), "app adds the +5 modifier to the attested face");
+        assert!(card.crit, "natural 20 is app-flagged, not player-flagged");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn silvery_barbs_spends_a_slot_and_forces_the_reroll() {
+        let (mut a, dir) = actor("barbs");
+        a.rng_seed = Some(7);
+        let (corpus, corpus_dir) = reaction_corpus("barbs");
+        a.corpus = corpus;
+        let (enc, tok) = seed_token(&mut a);
+        // Give the source a 1st-level slot (Silvery Barbs' cost).
+        a.world.encounters.get_mut(&enc).unwrap().token_mut(tok).unwrap().slots.push((1, 1));
+        let session = blackletter_protocol::ids::SessionId::new_v4();
+        let spec_op = OpId::new_v4();
+        a.handle(session, &ClientCommand {
+            op_id: spec_op, expected_build_revision: None, expected_combat_revision: None,
+            payload: CommandPayload::RequestRoll {
+                spec: roll_spec(tok),
+                method: blackletter_protocol::rolls::RollMethod::Digital,
+            },
+        });
+        let out = a.handle(session, &ClientCommand {
+            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+            payload: CommandPayload::ResolveReaction {
+                reaction: "silvery-barbs".into(),
+                source: tok,
+                target_op: spec_op,
+            },
+        });
+        let bodies = match out { Outcome::Applied { bodies, .. } => bodies, o => panic!("{o:?}") };
+        let reroll = bodies.iter().find_map(|b| match b {
+            MessageBody::Roll(c) => Some(c.clone()),
+            _ => None,
+        }).expect("the forced reroll card");
+        assert_eq!(reroll.spec_op, spec_op, "the reroll replaces the same card");
+        assert!(reroll.outcome.as_deref().unwrap().contains("must use the new roll"));
+        assert_eq!(
+            a.world.encounters[&enc].token(tok).unwrap().slots,
+            vec![(1, 0)],
+            "the 1st-level slot is spent",
+        );
+        // A second reaction: no slot left — rejected, and the corpus
+        // gate rejects non-reactions too.
+        let out = a.handle(session, &ClientCommand {
+            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+            payload: CommandPayload::ResolveReaction {
+                reaction: "silvery-barbs".into(),
+                source: tok,
+                target_op: spec_op,
+            },
+        });
+        assert!(matches!(&out, Outcome::Rejected { reason, .. } if reason.contains("no level-1 slot")), "{out:?}");
+        let out = a.handle(session, &ClientCommand {
+            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+            payload: CommandPayload::ResolveReaction {
+                reaction: "spike-growth".into(),
+                source: tok,
+                target_op: spec_op,
+            },
+        });
+        assert!(matches!(&out, Outcome::Rejected { reason, .. } if reason.contains("not a reaction")), "{out:?}");
+        // Replay: the slot is spent exactly once (the ResolveReaction
+        // row pays; the RecordRoll row carries the reroll result).
+        let conn = wal::open(&dir.join("events.db")).unwrap();
+        let mut a2 = TableActor::new(conn, 8);
+        a2.corpus = CorpusHandle::load(&corpus_dir, blackletter_types::database::reference::Edition::Y2014).unwrap();
+        a2.world.encounters.insert(enc, a.world.encounters[&enc].clone());
+        // Undo the live slot spend before replay re-pays it.
+        a2.world.encounters.get_mut(&enc).unwrap().token_mut(tok).unwrap().slots = vec![(1, 1)];
+        a2.replay().unwrap();
+        assert_eq!(a2.world.encounters[&enc].token(tok).unwrap().slots, vec![(1, 0)]);
+        let replayed = a2.cards.iter().find(|c| c.spec_op == spec_op).unwrap();
+        assert_eq!(replayed.natural, reroll.natural, "replay lands the same reroll");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&corpus_dir).ok();
     }
 
     #[test]

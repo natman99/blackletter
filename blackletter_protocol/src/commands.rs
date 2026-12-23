@@ -86,6 +86,30 @@ pub enum CommandPayload {
     EncounterTurn {
         encounter: EncounterId,
     },
+    // --- reactions (plan Phase 3: RollCard right-click menus) ---
+    /// Fire a corpus reaction against a roll card: the actor checks
+    /// the row is a reaction, spends the source's resource (slot
+    /// level from the row), and applies the effect (Silvery Barbs:
+    /// the target rerolls and must use the new roll).
+    ResolveReaction {
+        /// Corpus slug of the reaction (resolved server-side — the
+        /// client names it, the actor verifies it).
+        reaction: String,
+        /// Who pays for it (slot, meter).
+        source: TokenId,
+        /// The RollCard (`spec_op`) being reacted to.
+        target_op: OpId,
+    },
+    // --- server-generated rows (never client-authored; the
+    // transport filters them in Phase 4) ---
+    /// The actor's record of a resolved Digital roll / reaction
+    /// reroll: the WAL row carries the RESULT, so replay rebuilds
+    /// identical cards without re-rolling (the OS RNG would give
+    /// different numbers). Same "server writes a follow-up row"
+    /// pattern as `UndoState`.
+    RecordRoll {
+        card: crate::rolls::RollCard,
+    },
     // --- token light (plan v2.1 "one-key token light toggle") ---
     /// Set the token's light radii in feet, (bright, dim); `None`
     /// extinguishes. The actor validates the range and answers with
@@ -193,6 +217,8 @@ mod tests {
             "place-zone",
             "end-zone",
             "encounter-turn",
+            "resolve-reaction",
+            "record-roll",
             "say",
             "undo",
             "set-token-light",
@@ -228,6 +254,29 @@ mod tests {
             },
             CommandPayload::EndZone { zone: ZoneId::new_v4() },
             CommandPayload::EncounterTurn { encounter: EncounterId::new_v4() },
+            CommandPayload::ResolveReaction {
+                reaction: "silvery-barbs".into(),
+                source: TokenId::new_v4(),
+                target_op: OpId::new_v4(),
+            },
+            CommandPayload::RecordRoll {
+                card: crate::rolls::RollCard {
+                    spec_op: OpId::new_v4(),
+                    spec: crate::rolls::RollSpec {
+                        label: "1d20+5".into(),
+                        dice: Some("1d20".into()),
+                        bonus: 5,
+                        token: TokenId::new_v4(),
+                        against: None,
+                    },
+                    method: crate::rolls::RollMethod::Digital,
+                    natural: Some(17),
+                    total: Some(22),
+                    crit: false,
+                    fumble: false,
+                    outcome: None,
+                },
+            },
             CommandPayload::Say { text: "hi".into(), whisper_to: vec![] },
             CommandPayload::Undo {},
             CommandPayload::SetTokenLight { token: TokenId::new_v4(), radii_ft: Some((20, 20)) },
