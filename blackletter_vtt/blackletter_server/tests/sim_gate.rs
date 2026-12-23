@@ -54,6 +54,7 @@ fn seed_actor(dir: &PathBuf, n_tokens: usize, decoy: bool) -> (TableActor, Encou
             encounter: enc,
             label: format!("T{i}"),
             pos: Pos(i as i32, 0),
+            faction: blackletter_table::state::Faction::Hostile,
             hp_current: 30,
             hp_max: 30,
             temp_hp: 0,

@@ -22,6 +22,23 @@ use crate::grid::Pos;
 use crate::policy::{self, Viewer};
 use crate::zones::Zone;
 
+/// Who a token fights for — the semantic key the rubrication layer
+/// colors with (plan §2.2: color enters the canvas only through the
+/// locked vocabulary: `party` for PCs, `danger` for hostiles,
+/// `accent` for neutral/selected). The DM authors it; it is table
+/// truth, not a render-side guess.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Faction {
+    /// A PC / ally of the party.
+    Party,
+    /// A hostile.
+    Hostile,
+    /// Neutral / unaligned (the default: an unassigned token must
+    /// not read as an ally or an enemy).
+    #[default]
+    Neutral,
+}
+
 /// A token's table-side combat truth. The full `Character` sheet
 /// lives server-side keyed by token; the table holds the mutable
 /// combat mirror + the sync counters Phase 0 landed.
@@ -31,6 +48,11 @@ pub struct Token {
     pub encounter: EncounterId,
     pub label: String,
     pub pos: Pos,
+    /// Who this token fights for (render-side rubrication key).
+    /// `serde(default)`: WAL/snapshot data predating the field
+    /// deserializes as `Neutral` rather than failing replay.
+    #[serde(default)]
+    pub faction: Faction,
     pub hp_current: i32,
     pub hp_max: i32,
     pub temp_hp: i32,
@@ -223,6 +245,7 @@ mod tests {
             encounter: EncounterId::new_v4(),
             label: "Goblin".into(),
             pos: Pos(0, 0),
+            faction: Faction::Hostile,
             hp_current: 10,
             hp_max: 10,
             temp_hp: 0,
