@@ -57,8 +57,11 @@ pub const SDF_PX_PER_CELL: i32 = 32;
 pub const TEX_CELLS: i32 = 48;
 pub const TEX_ORIGIN: i32 = -24;
 
-/// Laser-cut wall band half-width, world px.
-const WALL_HALF_PX: f32 = 3.0;
+/// Laser-cut wall band half-width, world px (the extruded cap:
+/// plan §2.2's 4-6px architectural cap).
+const WALL_HALF_PX: f32 = 5.0;
+/// The bevel face's strip width inside the band, world px.
+const BEVEL_HALF_PX: f32 = 2.0;
 /// Dot-grid spacing inside floor, world px (half a cell).
 const DOT_SPACING_PX: f32 = 10.0;
 
@@ -470,18 +473,28 @@ pub struct DraftMaterial {
     #[texture(0)]
     #[sampler(1)]
     pub sdf: Handle<Image>,
-    /// (world px per SDF texel, dot spacing px, wall half px, unused)
+    /// (world px per SDF texel, dot spacing px, wall half px,
+    /// bevel strip half px)
     #[uniform(2)]
     pub params: Vec4,
+    /// The raised top face of the extruded wall cap.
     #[uniform(3)]
-    pub wall_color: Vec4,
+    pub wall_top: Vec4,
+    /// The darker bevel face hugging the cut edge.
     #[uniform(4)]
-    pub dot_color: Vec4,
+    pub wall_bevel: Vec4,
+    /// The 1px hairline cut edge ON the boundary (pale ink).
     #[uniform(5)]
-    pub accent: Vec4,
+    pub hairline: Vec4,
+    /// Floor interior fill (`room_fill`).
+    #[uniform(6)]
+    pub floor_fill: Vec4,
+    /// Dot grid over the floor (`border()` at 40%).
+    #[uniform(7)]
+    pub dot_color: Vec4,
     /// Quad rect in world px: (x0, y0, w, h) — the shader recovers
     /// world coords from uv for the dot grid.
-    #[uniform(6)]
+    #[uniform(8)]
     pub quad_rect: Vec4,
 }
 
@@ -555,17 +568,20 @@ pub fn spawn_draft_quad(
     let lo = TEX_ORIGIN as f32 * CELL_PX;
     let img = images.add(sdf_image(&baker));
     let p = &theme.palette;
+    let m = &theme.map_tokens;
     let mat = materials.add(DraftMaterial {
         sdf: img.clone(),
         params: Vec4::new(
             CELL_PX / SDF_PX_PER_CELL as f32,
             DOT_SPACING_PX,
             WALL_HALF_PX,
-            0.0,
+            BEVEL_HALF_PX,
         ),
-        wall_color: theme::rgb_vec4(p.text, 1.0),
-        dot_color: theme::rgb_vec4(p.accent, 0.35),
-        accent: theme::rgb_vec4(p.accent, 1.0),
+        wall_top: theme::rgb_vec4(m.wall_light, 1.0),
+        wall_bevel: theme::rgb_vec4(m.wall_dark, 1.0),
+        hairline: theme::rgb_vec4(p.text_dim, 1.0),
+        floor_fill: theme::rgb_vec4(m.room_fill, 1.0),
+        dot_color: theme::rgb_vec4(p.border, 0.4),
         quad_rect: Vec4::new(lo, lo, span, span),
     });
     let quad = commands
