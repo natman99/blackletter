@@ -307,12 +307,11 @@ pub fn reaction_menu(
 pub fn reaction_slot_keys(
     mode: Res<InputMode>,
     keys: Res<ButtonInput<KeyCode>>,
-    menu: Res<ReactionMenu>,
+    mut menu: ResMut<ReactionMenu>,
     slots: Res<ReactionSlots>,
     selection: Res<crate::input::Selection>,
     mirror: Res<ZoneMirror>,
     session: Res<LocalSession>,
-    mut mut_menu: ResMut<ReactionMenu>,
 ) {
     if *mode != InputMode::Table || !menu.0 {
         return;
@@ -352,7 +351,7 @@ pub fn reaction_slot_keys(
             },
         },
     ));
-    mut_menu.0 = false;
+    menu.0 = false;
 }
 
 /// A reaction button click fires `ResolveReaction`: selected token
