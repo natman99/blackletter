@@ -1,8 +1,15 @@
 //! Cockpit chrome (plan §3.7, v2 fold): the drafting-table frame —
-//! coordinate rails that track the camera, and the bottom hotkey
-//! tray that shows only the active mode's keys. Zero gutters, 1px
-//! `border` rules, `text_faint` glyphs, all colors from
-//! `ActiveTheme` (the first UI consumer of the theme crate).
+//! a top bar (mark, scene title, breadcrumb, utility controls), a
+//! left initiative rail fed by the token mirror, a right Room
+//! Inspector drawer over real table data, camera-tracked coordinate
+//! rails, and the bottom hotkey tray that shows only the active
+//! mode's keys. Zero gutters, 1px `border` rules, `text_faint`
+//! glyphs, tabular JetBrains Mono, all colors from `ActiveTheme`.
+//!
+//! Docking rule (mockup guardrail #1): docked chrome is flush to
+//! the window edges with 1px `border` hairline dividers — no
+//! gutters, no drop shadows, no rounded cards. Only pills/modals
+//! float.
 //!
 //! The rails are *live*: each one reads its own camera's transform,
 //! projection scale, and window size, so the labels scroll with the
@@ -19,30 +26,43 @@
 //! grid runs negative for the sketch field and 0..n for imported
 //! maps, and a called-out "12, 7" has to mean one thing.
 //!
-//! Spawning uses the 0.20 `children![...]` idiom. (BSN `bsn!` scenes
-//! are static authoring templates; this UI is generated in loops from
-//! the runtime palette, so the dynamic spawners are the right tool.)
+//! The initiative rail and inspector are *mirrors*, not owners:
+//! they render what the token mirror and `TableMap`/`FogState`
+//! already hold (mockup guardrail #4 — the mockup's garbled stats
+//! are layout placeholders; every number here is computed from
+//! real table state). There is no initiative field in the protocol
+//! yet, so the rail shows the staged encounter order (position in
+//! the rail = staged order), not invented initiative rolls.
 
 use std::collections::HashMap;
 
 use bevy::prelude::*;
 use bevy::camera::RenderTarget;
-use bevy::ui::{BackgroundColor, BorderColor, UiTargetCamera};
+use bevy::ui::widget::ImageNode;
+use bevy::ui::{BackgroundColor, BorderColor, BorderRadius, CornerRadius, UiTargetCamera};
+use bevy::ui_widgets::{Activate, ActivateOnPress, Button};
 use bevy::window::PrimaryWindow;
 
+use blackletter_table::state::Faction;
 use blackletter_theme::Palette;
 
 use crate::input::InputMode;
-use crate::mirror::CELL_PX;
-use crate::theme::ActiveTheme;
+use crate::mirror::{CELL_PX, TokenView};
+use crate::theme::{ActiveTheme, UiFonts};
 
-/// Rail thickness in logical px (plan: hairline frame, not a panel).
+/// Coordinate-rail thickness in logical px (plan: hairline frame,
+/// not a panel).
 pub const RAIL_PX: f32 = 22.0;
-/// Left rail width: a bit wider than the top rail so the letters
-/// (and two-digit rows) get breathing room on their right.
+/// Coordinate rail width (numbers column).
 pub const LEFT_RAIL_PX: f32 = 34.0;
+/// Initiative rail width (leftmost column).
+pub const INIT_RAIL_PX: f32 = 64.0;
+/// Top bar height in logical px.
+pub const TOP_BAR_PX: f32 = 44.0;
 /// Tray height in logical px.
 pub const TRAY_PX: f32 = 30.0;
+/// Room Inspector drawer width in logical px.
+pub const INSPECTOR_PX: f32 = 280.0;
 /// Below this pitch (logical px), labels thin out so glyphs never
 /// overlap at far zoom.
 const MIN_LABEL_PITCH: f32 = 20.0;
@@ -73,15 +93,50 @@ pub enum Axis {
 }
 
 /// A rail bar, bound to the camera whose viewport it tracks.
+/// `lead_px` is the rail's inset from the window edge along its
+/// axis (the initiative rail and top bar occupy the outer bands).
 #[derive(Component)]
 pub struct RailBar {
     pub cam: Entity,
     pub axis: Axis,
+    pub lead_px: f32,
+    /// Trailing inset (the top rail stops short of the inspector
+    /// drawer; the plan's rail length subtracts it).
+    pub trail_px: f32,
 }
 
 /// Marks a generated rail cell (rebuilt when the rail plan changes).
 #[derive(Component)]
 pub struct RailCell;
+
+/// The Room Inspector drawer's open/closed state (per app: the DM
+/// cockpit's drawer; the player window has no inspector).
+#[derive(Resource, Debug, Clone, Copy)]
+pub struct InspectorOpen(pub bool);
+
+impl Default for InspectorOpen {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+/// Marks the inspector panel root (despawned on toggle/theme).
+#[derive(Component)]
+pub struct InspectorPanel;
+
+/// Marks the initiative rail's content container (rebuilt when the
+/// token mirror's roster signature changes).
+#[derive(Component)]
+pub struct InitRail;
+
+/// Marks initiative-rail rows (despawned on roster change), and
+/// carries the token the row selects on click.
+#[derive(Component)]
+pub struct InitRow(pub blackletter_protocol::ids::TokenId);
+
+/// Marks the panel-toggle button (the observer filters on it).
+#[derive(Component)]
+pub struct PanelToggle;
 
 /// The table cameras, so chrome (and friends) can target each window.
 #[derive(Resource, Debug, Clone, Copy)]
@@ -113,16 +168,117 @@ fn surface(p: &Palette) -> (BackgroundColor, BorderColor) {
     )
 }
 
+/// Opaque chrome surface (the top bar and inspector sit over the
+/// map as solid docked panes, per the mockup's frame).
+fn solid(p: &Palette) -> (BackgroundColor, BorderColor) {
+    (BackgroundColor(col(p.surface)), BorderColor::all(col(p.border)))
+}
+
+/// Mono text at a size, in a palette color (0.20.1 UI text is
+/// component triples, not a builder chain).
+fn mono(
+    fonts: &UiFonts,
+    text: impl Into<String>,
+    size: f32,
+    c: blackletter_theme::Rgb,
+) -> (Text, TextFont, TextColor) {
+    (
+        Text::new(text.into()),
+        TextFont {
+            font: fonts.regular.clone().into(),
+            font_size: FontSize::Px(size),
+            ..default()
+        },
+        TextColor(col(c)),
+    )
+}
+
+/// Prose (Allo, the ecosystem body face — the GUI app's
+/// `design::SANS`): titles, breadcrumbs, names. Technical surfaces
+/// (numbers, coords, keycaps, telemetry, all-caps labels) stay
+/// mono, matching `design::MONO`.
+fn prose(
+    fonts: &UiFonts,
+    text: impl Into<String>,
+    size: f32,
+    c: blackletter_theme::Rgb,
+) -> (Text, TextFont, TextColor) {
+    (
+        Text::new(text.into()),
+        TextFont {
+            font: fonts.prose.clone().into(),
+            font_size: FontSize::Px(size),
+            weight: FontWeight(400),
+            ..default()
+        },
+        TextColor(col(c)),
+    )
+}
+
+/// Prose at medium weight (500): buttons, chips, rows — the GUI's
+/// "meta/chips/keys 11px/500" tier.
+fn prose_medium(
+    fonts: &UiFonts,
+    text: impl Into<String>,
+    size: f32,
+    c: blackletter_theme::Rgb,
+) -> (Text, TextFont, TextColor) {
+    (
+        Text::new(text.into()),
+        TextFont {
+            font: fonts.prose.clone().into(),
+            font_size: FontSize::Px(size),
+            weight: FontWeight::MEDIUM,
+            ..default()
+        },
+        TextColor(col(c)),
+    )
+}
+
+/// Bold variant.
+fn mono_bold(
+    fonts: &UiFonts,
+    text: impl Into<String>,
+    size: f32,
+    c: blackletter_theme::Rgb,
+) -> (Text, TextFont, TextColor) {
+    (
+        Text::new(text.into()),
+        TextFont {
+            font: fonts.bold.clone().into(),
+            font_size: FontSize::Px(size),
+            ..default()
+        },
+        TextColor(col(c)),
+    )
+}
+
 /// Build chrome for every live window (DM always; player chrome
 /// only while its camera exists).
-pub fn spawn_chrome(mut commands: Commands, cams: Res<TableCameras>, theme: Res<ActiveTheme>) {
-    spawn_chrome_for(&mut commands, cams.dm, &theme, true);
+pub fn spawn_chrome(
+    mut commands: Commands,
+    cams: Res<TableCameras>,
+    theme: Res<ActiveTheme>,
+    fonts: Res<UiFonts>,
+    assets: Res<AssetServer>,
+    inspector: Res<InspectorOpen>,
+) {
+    spawn_chrome_for(&mut commands, cams.dm, &theme, &fonts, &assets, &inspector, true);
     if let Some(p) = cams.player {
-        spawn_chrome_for(&mut commands, p, &theme, false);
+        spawn_chrome_for(&mut commands, p, &theme, &fonts, &assets, &InspectorOpen(false), false);
     }
 }
 
-pub fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveTheme, is_dm: bool) {
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_chrome_for(
+    commands: &mut Commands,
+    cam: Entity,
+    theme: &ActiveTheme,
+    fonts: &UiFonts,
+    assets: &AssetServer,
+    inspector: &InspectorOpen,
+    is_dm: bool,
+) {
     let p = &theme.palette;
 
     // Every piece is pinned to a window edge (absolute), NOT flex-
@@ -131,16 +287,95 @@ pub fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveThem
     // tray off-screen. Here the rails get their size from the window
     // (insets) and clip overflow; cells never shrink.
 
-    // Top rail: pinned to the top edge, clipped past the window.
-    // The corner box (width = left rail) keeps the numbers aligned
-    // with the table area; cells are generated by `sync_rails`.
+    // ---- top bar (DM cockpit only: the player window's frame is
+    // rails + tray, its scene title is the DM's authoring state) ----
+    if is_dm {
+        let top_bar = commands
+            .spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::ZERO,
+                    right: Val::ZERO,
+                    top: Val::ZERO,
+                    height: Val::Px(TOP_BAR_PX),
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(10.0),
+                    padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                    border: UiRect::bottom(Val::Px(1.0)),
+                    ..default()
+                },
+                solid(p),
+                children![
+                    // The D20 nib mark, tinted `accent` (the ImageNode
+                    // tint multiplies the black glyph's alpha mask).
+                    (
+                        Node {
+                            width: Val::Px(26.0),
+                            height: Val::Px(26.0),
+                            flex_shrink: 0.0,
+                            ..default()
+                        },
+                        ImageNode {
+                            image: assets.load("icons/d20.png"),
+                            color: col(p.accent),
+                            ..default()
+                        },
+                    ),
+                    (
+                        Node {
+                            display: Display::Flex,
+                            flex_direction: FlexDirection::Column,
+                            row_gap: Val::Px(2.0),
+                            flex_grow: 1.0,
+                            ..default()
+                        },
+                        children![
+                            prose_medium(fonts, "BLACKLETTER TABLE", 14.0, p.text),
+                            prose(fonts, "local session \u{203a} tactical sketch", 11.0, p.text_faint),
+                        ],
+                    ),
+                ],
+            ))
+            .id();
+        // Utility controls, right-aligned in the bar.
+        let controls = commands
+            .spawn((
+                Node {
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Row,
+                    column_gap: Val::Px(6.0),
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+                children![
+                    (chrome_button(p, fonts, "view"),),
+                    (chrome_button(p, fonts, "layers"),),
+                    (chrome_button(p, fonts, "lock"),),
+                    (
+                        chrome_button(p, fonts, if inspector.0 { "panel x" } else { "panel" }),
+                        PanelToggle,
+                    ),
+                ],
+            ))
+            .id();
+        commands.entity(top_bar).add_child(controls);
+    }
+
+    // ---- coordinate rails (re-anchored inside the new frame) ----
+    // Top coord rail: below the top bar, right of the coord column.
+    let lead_x = if is_dm { INIT_RAIL_PX + LEFT_RAIL_PX } else { LEFT_RAIL_PX };
     let top = commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::ZERO,
-                right: Val::ZERO,
-                top: Val::ZERO,
+                left: Val::Px(if is_dm { INIT_RAIL_PX } else { 0.0 }),
+                // The top rail stops at the inspector drawer (the
+                // drawer owns the right band; a rail running under
+                // it draws its numbers through the header).
+                right: if is_dm && inspector.0 { Val::Px(INSPECTOR_PX) } else { Val::ZERO },
+                top: Val::Px(if is_dm { TOP_BAR_PX } else { 0.0 }),
                 height: Val::Px(RAIL_PX),
                 display: Display::Flex,
                 flex_direction: FlexDirection::Row,
@@ -149,7 +384,7 @@ pub fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveThem
                 ..default()
             },
             surface(p),
-            RailBar { cam, axis: Axis::X },
+            RailBar { cam, axis: Axis::X, lead_px: lead_x, trail_px: if is_dm && inspector.0 { INSPECTOR_PX } else { 0.0 } },
             children![(
                 (
                     Node {
@@ -164,7 +399,11 @@ pub fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveThem
                     surface(p),
                     children![(
                         Text::new("\u{25a3}"), // half block: the ledger mark
-                        TextFont { font_size: FontSize::Px(11.0), ..default() },
+                        TextFont {
+                            font: fonts.regular.clone().into(),
+                            font_size: FontSize::Px(11.0),
+                            ..default()
+                        },
                         TextColor(col(p.text_faint)),
                     )],
                 ),
@@ -172,14 +411,15 @@ pub fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveThem
         ))
         .id();
 
-    // Left rail: pinned between the top rail and the tray, so it
-    // never overlaps either; cells are generated by `sync_rails`.
+    // Left coord rail: right of the initiative rail, between the
+    // top coord rail and the tray; cells generated by `sync_rails`.
+    let lead_y = if is_dm { TOP_BAR_PX + RAIL_PX } else { RAIL_PX };
     let left = commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::ZERO,
-                top: Val::Px(RAIL_PX),
+                left: Val::Px(if is_dm { INIT_RAIL_PX } else { 0.0 }),
+                top: Val::Px(lead_y),
                 bottom: Val::Px(TRAY_PX),
                 width: Val::Px(LEFT_RAIL_PX),
                 display: Display::Flex,
@@ -189,10 +429,59 @@ pub fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveThem
                 ..default()
             },
             surface(p),
-            RailBar { cam, axis: Axis::Y },
+            RailBar { cam, axis: Axis::Y, lead_px: lead_y, trail_px: 0.0 },
         ))
         .id();
 
+    // ---- initiative rail (DM cockpit only: turn order is the
+    // DM's staged roster; players see the active token's ring on
+    // the map, not the roster) ----
+    if is_dm {
+        commands.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::ZERO,
+                top: Val::Px(TOP_BAR_PX),
+                bottom: Val::Px(TRAY_PX),
+                width: Val::Px(INIT_RAIL_PX),
+                display: Display::Flex,
+                flex_direction: FlexDirection::Column,
+                overflow: Overflow::clip_y(),
+                border: UiRect::right(Val::Px(1.0)),
+                ..default()
+            },
+            solid(p),
+            InitRail,
+            children![(
+                (
+                    Node {
+                        height: Val::Px(22.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        border: UiRect::bottom(Val::Px(1.0)),
+                        ..default()
+                    },
+                    children![(
+                        Text::new("\u{21c4}"), // turn-order sort mark
+                        TextFont {
+                            font: fonts.regular.clone().into(),
+                            font_size: FontSize::Px(12.0),
+                            ..default()
+                        },
+                        TextColor(col(p.text_faint)),
+                    )],
+                ),
+            )],
+        ));
+    }
+
+    // ---- Room Inspector drawer (DM only; toggled by the panel
+    // button / `i`) ----
+    if is_dm && inspector.0 {
+        spawn_inspector(commands, p, fonts);
+    }
+
+    // ---- tray ----
     // Tray key container first: chips land in it, not the bar.
     let keys_box = commands
         .spawn((
@@ -235,8 +524,12 @@ pub fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveThem
             surface(p),
             children![(
                 Text::new(mode_label(InputMode::Table)),
-                TextFont { font_size: FontSize::Px(12.0), ..default() },
-                TextColor(col(p.accent)),
+                TextFont {
+                    font: fonts.bold.clone().into(),
+                    font_size: FontSize::Px(12.0),
+                    ..default()
+                },
+                TextColor(col(mode_text(*p, InputMode::Table))),
                 ModeLabel,
             )],
         ))
@@ -261,7 +554,8 @@ pub fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveThem
             },
             UiTargetCamera(cam),
             ChromeRoot,
-            // Chrome must never eat pointer events meant for the table.
+            // Chrome must never eat pointer events meant for the
+            // table — buttons opt back in with Pickable::AUTO.
             bevy::picking::Pickable::IGNORE,
         ))
         .id();
@@ -271,16 +565,139 @@ pub fn spawn_chrome_for(commands: &mut Commands, cam: Entity, theme: &ActiveThem
 
     // Tray key chips for the initial mode (inside the container).
     for key in tray_keys(InputMode::Table) {
-        let chip = commands.spawn(key_chip(p, key)).id();
+        let chip = commands.spawn(key_chip(p, fonts, key)).id();
         commands.entity(keys_box).add_child(chip);
     }
 }
 
+/// A docked top-bar utility button: hairline-bordered chip, mono
+/// label. The panel toggle is functional; the others are staged
+/// controls (they render their state slot; the behavior lands with
+/// the view-as / layer work).
+#[must_use]
+fn chrome_button(p: &Palette, fonts: &UiFonts, label: &str) -> impl Bundle {
+    (
+        Node {
+            height: Val::Px(22.0),
+            padding: UiRect::axes(Val::Px(8.0), Val::Px(2.0)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        Button,
+        ActivateOnPress,
+        BackgroundColor(col(p.surface_alt)),
+        BorderColor::all(col(p.border_strong)),
+        children![(
+            Text::new(label.to_string()),
+            TextFont {
+                font: fonts.prose.clone().into(),
+                font_size: FontSize::Px(11.0),
+                weight: FontWeight::MEDIUM,
+                ..default()
+            },
+            TextColor(col(p.text_dim)),
+        )],
+    )
+}
+
+/// The Room Inspector drawer: header, telemetry strip, and token
+/// census — every number computed from real table state by
+/// `sync_inspector` (the text nodes carry marker components so the
+/// sync can rewrite them without rebuilding the panel).
+fn spawn_inspector(commands: &mut Commands, p: &Palette, fonts: &UiFonts) -> Entity {
+    commands.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            right: Val::ZERO,
+            top: Val::Px(TOP_BAR_PX),
+            bottom: Val::Px(TRAY_PX),
+            width: Val::Px(INSPECTOR_PX),
+            display: Display::Flex,
+            flex_direction: FlexDirection::Column,
+            overflow: Overflow::clip_y(),
+            border: UiRect::left(Val::Px(1.0)),
+            ..default()
+        },
+        solid(p),
+        InspectorPanel,
+        children![
+            // Header
+            (
+                (
+                    Node {
+                        height: Val::Px(30.0),
+                        display: Display::Flex,
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::SpaceBetween,
+                        padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                        border: UiRect::bottom(Val::Px(1.0)),
+                        ..default()
+                    },
+                    children![
+                        mono_bold(fonts, "ROOM INSPECTOR", 12.0, p.text),
+                        mono(fonts, "\u{00d7}", 12.0, p.text_faint),
+                    ],
+                ),
+            ),
+            // Telemetry rows (rewritten by sync_inspector).
+            (
+                (
+                    Node {
+                        display: Display::Flex,
+                        flex_direction: FlexDirection::Column,
+                        padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
+                        row_gap: Val::Px(6.0),
+                        ..default()
+                    },
+                    children![
+                        ((Text::new("scene: -"), TextFont { font: fonts.regular.clone().into(), font_size: FontSize::Px(11.0), ..default() }, TextColor(col(p.text_dim)), InspectorLine("scene"))),
+                        ((Text::new("extent: -"), TextFont { font: fonts.regular.clone().into(), font_size: FontSize::Px(11.0), ..default() }, TextColor(col(p.text_dim)), InspectorLine("extent"))),
+                        ((Text::new("terrain: -"), TextFont { font: fonts.regular.clone().into(), font_size: FontSize::Px(11.0), ..default() }, TextColor(col(p.text_dim)), InspectorLine("terrain"))),
+                        ((Text::new("fog: -"), TextFont { font: fonts.regular.clone().into(), font_size: FontSize::Px(11.0), ..default() }, TextColor(col(p.text_dim)), InspectorLine("fog"))),
+                    ],
+                ),
+            ),
+            // Token census header + rows.
+            (
+                (
+                    Node {
+                        display: Display::Flex,
+                        flex_direction: FlexDirection::Column,
+                        padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
+                        row_gap: Val::Px(6.0),
+                        border: UiRect::top(Val::Px(1.0)),
+                        ..default()
+                    },
+                    children![
+                        mono_bold(fonts, "ENCOUNTER", 11.0, p.text_faint),
+                        ((Text::new("-"), TextFont { font: fonts.regular.clone().into(), font_size: FontSize::Px(11.0), ..default() }, TextColor(col(p.text_dim)), InspectorLine("census"))),
+                        ((Text::new("-"), TextFont { font: fonts.regular.clone().into(), font_size: FontSize::Px(11.0), ..default() }, TextColor(col(p.text_dim)), InspectorLine("selected"))),
+                    ],
+                ),
+            ),
+        ],
+    ))
+    .id()
+}
+
+/// Inspector text lines, tagged by kind (rewritten in place by
+/// `sync_inspector`). One component, not six: six separate
+/// `Single<&mut Text, With<Marker>>` params are not provably
+/// disjoint (B0001) — one query over the tag is.
+#[derive(Component)]
+pub struct InspectorLine(pub &'static str);
+
 /// A tray entry: `key description` in `text_dim`.
-fn key_chip(p: &Palette, key: &str) -> impl Bundle {
+fn key_chip(p: &Palette, fonts: &UiFonts, key: &str) -> impl Bundle {
     (
         Text::new(key.to_string()),
-        TextFont { font_size: FontSize::Px(12.0), ..default() },
+        TextFont {
+            font: fonts.regular.clone().into(),
+            font_size: FontSize::Px(12.0),
+            ..default()
+        },
         TextColor(col(p.text_dim)),
         TrayKeyChip,
     )
@@ -292,6 +709,18 @@ fn mode_label(mode: InputMode) -> &'static str {
         InputMode::Table => "TABLE",
         InputMode::Inspect => "INSPECT",
         InputMode::Draft => "DRAFT",
+    }
+}
+
+/// The mode badge's color (mockup: NORMAL muted, INSERT good,
+/// DRAFT editing): Table reads muted, Inspect is the "hands on
+/// keyboard" state in `success`, Draft is authoring in `accent`.
+#[must_use]
+fn mode_text(p: Palette, mode: InputMode) -> blackletter_theme::Rgb {
+    match mode {
+        InputMode::Table => p.text_dim,
+        InputMode::Inspect => p.success,
+        InputMode::Draft => p.accent,
     }
 }
 
@@ -309,6 +738,7 @@ fn tray_keys(mode: InputMode) -> &'static [&'static str] {
             "c focus",
             "g grade",
             "t theme",
+            "i panel",
             "b draft",
         ],
         InputMode::Inspect => &["Tab table", "arrows pan", "wheel zoom"],
@@ -333,22 +763,24 @@ pub fn sync_tray(
     mode: Res<InputMode>,
     mut last: Local<InputMode>,
     theme: Res<ActiveTheme>,
+    fonts: Res<UiFonts>,
     mut commands: Commands,
     keys_roots: Query<Entity, With<TrayKeys>>,
-    mut labels: Query<&mut Text, With<ModeLabel>>,
+    mut labels: Query<(&mut Text, &mut TextColor), With<ModeLabel>>,
 ) {
     if *mode == *last {
         return;
     }
     *last = *mode;
     let p = &theme.palette;
-    for mut text in labels.iter_mut() {
+    for (mut text, mut color) in labels.iter_mut() {
         *text = Text::new(mode_label(*mode));
+        *color = TextColor(col(mode_text(*p, *mode)));
     }
     commands.despawn_all::<With<TrayKeyChip>>();
     for root in keys_roots.iter() {
         for key in tray_keys(*mode) {
-            let chip = commands.spawn(key_chip(p, key)).id();
+            let chip = commands.spawn(key_chip(p, &fonts, key)).id();
             commands.entity(root).add_child(chip);
         }
     }
@@ -375,6 +807,7 @@ pub(crate) struct RailPlan {
 /// frame.
 pub fn sync_rails(
     theme: Res<ActiveTheme>,
+    fonts: Res<UiFonts>,
     cams: Query<(&Transform, &Projection, &RenderTarget), With<Camera>>,
     windows: Query<&Window>,
     // Optional on purpose: the primary window is the DM cockpit,
@@ -393,7 +826,7 @@ pub fn sync_rails(
         // closed): the chrome root goes with it; skip.
         let Ok((xf, proj, target)) = cams.get(bar.cam) else { continue };
         let RenderTarget::Window(wref) = *target else { continue };
-        let cam_window: &Window = match wref {
+        let window: &Window = match wref {
             bevy::window::WindowRef::Primary => match primary.single() {
                 Ok(w) => w,
                 Err(_) => continue,
@@ -403,7 +836,6 @@ pub fn sync_rails(
                 Err(_) => continue,
             },
         };
-        let window = cam_window;
         let Projection::Orthographic(ortho) = proj else { continue };
         let zoom = ortho.scale;
 
@@ -426,11 +858,11 @@ pub fn sync_rails(
         let plan = match bar.axis {
             Axis::X => {
                 // Cells begin after the corner box: the rail's
-                // leading edge is LEFT_RAIL_PX logical px in from
-                // the window edge, so the world coordinate there is
-                // what labels must align to.
-                let world_left = cx - lw / 2.0 * zoom + LEFT_RAIL_PX * zoom;
-                let rail_len = lw - LEFT_RAIL_PX;
+                // leading edge is `lead_px` logical px in from the
+                // window edge, so the world coordinate there is what
+                // labels must align to.
+                let world_left = cx - lw / 2.0 * zoom + bar.lead_px * zoom;
+                let rail_len = lw - bar.lead_px - bar.trail_px;
                 let start = world_left.div_euclid(CELL_PX) as i32;
                 let first_size =
                     pitch - (world_left - start as f32 * CELL_PX) / zoom;
@@ -439,9 +871,9 @@ pub fn sync_rails(
             Axis::Y => {
                 // Rails read top-to-bottom; world y grows upward,
                 // so the rail's top edge shows the highest coord.
-                // The rail starts below the top rail (RAIL_PX).
-                let world_top = cy + lh / 2.0 * zoom - RAIL_PX * zoom;
-                let rail_len = lh - RAIL_PX - TRAY_PX;
+                // The rail starts below the top rails (`lead_px`).
+                let world_top = cy + lh / 2.0 * zoom - bar.lead_px * zoom;
+                let rail_len = lh - bar.lead_px - TRAY_PX;
                 let start = world_top.div_euclid(CELL_PX) as i32;
                 // The leading cell pokes ABOVE the rail's top edge:
                 // its visible height runs from its bottom (start*C)
@@ -498,7 +930,11 @@ pub fn sync_rails(
                     RailCell,
                     children![(
                         Text::new(label),
-                        TextFont { font_size: FontSize::Px(11.0), ..default() },
+                        TextFont {
+                            font: fonts.regular.clone().into(),
+                            font_size: FontSize::Px(11.0),
+                            ..default()
+                        },
                         TextColor(col(p.text_faint)),
                     )],
                 ))
@@ -529,7 +965,387 @@ fn make_plan(start: i32, pitch: f32, rail_len: f32, first_size: f32) -> RailPlan
     }
 }
 
-/// Rebuild all chrome when the theme changes (`t`): rails, tray, and
+/// The ring color a faction earns (plan §2.2 rubrication): party
+/// green, hostile red, neutral the plain token ring.
+#[must_use]
+pub fn faction_ring(p: &Palette, f: Faction) -> blackletter_theme::Rgb {
+    match f {
+        Faction::Party => p.party,
+        Faction::Hostile => p.danger,
+        Faction::Neutral => p.text_dim,
+    }
+}
+
+/// Rebuild the initiative rail when the token mirror's roster
+/// changes (spawn/move/conditions). The rail is a *mirror view*:
+/// rows follow the encounter's staged order (no initiative field
+/// exists in the protocol yet — inventing numbers here would be
+/// exactly the mockup artifact the guardrail warns about).
+pub fn sync_init_rail(
+    theme: Res<ActiveTheme>,
+    fonts: Res<UiFonts>,
+    tokens: Query<(&TokenView, &Transform)>,
+    selection: Res<crate::input::Selection>,
+    mut sig: Local<String>,
+    mut commands: Commands,
+    rails: Query<(Entity, &Children), With<InitRail>>,
+    rows: Query<(), With<InitRow>>,
+) {
+    // Roster signature: labels, factions, conditions, and cell —
+    // any change rebuilds the strip. (Cheap: the roster is small.)
+    let mut parts: Vec<String> = tokens
+        .iter()
+        .map(|(v, t)| {
+            format!(
+                "{}|{}|{}|{}|{}",
+                v.label,
+                v.instance,
+                v.faction_str,
+                v.conditions.join(","),
+                crate::mirror::world_to_cell(t.translation)
+            )
+        })
+        .collect();
+    parts.sort(); // stable order independent of query iteration order
+    // Selection rides the signature: the active row's ring border
+    // thickens with the selection, so a selection change must
+    // rebuild the strip (it used to be invisible until the roster
+    // changed).
+    parts.push(format!("sel:{:?}", selection.token));
+    let new_sig = parts.join(";");
+    if new_sig == *sig {
+        return;
+    }
+    *sig = new_sig;
+
+    let p = &theme.palette;
+    // Clear old rows (the sort header stays: it has no InitRow).
+    for (_rail, children) in rails.iter() {
+        for child in children.iter() {
+            if rows.get(child).is_ok() {
+                commands.entity(child).despawn();
+            }
+        }
+    }
+    // Rows in encounter order (query order == spawn order == the
+    // staged encounter's token order).
+    let mut roster: Vec<(&TokenView, &Transform)> = tokens.iter().collect();
+    roster.sort_by_key(|(v, _)| v.order);
+    for (i, (view, _)) in roster.iter().enumerate() {
+        let ring = col(faction_ring(p, view.faction));
+        let active = selection.token == Some(view.id);
+        let row = commands
+            .spawn((
+                Node {
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    row_gap: Val::Px(3.0),
+                    padding: UiRect::axes(Val::Px(4.0), Val::Px(6.0)),
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+                InitRow(view.id),
+                Button,
+                ActivateOnPress,
+                children![
+                    // The combatant node: a bordered circle (the
+                    // ring color is the faction; the border is the
+                    // casing hairline).
+                    (
+                        Node {
+                            width: Val::Px(30.0),
+                            height: Val::Px(30.0),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            border: UiRect::all(Val::Px(if active { 2.0 } else { 1.0 })),
+                            border_radius: BorderRadius::all(CornerRadius { x: Val::Px(15.0), y: Val::Px(15.0) }),
+                            ..default()
+                        },
+                        BackgroundColor(col(p.surface_alt)),
+                        BorderColor::all(ring),
+                        children![(
+                            Text::new(view.instance_label.clone()),
+                            TextFont {
+                                font: fonts.bold.clone().into(),
+                                font_size: FontSize::Px(13.0),
+                                ..default()
+                            },
+                            TextColor(col(p.text)),
+                        )],
+                    ),
+                    // Label (prose) + staged-order ordinal (mono):
+                    // the ecosystem split — names in Allo, numbers
+                    // in JetBrains.
+                    (
+                        Node {
+                            display: Display::Flex,
+                            flex_direction: FlexDirection::Row,
+                            column_gap: Val::Px(4.0),
+                            ..default()
+                        },
+                        children![
+                            prose(&fonts, view.label.clone(), 10.0, p.text_dim),
+                            mono(&fonts, format!("{}", i + 1), 10.0, p.text_faint),
+                        ],
+                    ),
+                ],
+            ))
+            .id();
+        // Condition pills (compact, hairline-bordered; concentration
+        // rides `warning`, everything else stays muted).
+        for cond in &view.conditions {
+            let pill = commands
+                .spawn((
+                    Node {
+                        padding: UiRect::axes(Val::Px(5.0), Val::Px(1.0)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(CornerRadius { x: Val::Px(3.0), y: Val::Px(3.0) }),
+                        ..default()
+                    },
+                    BackgroundColor(col(p.surface)),
+                    BorderColor::all(col(if cond == "concentrating" { p.warning } else { p.border })),
+                    children![(
+                        Text::new(cond_abbr(cond)),
+                        TextFont {
+                            font: fonts.regular.clone().into(),
+                            font_size: FontSize::Px(9.0),
+                            ..default()
+                        },
+                        TextColor(col(if cond == "concentrating" { p.warning } else { p.text_faint })),
+                    )],
+                ))
+                .id();
+            commands.entity(row).add_child(pill);
+        }
+        for (rail, _) in rails.iter() {
+            commands.entity(rail).add_child(row);
+        }
+    }
+}
+
+/// Clicking an initiative-rail row selects its token (re-clicking
+/// deselects, matching map token clicks). The hover_preview system
+/// gates on selection changes, so the path preview recomputes for
+/// the new selection under a stationary cursor.
+pub fn on_init_row_activate(
+    ev: On<Activate>,
+    rows: Query<&InitRow, With<Button>>,
+    parents: Query<&ChildOf>,
+    mut selection: ResMut<crate::input::Selection>,
+) {
+    // The Activate event bubbles from the clicked child (text,
+    // pill) to the row Button; walk up to the row.
+    let mut e = ev.entity;
+    loop {
+        if let Ok(row) = rows.get(e) {
+            selection.token = if selection.token == Some(row.0) {
+                None
+            } else {
+                Some(row.0)
+            };
+            return;
+        }
+        let Ok(parent) = parents.get(e) else { return };
+        e = parent.0;
+    }
+}
+
+/// The rail's compact condition label (18px pills: `CONC`,
+/// `PRONE`). `Token.conditions` carries free-form strings; the
+/// concentration flag is mirrored as its own condition name.
+#[must_use]
+fn cond_abbr(cond: &str) -> String {
+    match cond {
+        "concentrating" => "CONC".into(),
+        "prone" => "PRONE".into(),
+        "restrained" => "RESTR".into(),
+        "stunned" => "STUN".into(),
+        "poisoned" => "POISN".into(),
+        other => other[..other.len().min(6)].to_uppercase(),
+    }
+}
+
+/// Rewrite the inspector's text nodes when the underlying state
+/// changes (map, fog, tokens, selection). Text-only: the panel
+/// skeleton is built once per open/theme.
+pub fn sync_inspector(
+    theme: Res<ActiveTheme>,
+    map: Res<crate::mapload::TableMap>,
+    fog: Res<crate::fog::FogState>,
+    tokens: Query<&TokenView>,
+    selection: Res<crate::input::Selection>,
+    mut lines: Query<(&mut Text, &InspectorLine)>,
+    mut last: Local<String>,
+) {
+    // Change gate: rebuild only when an input actually moved.
+    let token_sig: Vec<String> = tokens
+        .iter()
+        .map(|v| format!("{}{}{}", v.label, v.hp_current, v.faction_str))
+        .collect();
+    let sig = format!(
+        "{}|{}|{}|{}|{:?}|{}",
+        map.cells_x,
+        map.cells_y,
+        map.format.unwrap_or("sketch"),
+        fog.fogged.iter().filter(|f| !**f).count(),
+        selection.token,
+        token_sig.join(",")
+    );
+    if sig == *last {
+        return;
+    }
+    *last = sig;
+    let _ = theme;
+
+    let blocked = map.cells.values().filter(|c| c.blocked).count();
+    let difficult = map.cells.values().filter(|c| c.difficult).count();
+    let open = map.cells.len() - blocked;
+    let explored = fog.fogged.iter().filter(|f| !**f).count();
+    let total = fog.fogged.len();
+
+    let mut party = 0;
+    let mut hostile = 0;
+    let mut neutral = 0;
+    for v in tokens.iter() {
+        match v.faction {
+            Faction::Party => party += 1,
+            Faction::Hostile => hostile += 1,
+            Faction::Neutral => neutral += 1,
+        }
+    }
+
+    let texts = [
+        ("scene", format!("scene: {} (build {})", map.format.unwrap_or("tactical-sketch"), map.cells.len())),
+        ("extent", format!(
+            "extent: {} x {} cells = {} x {} ft",
+            map.cells_x, map.cells_y, map.cells_x * 5, map.cells_y * 5
+        )),
+        ("terrain", format!(
+            "terrain: {blocked} blocked \u{b7} {open} open \u{b7} {difficult} difficult"
+        )),
+        ("fog", format!(
+            "fog: {explored}/{total} explored ({}%)",
+            if total == 0 { 0 } else { explored * 100 / total }
+        )),
+        ("census", format!(
+            "party {party} \u{b7} hostile {hostile} \u{b7} neutral {neutral}"
+        )),
+        ("selected", match selection.token {
+            Some(id) => tokens
+                .iter()
+                .find(|v| v.id == id)
+                .map(|v| format!(
+                    "selected: {} \u{b7} {}/{} hp \u{b7} {}",
+                    v.label, v.hp_current, v.hp_max, v.faction_str
+                ))
+                .unwrap_or_else(|| "selected: -".into()),
+            None => "selected: none".into(),
+        }),
+    ];
+    for (mut text, line) in lines.iter_mut() {
+        if let Some((_, t)) = texts.iter().find(|(k, _)| *k == line.0) {
+            *text = Text::new(t.clone());
+        }
+    }
+}
+
+/// Flip the inspector drawer: spawn/despawn just the panel
+/// subtree, relabel the toggle button, and re-inset the top coord
+/// rail (its `trail_px` decides where the rail stops). A full
+/// chrome-root rebuild per toggle was the old path: it churned
+/// every rail plan and raced the UI extractor on the same-frame
+/// despawn/respawn of the whole tree.
+#[allow(clippy::too_many_arguments)]
+fn toggle_inspector(
+    open: &mut InspectorOpen,
+    mut commands: Commands,
+    cams: Res<TableCameras>,
+    theme: Res<ActiveTheme>,
+    fonts: Res<UiFonts>,
+    roots: Query<(Entity, &UiTargetCamera), With<ChromeRoot>>,
+    panels: Query<Entity, With<InspectorPanel>>,
+    toggles: Query<&Children, With<PanelToggle>>,
+    mut texts: Query<&mut Text>,
+    mut bars: Query<&mut RailBar>,
+) {
+    open.0 = !open.0;
+    // Button label tracks the drawer state.
+    for children in toggles.iter() {
+        for child in children.iter() {
+            if let Ok(mut t) = texts.get_mut(child) {
+                *t = Text::new(if open.0 { "panel x" } else { "panel" });
+            }
+        }
+    }
+    // The top coord rail stops at the drawer: swap the inset and
+    // let sync_rails re-plan.
+    for mut bar in bars.iter_mut() {
+        if bar.axis == Axis::X {
+            bar.trail_px = if open.0 { INSPECTOR_PX } else { 0.0 };
+        }
+    }
+    if open.0 {
+        if panels.is_empty() {
+            if let Some((root, _)) = roots.iter().find(|(_, ui)| ui.entity() == cams.dm) {
+                let panel = spawn_inspector(&mut commands, &theme.palette, &fonts);
+                commands.entity(root).add_child(panel);
+            }
+        }
+    } else {
+        for e in panels.iter() {
+            commands.entity(e).despawn();
+        }
+    }
+}
+
+/// The panel-toggle button flips the drawer.
+pub fn on_panel_toggle(
+    ev: On<Activate>,
+    buttons: Query<(), With<PanelToggle>>,
+    mut open: ResMut<InspectorOpen>,
+    commands: Commands,
+    cams: Res<TableCameras>,
+    theme: Res<ActiveTheme>,
+    fonts: Res<UiFonts>,
+    roots: Query<(Entity, &UiTargetCamera), With<ChromeRoot>>,
+    panels: Query<Entity, With<InspectorPanel>>,
+    toggles: Query<&Children, With<PanelToggle>>,
+    texts: Query<&mut Text>,
+    bars: Query<&mut RailBar>,
+) {
+    if buttons.get(ev.entity).is_err() {
+        return; // some other widget's Activate
+    }
+    toggle_inspector(
+        &mut open, commands, cams, theme, fonts, roots, panels, toggles, texts, bars,
+    );
+}
+
+/// `i` toggles the inspector drawer (DM cockpit).
+pub fn inspector_key(
+    mode: Res<InputMode>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut open: ResMut<InspectorOpen>,
+    commands: Commands,
+    cams: Res<TableCameras>,
+    theme: Res<ActiveTheme>,
+    fonts: Res<UiFonts>,
+    roots: Query<(Entity, &UiTargetCamera), With<ChromeRoot>>,
+    panels: Query<Entity, With<InspectorPanel>>,
+    toggles: Query<&Children, With<PanelToggle>>,
+    texts: Query<&mut Text>,
+    bars: Query<&mut RailBar>,
+) {
+    if *mode != InputMode::Table || !keys.just_pressed(KeyCode::KeyI) {
+        return;
+    }
+    toggle_inspector(
+        &mut open, commands, cams, theme, fonts, roots, panels, toggles, texts, bars,
+    );
+}
+
+/// Rebuild all chrome when the theme changes (`t`): rails, tray,
 /// labels re-read the palette. Cameras may be gone if a window was
 /// closed — skip those. (`despawn` is recursive for hierarchies in
 /// 0.20.)
@@ -537,6 +1353,9 @@ pub fn retheme_chrome(
     mut changed: ResMut<crate::theme::ThemeChanged>,
     cams: Res<TableCameras>,
     theme: Res<ActiveTheme>,
+    fonts: Res<UiFonts>,
+    assets: Res<AssetServer>,
+    inspector: Res<InspectorOpen>,
     mut commands: Commands,
     roots: Query<Entity, With<ChromeRoot>>,
     live: Query<(), With<Camera>>,
@@ -550,7 +1369,9 @@ pub fn retheme_chrome(
     }
     for cam in [Some(cams.dm), cams.player].into_iter().flatten() {
         if live.get(cam).is_ok() {
-            spawn_chrome_for(&mut commands, cam, &theme, cam == cams.dm);
+            let is_dm = cam == cams.dm;
+            let insp = if is_dm { *inspector } else { InspectorOpen(false) };
+            spawn_chrome_for(&mut commands, cam, &theme, &fonts, &assets, &insp, is_dm);
         }
     }
 }
@@ -592,5 +1413,20 @@ mod tests {
     fn plan_clamps_pathological_zoom() {
         let plan = make_plan(0, 1.0, 100_000.0, 0.0);
         assert!(plan.count <= MAX_CELLS);
+    }
+
+    #[test]
+    fn cond_abbr_is_pill_width() {
+        assert_eq!(cond_abbr("concentrating"), "CONC");
+        assert_eq!(cond_abbr("prone"), "PRONE");
+        assert_eq!(cond_abbr("frightened"), "FRIGHT");
+    }
+
+    #[test]
+    fn faction_rings_follow_the_locked_vocabulary() {
+        let (p, _) = blackletter_theme::charcoal_gold();
+        assert_eq!(faction_ring(&p, Faction::Party), p.party);
+        assert_eq!(faction_ring(&p, Faction::Hostile), p.danger);
+        assert_eq!(faction_ring(&p, Faction::Neutral), p.text_dim);
     }
 }

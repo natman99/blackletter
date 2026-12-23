@@ -31,6 +31,8 @@ pub fn on_player_button(
     mut cams: ResMut<TableCameras>,
     live: Query<(), With<Camera>>,
     theme: Res<ActiveTheme>,
+    fonts: Res<crate::theme::UiFonts>,
+    assets: Res<AssetServer>,
 ) {
     if buttons.get(ev.entity).is_err() {
         return; // some other widget's Activate
@@ -61,7 +63,15 @@ pub fn on_player_button(
         ))
         .id();
     cams.player = Some(cam);
-    chrome::spawn_chrome_for(&mut commands, cam, &theme, false);
+    chrome::spawn_chrome_for(
+        &mut commands,
+        cam,
+        &theme,
+        &fonts,
+        &assets,
+        &chrome::InspectorOpen(false),
+        false,
+    );
     info!("player window opened ({window:?}, camera {cam:?})");
 }
 
