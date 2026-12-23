@@ -74,11 +74,15 @@ impl Pos {
 ///
 /// Straight step = 5. Diagonal per `mode`. Difficult terrain doubles
 /// the ENTER cost (SRD: +1 foot per foot). Δz adds 5 per level of
-/// climb (plan: elevation counts against speed; the SRD itself gives
-/// no climbing cost table — special terrain rules vary — so this is
-/// the plan's authored constant, documented as such).
+/// CLIMB — the difference between the cells' levels, not the
+/// destination's absolute height (2026-12-23 fix: walking along a
+/// plateau at level 3 costs 5, not 15; only going UP from `from` to
+/// `to` charges). The SRD gives no climbing movement-cost table
+/// (climbing is an Athletics check; the cost is DM-rules territory),
+/// so 5 ft per 5-ft level is the plan's authored constant, and
+/// descending costs nothing extra (no refund either).
 #[must_use]
-pub fn step_cost(mode: DiagonalMode, from: Pos, to: Pos, cell: &Cell) -> u32 {
+pub fn step_cost(mode: DiagonalMode, from: Pos, to: Pos, from_cell: &Cell, cell: &Cell) -> u32 {
     let dx = (to.0 - from.0).abs();
     let dy = (to.1 - from.1).abs();
     debug_assert!(dx <= 1 && dy <= 1 && (dx, dy) != (0, 0), "not a step");
@@ -100,7 +104,7 @@ pub fn step_cost(mode: DiagonalMode, from: Pos, to: Pos, cell: &Cell) -> u32 {
         5
     };
     let terrain = if cell.difficult { base * 2 } else { base };
-    let climb = cell.z.max(0) as u32 * 5;
+    let climb = (cell.z - from_cell.z).max(0) as u32 * 5;
     terrain + climb
 }
 
@@ -113,25 +117,44 @@ mod tests {
         let plain = Cell::default();
         let hard = Cell { difficult: true, ..Default::default() };
         let o = Pos(0, 0);
-        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, o, Pos(1, 0), &plain), 5);
+        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, o, Pos(1, 0), &plain, &plain), 5);
         // SRD: "costs 1 extra foot" per foot -> 2x, and multiple
         // sources (the bit is one bit) can't exceed that.
-        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, o, Pos(1, 0), &hard), 10);
-        assert_eq!(step_cost(DiagonalMode::FiveTenFive, o, Pos(1, 1), &hard), 20);
+        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, o, Pos(1, 0), &plain, &hard), 10);
+        assert_eq!(step_cost(DiagonalMode::FiveTenFive, o, Pos(1, 1), &plain, &hard), 20);
     }
 
     #[test]
     fn diagonal_modes() {
         let o = Pos(0, 0);
         let c = Cell::default();
-        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, o, Pos(1, 1), &c), 5);
-        assert_eq!(step_cost(DiagonalMode::FiveTenFive, o, Pos(1, 1), &c), 10);
-        assert_eq!(step_cost(DiagonalMode::Euclidean, o, Pos(1, 1), &c), 8);
+        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, o, Pos(1, 1), &c, &c), 5);
+        assert_eq!(step_cost(DiagonalMode::FiveTenFive, o, Pos(1, 1), &c, &c), 10);
+        assert_eq!(step_cost(DiagonalMode::Euclidean, o, Pos(1, 1), &c, &c), 8);
     }
 
     #[test]
-    fn elevation_adds_five_per_level() {
+    fn elevation_adds_five_per_level_of_climb() {
         let up = Cell { z: 2, ..Default::default() };
-        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(1, 0), &up), 15);
+        let ground = Cell::default();
+        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(1, 0), &ground, &up), 15);
+    }
+
+    #[test]
+    fn elevation_is_relative_not_absolute() {
+        // The 2026-12-23 fix: absolute-destination cost charged
+        // every step ON a high plateau. Relative Δz: walking level
+        // at level 3 costs the plain 5.
+        let high = Cell { z: 3, ..Default::default() };
+        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(1, 0), &high, &high), 5);
+        // Descending is free (no refund, no charge).
+        let low = Cell { z: 1, ..Default::default() };
+        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(1, 0), &high, &low), 5);
+        // One level up from the low cell: +5.
+        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(1, 0), &low, &high), 15);
+        // Negative levels (a pit) climb relative to their neighbor.
+        let pit = Cell { z: -1, ..Default::default() };
+        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(1, 0), &Cell::default(), &pit), 5);
+        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(1, 0), &pit, &Cell::default()), 10);
     }
 }

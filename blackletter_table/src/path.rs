@@ -123,7 +123,10 @@ pub fn find_path<T: Terrain>(
                     continue;
                 }
             }
-            let cost = step_cost(mode, pos, nxt, &cell);
+            // Δz is relative: the climb is (to.z - from.z), so the
+            // step cost needs the CURRENT cell's elevation too.
+            let here = map.cell(pos).unwrap_or_default();
+            let cost = step_cost(mode, pos, nxt, &here, &cell);
             let ng = g_here + cost;
             if ng > max_cost_ft {
                 continue;
@@ -206,5 +209,45 @@ mod tests {
         assert!(find_path(&m, DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(8, 0), 30).is_err());
         let (_, cost) = find_path(&m, DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(6, 0), 30).unwrap();
         assert_eq!(cost, 30);
+    }
+
+    #[test]
+    fn elevation_routes_around_the_cliff() {
+        // A cliff wall at x=1 (z=4, a 20-ft climb: +20 per step up)
+        // with a gap at y=2. The straight route costs 5 + 25 + 5 =
+        // 35; the gap detour is 6 level steps = 30. A* minimizes
+        // cost, so it must take the gap.
+        let mut m = open_field(3);
+        for y in -3..=3 {
+            if y != 2 {
+                m.cells.insert(Pos(1, y), Cell { z: 4, ..Default::default() });
+            }
+        }
+        let (path, cost) = find_path(&m, DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(2, 0), 100).unwrap();
+        // Gap route: (0,0)-(0,1)-(1,2)-(2,1)-(2,0): two straights +
+        // two diagonals, all level = 20. Cliff route: 5 + 25 + 5 =
+        // 35 straight, or 30 via cliff diagonals. Gap wins.
+        assert_eq!(cost, 20);
+        assert!(path.iter().any(|p| *p == Pos(1, 2)), "must use the gap");
+        assert!(!path.iter().any(|p| p.0 == 1 && p.1 != 2), "never over the cliff");
+    }
+
+    #[test]
+    fn plateau_crossings_charge_only_the_climb() {
+        // A z=2 ledge one cell wide across the whole field (no
+        // route around). The cheapest crossing is a diagonal up and
+        // a diagonal down: 15 + 5 = 20 (the straight up-level-down
+        // route would be 25 — A* must find the cheaper diagonal).
+        let mut m = open_field(3);
+        for y in -3..=3 {
+            m.cells.insert(Pos(1, y), Cell { z: 2, ..Default::default() });
+        }
+        let (path, cost) = find_path(&m, DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(2, 0), 100).unwrap();
+        assert_eq!(cost, 20);
+        assert!(path.iter().any(|p| p.0 == 1), "must cross the ledge");
+        // The climb itself is exactly one +10 charge: two level
+        // steps' worth of ground plus one climb.
+        let steps = path.len() - 1;
+        assert_eq!(cost, steps as u32 * 5 + 10);
     }
 }
