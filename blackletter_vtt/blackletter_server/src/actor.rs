@@ -665,21 +665,23 @@ impl TableActor {
                     }
                 };
                 self.seq = seq;
+                // Diff BEFORE restoring: the resync bodies describe
+                // the move from current state to the snapshot (the
+                // mirror consumes TokenMoved/ZonePlaced/ZoneEnded,
+                // so undo needs no new client machinery).
+                let resync = self.restore_bodies(&group);
                 self.apply_group(&group);
                 self.redo_stack.push(redo);
                 let (tokens, encounters) = group_subjects(&group);
-                return Outcome::Applied {
-                    seq,
-                    bodies: vec![
-                        MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
-                        MessageBody::Undone {
-                            op_id: cmd.op_id,
-                            target_op: group.target_op,
-                            tokens,
-                            encounters,
-                        },
-                    ],
-                };
+                let mut bodies = vec![MessageBody::Applied { op_id: cmd.op_id, duplicate: false }];
+                bodies.extend(resync);
+                bodies.push(MessageBody::Undone {
+                    op_id: cmd.op_id,
+                    target_op: group.target_op,
+                    tokens,
+                    encounters,
+                });
+                return Outcome::Applied { seq, bodies };
             }
             CommandPayload::Redo {} => {
                 let Some(group) = self.redo_stack.pop() else {
@@ -713,21 +715,19 @@ impl TableActor {
                     }
                 };
                 self.seq = seq;
+                let resync = self.restore_bodies(&group);
                 self.apply_group(&group);
                 self.undo_stack.push(undoable);
                 let (tokens, encounters) = group_subjects(&group);
-                return Outcome::Applied {
-                    seq,
-                    bodies: vec![
-                        MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
-                        MessageBody::Redone {
-                            op_id: cmd.op_id,
-                            target_op: group.target_op,
-                            tokens,
-                            encounters,
-                        },
-                    ],
-                };
+                let mut bodies = vec![MessageBody::Applied { op_id: cmd.op_id, duplicate: false }];
+                bodies.extend(resync);
+                bodies.push(MessageBody::Redone {
+                    op_id: cmd.op_id,
+                    target_op: group.target_op,
+                    tokens,
+                    encounters,
+                });
+                return Outcome::Applied { seq, bodies };
             }
             CommandPayload::UndoState { .. } | CommandPayload::RedoState { .. } => {
                 // Server-synthesized rows arriving live (the replay
@@ -1061,20 +1061,21 @@ impl TableActor {
             CommandPayload::ResolveReaction { source, .. } => self.find_token_encounter(*source),
             _ => None,
         };
-        if let Some(enc) = &subject_enc {
-            if let Some(e) = self.world.encounters.get(enc) {
-                encounter = Some((*enc, e.snapshot()));
-                // Token subject: snapshot from the same encounter.
-                if let CommandPayload::MoveToken { token, .. }
-                | CommandPayload::ApplySheetDelta { token, .. }
-                | CommandPayload::SetTokenLight { token, .. }
-                | CommandPayload::SetDecoy { token, .. }
-                | CommandPayload::ResolveReaction { source: token, .. } = &cmd.payload
-                {
-                    if let Some(t) = e.token(*token) {
-                        tokens.push((*token, t.snapshot()));
-                    }
-                }
+        // 2024 let-chains: the subject encounter resolves, then the
+        // slice snapshot rides with it.
+        if let Some(enc) = &subject_enc
+            && let Some(e) = self.world.encounters.get(enc)
+        {
+            encounter = Some((*enc, e.snapshot()));
+            // Token subject: snapshot from the same encounter.
+            if let CommandPayload::MoveToken { token, .. }
+            | CommandPayload::ApplySheetDelta { token, .. }
+            | CommandPayload::SetTokenLight { token, .. }
+            | CommandPayload::SetDecoy { token, .. }
+            | CommandPayload::ResolveReaction { source: token, .. } = &cmd.payload
+                && let Some(t) = e.token(*token)
+            {
+                tokens.push((*token, t.snapshot()));
             }
         }
         UndoGroup { target_op: cmd.op_id, tokens, encounter }
@@ -1099,6 +1100,61 @@ impl TableActor {
             }
         }
         UndoGroup { target_op: group.target_op, tokens, encounter }
+    }
+
+    /// The resync bodies a restore needs: diff the CURRENT world
+    /// against the group's snapshot and emit the existing bodies
+    /// that describe the difference (TokenMoved for position
+    /// changes, ZonePlaced/ZoneEnded for zones that come back or go
+    /// away). The mirror already consumes these, so undo needs no
+    /// new client machinery — the restore arrives as the same body
+    /// shapes the original commands produced. Round differences are
+    /// invisible to the mirror (it tracks expiry, not the counter).
+    fn restore_bodies(&self, group: &UndoGroup) -> Vec<MessageBody> {
+        let mut bodies = Vec::new();
+        for (id, snap) in &group.tokens {
+            let current = self
+                .world
+                .encounters
+                .values()
+                .find_map(|e| e.token(*id))
+                .map(|t| (t.pos.0, t.pos.1));
+            if let Some(from) = current {
+                if from != snap.pos {
+                    bodies.push(MessageBody::TokenMoved {
+                        token: *id,
+                        from,
+                        to: snap.pos,
+                    });
+                }
+            }
+        }
+        if let Some((enc_id, snap)) = &group.encounter {
+            let Some(enc) = self.world.encounters.get(enc_id) else {
+                return bodies;
+            };
+            // Zones the restore brings back (undo of EndZone / of a
+            // teardown cascade): in the snapshot, not on the table.
+            for z in &snap.zones {
+                if enc.zone(z.id).is_none() {
+                    bodies.push(MessageBody::ZonePlaced {
+                        zone: z.id,
+                        encounter: *enc_id,
+                        label: z.label.clone(),
+                        shape: z.shape.clone(),
+                        tags: z.tags.clone(),
+                    });
+                }
+            }
+            // Zones the restore removes (undo of PlaceZone): on the
+            // table, not in the snapshot.
+            for z in &enc.zones {
+                if snap.zones.iter().all(|s| s.id != z.id) {
+                    bodies.push(MessageBody::ZoneEnded { zone: z.id });
+                }
+            }
+        }
+        bodies
     }
 
     /// Restore a group wholesale: token snapshots by id, the

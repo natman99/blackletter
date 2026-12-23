@@ -234,6 +234,16 @@ pub fn record(
             }
         }
     }
+    // A restore outcome carries resync bodies (TokenMoved /
+    // ZonePlaced / ZoneEnded diffs describing the revert) alongside
+    // the Undone/Redone body. Those resync bodies are state
+    // plumbing, not new table actions — recording them would double
+    // the ledger (a "moved" entry for every undone move). The Undo
+    // entry is the event; the resync bodies are skipped.
+    let restore = out
+        .bodies
+        .iter()
+        .any(|b| matches!(b, MessageBody::Undone { .. } | MessageBody::Redone { .. }));
     for body in &out.bodies {
         let entry = |kind, actor: Option<LogSegment>, segs: Vec<LogSegment>| LogEntry {
             id: 0,
@@ -246,6 +256,16 @@ pub fn record(
             target_op: None,
             undone: false,
         };
+        if restore
+            && matches!(
+                body,
+                MessageBody::TokenMoved { .. }
+                    | MessageBody::ZonePlaced { .. }
+                    | MessageBody::ZoneEnded { .. }
+            )
+        {
+            continue;
+        }
         match body {
             MessageBody::TokenMoved { token, from, to } => {
                 log.push(entry(
@@ -364,9 +384,23 @@ pub fn record(
                     undone: false,
                 });
             }
-            MessageBody::Undone { op_id, token } => {
-                log.mark_undone(*op_id);
-                log.push(entry(LogKind::Undo, actor(*token), vec![LogSegment::text("undone")]));
+            MessageBody::Undone { target_op, tokens, .. } => {
+                // Strike the entry the restore reverted (target_op
+                // names the ORIGINAL command; its entry carries it).
+                log.mark_undone(*target_op);
+                let who = tokens.first().and_then(|t| actor(*t));
+                log.push(entry(LogKind::Undo, who, vec![LogSegment::text("undone")]));
+            }
+            MessageBody::Redone { target_op, tokens, .. } => {
+                // The redo re-lives the entry: un-strike it (the
+                // strike marked the same target_op).
+                if let Some(e) =
+                    log.entries.iter_mut().rev().find(|e| e.op_id == Some(*target_op))
+                {
+                    e.undone = false;
+                }
+                let who = tokens.first().and_then(|t| actor(*t));
+                log.push(entry(LogKind::Undo, who, vec![LogSegment::text("redone")]));
             }
             MessageBody::Rejected { kind, reason, .. } => {
                 log.push(entry(
@@ -375,9 +409,19 @@ pub fn record(
                     vec![LogSegment::text(format!("rejected ({kind:?}): {reason}"))],
                 ));
             }
-            // Applied/Welcome/TokenHp/TokenSlots/projections: fold
-            // into an Other entry so nothing the actor sends is
-            // silently dropped from the record.
+            // Ack + projection plumbing: not table actions. Applied
+            // confirms an op (the pending-confirm pass above already
+            // consumed it); Welcome/TokenHp/TokenSlots are viewer
+            // state, not events. Skipping them explicitly matters:
+            // the catch-all below would otherwise record a phantom
+            // "Other" row for every single action.
+            MessageBody::Applied { .. }
+            | MessageBody::Welcome(_)
+            | MessageBody::TokenHp { .. }
+            | MessageBody::TokenSlots { .. } => {}
+            // Anything else (Chat, TokenPlaced/Removed once they
+            // ride, future bodies): fold into an Other entry so
+            // nothing the actor sends is silently dropped.
             other => log.push(LogEntry {
                 id: 0,
                 seq: out.seq,
@@ -835,12 +879,97 @@ mod tests {
         });
         record(
             &mut log,
-            &out(2, vec![MessageBody::Undone { op_id: mv_op, token: tok }]),
+            &out(
+                2,
+                vec![MessageBody::Undone {
+                    op_id: OpId::new_v4(),
+                    target_op: mv_op,
+                    tokens: vec![tok],
+                    encounters: vec![],
+                }],
+            ),
             &[],
             &[],
         );
         assert!(log.entries[0].undone, "the reverted move is struck");
         assert_eq!(log.entries[1].kind, LogKind::Undo);
+    }
+
+    #[test]
+    fn restore_resync_bodies_are_not_recorded_as_new_actions() {
+        // A restore outcome carries TokenMoved/ZonePlaced/ZoneEnded
+        // resync diffs next to the Undone body: the ledger records
+        // ONE Undo entry, not a fresh "moved" for the revert.
+        let mut log = TableLog::default();
+        let tok = TokenId::new_v4();
+        let mv_op = OpId::new_v4();
+        log.push(LogEntry {
+            id: 0,
+            seq: 1,
+            at: 0,
+            kind: LogKind::Move,
+            actor: None,
+            segments: vec![LogSegment::text("moved")],
+            op_id: Some(mv_op),
+            target_op: None,
+            undone: false,
+        });
+        record(
+            &mut log,
+            &out(
+                2,
+                vec![
+                    MessageBody::Applied { op_id: OpId::new_v4(), duplicate: false },
+                    MessageBody::TokenMoved { token: tok, from: (4, 2), to: (0, 0) },
+                    MessageBody::Undone {
+                        op_id: OpId::new_v4(),
+                        target_op: mv_op,
+                        tokens: vec![tok],
+                        encounters: vec![],
+                    },
+                ],
+            ),
+            &[],
+            &[],
+        );
+        assert_eq!(log.entries.len(), 2, "the move + the undo, no phantom move");
+        assert!(log.entries[0].undone);
+        assert_eq!(log.entries[1].kind, LogKind::Undo);
+    }
+
+    #[test]
+    fn redo_unstrikes_the_entry_it_relives() {
+        let mut log = TableLog::default();
+        let tok = TokenId::new_v4();
+        let mv_op = OpId::new_v4();
+        log.push(LogEntry {
+            id: 0,
+            seq: 1,
+            at: 0,
+            kind: LogKind::Move,
+            actor: None,
+            segments: vec![LogSegment::text("moved")],
+            op_id: Some(mv_op),
+            target_op: None,
+            undone: true, // already struck by an undo
+        });
+        record(
+            &mut log,
+            &out(
+                3,
+                vec![MessageBody::Redone {
+                    op_id: OpId::new_v4(),
+                    target_op: mv_op,
+                    tokens: vec![tok],
+                    encounters: vec![],
+                }],
+            ),
+            &[],
+            &[],
+        );
+        assert!(!log.entries[0].undone, "the redo re-lives the entry");
+        assert_eq!(log.entries[1].kind, LogKind::Undo);
+        assert_eq!(log.entries[1].segments.len(), 1);
     }
 
     #[test]

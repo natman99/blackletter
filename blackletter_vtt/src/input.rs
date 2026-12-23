@@ -639,13 +639,19 @@ pub fn undo_and_pull(
         return;
     }
     if keys.just_pressed(KeyCode::KeyU) {
+        // Shift+U redoes the last undone group; plain U undoes.
+        let redo = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
         session.send(crate::session::SessionIn::Command(
             session.dm_session,
             ClientCommand {
                 op_id: blackletter_protocol::ids::OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
-                payload: CommandPayload::Undo {},
+                payload: if redo {
+                    CommandPayload::Redo {}
+                } else {
+                    CommandPayload::Undo {}
+                },
             },
         ));
     }
