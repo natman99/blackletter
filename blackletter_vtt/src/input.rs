@@ -116,8 +116,13 @@ pub fn mode_switch_cleanup(
 /// actor holds the authoritative copy and re-validates on commit —
 /// the preview is advisory.
 #[must_use]
-pub fn table_grid(map: &crate::mapload::TableMap, tokens: &[(TokenId, Pos)], from: Pos) -> GridMap {
-    let mut m = GridMap { cells: map.cells.clone(), mode: DiagonalMode::FiveTenFive };
+pub fn table_grid(
+    map: &crate::mapload::TableMap,
+    tokens: &[(TokenId, Pos)],
+    from: Pos,
+    diagonals: DiagonalMode,
+) -> GridMap {
+    let mut m = GridMap { cells: map.cells.clone(), mode: diagonals };
     for (_id, p) in tokens {
         if *p != from {
             if let Some(c) = m.cells.get_mut(p) {
@@ -174,9 +179,11 @@ pub fn hover_preview(
     cam: Res<crate::cam::DmCamera>,
     tokens: Query<(&crate::mirror::TokenView, &Transform)>,
     map: Res<crate::mapload::TableMap>,
+    cfg: Res<crate::config::TableConfig>,
     mut preview: ResMut<MovePreview>,
     mut flag: ResMut<PreviewChanged>,
     mut last_cell: Local<Option<Pos>>,
+    mut last_sel: Local<Option<blackletter_protocol::ids::TokenId>>,
 ) {
     if *mode != InputMode::Table {
         return;
@@ -205,8 +212,8 @@ pub fn hover_preview(
         .filter(|(v, _)| v.id != sel)
         .map(|(v, t)| (v.id, crate::mirror::world_to_cell(t.translation)))
         .collect();
-    let grid = table_grid(&map, &others, from);
-    match find_path(&grid, DiagonalMode::FiveTenFive, from, cell, u32::MAX) {
+    let grid = table_grid(&map, &others, from, cfg.diagonals);
+    match find_path(&grid, cfg.diagonals, from, cell, u32::MAX) {
         Ok((path, cost)) => {
             preview.path = path;
             preview.cost_ft = cost;
@@ -404,9 +411,22 @@ mod tests {
     }
 
     #[test]
+    fn five_five_five_prefers_the_single_diagonal() {
+        // The reported bug: under 5-10-5 a diagonal (10) ties two
+        // orthogonal steps (5+5), so A* often routes the long way.
+        // Under the default 5-5-5 the single diagonal is strictly
+        // cheaper (5 < 10) and must win.
+        let grid = table_grid(&crate::mapload::TableMap::sketch(), &[], Pos(0, 0), DiagonalMode::FiveFiveFive);
+        let (path, cost) =
+            find_path(&grid, DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(1, 1), u32::MAX).unwrap();
+        assert_eq!(cost, 5);
+        assert_eq!(path, vec![Pos(0, 0), Pos(1, 1)], "one diagonal, not two orthogonals");
+    }
+
+    #[test]
     fn preview_path_respects_speed_and_other_tokens() {
         // Straight line of 3 cells = 15 ft (within the 30-ft speed).
-        let grid = table_grid(&crate::mapload::TableMap::sketch(), &[], Pos(0, 0));
+        let grid = table_grid(&crate::mapload::TableMap::sketch(), &[], Pos(0, 0), DiagonalMode::FiveTenFive);
         let (path, cost) =
             find_path(&grid, DiagonalMode::FiveTenFive, Pos(0, 0), Pos(3, 0), u32::MAX).unwrap();
         assert_eq!(cost, 15);
@@ -415,7 +435,7 @@ mod tests {
         // space counts as difficult terrain): straight through it
         // costs 5+10+5 = 20; A* may route around at 15 — either is
         // legal, both are within speed.
-        let grid = table_grid(&crate::mapload::TableMap::sketch(), &[(TokenId::new_v4(), Pos(1, 0))], Pos(0, 0));
+        let grid = table_grid(&crate::mapload::TableMap::sketch(), &[(TokenId::new_v4(), Pos(1, 0))], Pos(0, 0), DiagonalMode::FiveTenFive);
         let (_, cost) =
             find_path(&grid, DiagonalMode::FiveTenFive, Pos(0, 0), Pos(2, 0), u32::MAX).unwrap();
         assert!(cost <= 15, "A* routes around the difficult cell: {cost}");

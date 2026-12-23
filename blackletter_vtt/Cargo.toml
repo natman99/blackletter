@@ -26,6 +26,8 @@ blackletter_protocol = { path = "../blackletter_protocol" }
 blackletter_table = { path = "../blackletter_table" }
 blackletter_theme = { path = "../blackletter_theme" }
 blackletter_server = { path = "blackletter_server" }
+toml = "1.2.3"
+serde = "1.0.230"
 
 # Bevy's recommended dev profile: dependencies optimized (the engine is
 # where the time goes) while our own code stays unoptimized for fast
