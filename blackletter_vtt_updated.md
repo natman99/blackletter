@@ -1,4 +1,4 @@
-# Blackletter Table — Master Technical Specification & Build Plan (v2.1)
+# Blackletter Table — Master Technical Specification & Build Plan (v2.2)
 
 > v2.1 integrates `blackletter_vtt/blackletter_table_vtt_addendum_ledgerslip_spec.md`
 > (comparative VTT analysis: Roll20, Foundry, FG, Beyond, GME, Tableplop, TTS,
@@ -6,6 +6,15 @@
 > ergonomics, `.blmod` bundles, and the unified `LedgerSlip` system. The addendum
 > file remains the detailed reference; this master plan is authoritative where
 > they differ (resolved deltas are marked *(v2.1)*).
+>
+> v2.2 integrates `blackletter_vtt/blackletter_table_vtt_addendum_pgc_spec.md`
+> (external reviewer pass: PGC/avatar upload security, Rhai-driven item &
+> feature instance state, an agent-facing MCP surface, player personalization,
+> dynamic perception + player callouts, out-of-combat scene modes and shop
+> ledgers, semi-structured Shale card extraction, and the campaign/config
+> folder architecture). The reviewer had not seen the codebase — exact code,
+> type names, and key assignments in that file are indicative, not binding;
+> reconciled deltas are marked *(v2.2)* and this plan stays authoritative.
 
 ## 1. Product Vision & Core Principles
 
@@ -191,6 +200,82 @@ One tactile object — flat `surface_alt` cards, 1px `border_strong` hairline, t
 
 ---
 
+### 4.7 Player-Generated Content (PGC) & Upload Pipeline *(v2.2)*
+
+Binary uploads never touch the actor loop's bytes — they enter through the `axum` HTTP surface (Phase 4) as a **spawn_blocking sanitize → content-addressed commit → typed command** pipeline, the same off-loop shape as the corpus reloader:
+
+* **Flow:** `POST /api/actors/:actor_id/avatar` behind the `PlayerId` bearer + actor-ownership ACL, `DefaultBodyLimit` 5 MB. Filename and `Content-Type` are ignored; magic-byte sniffing allow-lists PNG/JPEG/WebP only; `image::Limits` (4096×4096, 64 MiB alloc) guard decompression bombs; EXIF orientation applied, optional client `{x, y, size}` crop honored, resize to 256/512², **re-encode to WebP from raw pixels** (strips EXIF/GPS, malformed chunks, polyglot payloads). `blake3` of the re-encoded bytes names the file: atomic write to `<campaign>/assets/uploads/<hash>.webp`, then `SetActorAvatar { actor_id, asset_hash }` goes through the single-writer like any other command. Serving: `GET /assets/uploads/<hash>.webp` with `nosniff` + immutable cache headers.
+* **Caps:** token avatars 256/512² WebP (1 active/actor); full portraits 512×768; 6–8 alternate-form hashes per character (Wild Shape/Familiar/Echo, one-click swap); journal images ≤1024px attached by `attachment_hash`; player `1–9` macros are declarative `RollSpec` only — never scripts; canvas strokes capped (256 points, count/TTL, rate limits).
+* **Hard security invariants:** player SVGs are banned outright (stored-XSS/bearer theft; SVG stamps stay DM/corpus-side); web client strips raw HTML, kills `javascript:`/`data:` URIs, strict CSP; disk paths derive only from hex digests; per-`PlayerId` rate limits (5/min) + storage quotas (25–50 MB) + orphan-GC at startup/session end; campaign policy `player_uploads: Enabled | DmApproval | Disabled` and a one-click **`Reset to Monogram`** DM override.
+* **Canvas integration:** uploads clip inside the standard flat semantic ring with the 1px `bg` casing; optional DM **`Rubricate Avatars`** toggle (luminance/desaturation shader pass) so full-color portraits harmonize with monochrome Laser-Cut maps — the same harmonization instinct as Ink Plate grading, applied to tokens.
+
+### 4.8 Stateful Items & Features: Definition vs. Instance *(v2.2)*
+
+The corpus stays immutable in `Arc<CorpusBundle>` (Rhai hook ASTs pre-compiled at load, per the existing hot-reload contract); mutable runtime state lives on **actor instances** in the server WAL as `ItemInstance { instance_id, def_id, equipped, attuned, charges: Option<ResourcePool>, charges_policy, custom_state: BTreeMap<String, StateEntry> }` plus an identical `FeatureState` map. *(v2.2 resolution: `def_id` follows the Phase 0 ID strategy — namespaced corpus slug (`pack:item:bag-of-holding`), not a fresh UUID; the instance's own `instance_id` is the UUID. `charges_policy` reuses the shipped `FieldPolicy` vocabulary (`Exact`/`Approx`/`Hidden`/`Decoy`/`Full` — the code's names, not the addendum's `Coarse`/`Frozen`), and `StateEntry` visibility is `DmOnly | OwnerVisible | Gated(SenseGate)` (§4.11).)*
+
+* **`ResourcePool { current, max, recharge: ShortRest | LongRest | Dawn | Dusk | Manual }`** is first-class: charges render automatically as flat PipMeters everywhere (sheet, tooltip, roll cards).
+* **Zero wire leakage for hidden state:** `DmOnly` (and failed `Gated`) keys are stripped in per-viewer projection; a mutation touching *only* hidden state still commits to WAL (audit + undo `u`) but **suppresses the player broadcast** — no empty `combat_revision` packet leaks timing/spoilers into DevTools. *(v2.2 refinement of the "every command broadcasts" rule: WAL write unconditional, broadcast conditional on the projected payload being non-empty for at least one viewer.)*
+* **DM Inspector:** `DM ONLY` hairline badges, inline edit of charges/state, one-click visibility cycle (`DM Only → Gated → Owner`).
+* Hooks (`on_use`, `on_hit`, `on_equip`, `on_attune`, `on_rest`, `on_dawn`) ride the Rhai surface in §4.5; the sandbox contract (read-only `ctx` snapshot + transactional `cmd` intent buffer, `Engine::new_raw` + `no_module`, operation/depth/size caps) lands with the Phase 5 Rhai wiring, bindings staying in `blackletter_scripting`. Rhai is strictly DM-authored; players trigger hooks through play, never submit scripts.
+
+### 4.9 Dynamic Perception, Callouts & Tier-0 DM Overrides *(v2.2)*
+
+* **`DiscoverySpec`** attaches to tokens, portals (secret doors), phase layers (illusory walls), zones, props, and NPC footnotes: `auto_reveal: Option<SenseGate>` + `callout_behavior` + `revealed_to: Vec<PlayerId>`. Perception axes: Truesight pierces `Decoy`; Blindsight/Tremorsense project `Approx`-grade radar markers (size + tile, no identity); Investigation/Insight/Arcana-style passives reveal seams, footnotes, and zone lore; concentration detection spells (*Detect Magic*, *Divine Sense*, *See Invisibility*) draw flat 1px `arcane`/`warn` halos that clear with concentration; Survival reveals tag-gated track overlays.
+* **Callout (`C`, shift of the camera-pull key):** anything visible *only* to me via a personal policy match shows a dashed `accent` hairline + **`ONLY YOU`** hover pill (with source: `PASSIVE 17`, `DETECT MAGIC`). `[ Call Out to Party ]` / `[ Point Out to Ally ▾ ]` fires my Heraldic Ping and runs `CalloutBehavior`: `ShareExact` (traps/secret doors/mundane hidden foes), `DropGhostMarker` (round-stamped LKP marker for invisible/sense-only intel), `ShareFootnoteOnly` (Ledger card to party log), `DmApprove` (non-blocking chip first). Silenced actors get a `warn` badge, not a lock — soft-warning invariant. *(v2.2 resolution: the addendum's `C` collides with nothing — lowercase `c` is camera pull, uppercase `C` is free — and stays, but the modal-input tray must show it contextually so the two `c`-keys don't confuse.)*
+* **Tier-0 DM override joins the cascade** (§4.2) above the 5 tiers as `DmOverride`: every hidden entity exposes `Reveal to All` / `Reveal to [Player ▾]` / `Re-hide` in the cockpit, overriding passives, spells, and Rhai predicates. **Roll-to-Reveal:** right-click a hidden entity → `Request Roll (Perception/Investigation)` → the DM-log `RollCard` carries a one-click `[ Reveal Linked Object ]`.
+* `revealed_to` keys on `PlayerId` (the persistent identity from §4.6 inboxes), not the ephemeral `SessionId` the current projection engine uses — the Phase 4 auth work introduces `PlayerId` and the projection engine adopts it for identity-bound state.
+
+### 4.10 Scene Modes, NPC Spotlights & Shop Ledgers *(v2.2)*
+
+* **`SceneMode`:** `TacticalGrid` (the 5-ft default), `Backdrop` (gridless TotM plate + optional portrait rail), `WorldMap`/`TownHub` (gridless/hex, macro travel ruler in miles/days, Party Marker token, clickable pins → sub-scenes, Shale blocks, NPC cards, shops), `Landing` (resting dashboard: in-world date, active Clocks, party portraits, recent slips). Scene mode is table state, not a client toggle — it selects which quads/rails chrome renders.
+* **NPC Spotlight Card** is a `LedgerSlip` variant (§4.6): portrait, name, epithet, faction badge, public blurb, `FieldPolicy`-gated footnotes; delivered through the same drag/`[ ALL PLAYERS ]`/`[ PUBLIC SCREEN ]` flow and kept in the player Handout Ledger under an `NPCs` filter.
+* **Shop Ledger Card:** tabular `LootParcel` (unit price, stock, weight). **Atomic checkout** runs through the single-writer: verify coins + stock, deduct currency, grant item via `combat_revision`, log receipt — no inventory race. DM controls: live price multiplier, per-item DM-approval toggle, `SenseGate`-gated backroom rows.
+
+### 4.11 Semi-Structured Shale Card Extraction & the `[gate]` Grammar *(v2.2)*
+
+Opt-in Shale notes become strict `VttCardSpec` structs (`Npc | Location | Shop`) server-side (`pulldown-cmark` + `serde_yaml`); **Bevy never receives or renders raw Markdown.** Recognized frontmatter (`vtt_type`, `title`, `epithet`, `faction`, `portrait`, `keeper`, `price_mod`, `scene`); recognized headings `## Public` (or a `^vtt-public` block), `## Footnotes`, `## Stock` (Markdown table `Item | Price | Stock | Gate`), `## Exits`, `## Residents` — everything else (`## DM Notes`) never leaves disk. AST walker flattens allowed sections to plain text; parse errors keep the last valid card live and emit a DM warning chip (`filename.md line N`). This rides the same poll-and-diff loop as the handout auto-stager (the corpus-reloader twin, §4.6) — same `props`/`modified_at` queries, same WAL staging state.
+
+* **Unified inline `[gate]` grammar = `SenseGate`**, the one predicate language shared by `DiscoverySpec.auto_reveal`, `StateVisibility::Gated` (§4.8), shop backroom rows, and slip gating: passives `[insight 15]`, senses `[truesight]`/`[blindsight]`/`[tremorsense]`, spells `[spell:detect-magic]`, languages/tags/factions `[lang:draconic]`/`[tag:thieves-guild]`/`[faction:watchers]`, hard lock `[dm-only]`, combinators `|` and `&`. It parses once in `blackletter_table` and serializes inside existing protocol types — no second gate vocabulary anywhere.
+
+### 4.12 Campaign Folder & Configuration Tiers *(v2.2)*
+
+One campaign folder is the whole unit of backup/rsync/Git:
+
+```text
+my-campaign/
+├── campaign.toml        # manifest: rules, vault_path, fog + player_uploads policy, enabled scripts
+├── vault/               # Shale vault (or campaign.toml points elsewhere) — Shale owns this data plane
+├── corpus/  maps/  templates/  scripts/  journals/
+├── assets/{stamps,uploads}/   # DM stamps; sanitized player uploads (<blake3>.webp)
+└── .blackletter/        # runtime, gitignored: state.sqlite (WAL), secrets.toml (0600),
+                         # snapshots/ (atomic JSON exports), cache/ (baked SDFs, blake3 manifests)
+```
+
+*(v2.2 resolution: this matches what the code already does — the WAL and JSON exports are campaign-adjacent and server-owned; the layout names the existing pieces and adds `vault/`, `scripts/`, `assets/uploads/`. `vault/` stays Shale's data plane: the server reads it through the read-only `CampaignIndex` bridge only, never writes.)*
+
+* **Three config tiers:** (1) **machine/user** `~/.config/blackletter/config.toml` — theme, font scale, keybinds, audio mutes, `PresentMode` override, global template path, default port (today's `TableConfig` TOML is the seed of this tier and migrates into it); (2) **campaign** `campaign.toml` — title, `vault_path`, diagonal math, fog default, `player_uploads`, whisper transparency, enabled scripts; (3) **live runtime** `state.sqlite` — `PlayerId` profiles + personalization, handout inbox, `yrs` journals, item/feature instance state, combat/map events. Precedence is strictly 3 > 2 > 1 for overlapping keys, and only declarative values cross tiers.
+* **Asset resolution** for paths in Shale notes (`portrait: assets/mara.webp`): note-relative → vault-relative → `campaign://`-explicit; canonicalized, `..`-escape-checked, `blake3`-hashed, served as `/assets/<hash>.webp` only.
+
+### 4.13 Player Personalization — Declarative, Palette-Safe *(v2.2)*
+
+Stored on the authenticated `PlayerId` profile in WAL; strictly declarative, zero user-supplied CSS/JS:
+
+* **Viewport prefs:** theme (`Slate`/`Gold`/`Light`), font scale (90/100/115%), high-contrast border boost, grid style (dot/hairline/off), compact initiative rail, per-category mechanical audio mutes.
+* **Table-visible flair:** 4–6 shader-rendered architectural token ring styles (*Plain Hairline*, *Double Engraved*, *Notched Compass*, *Corner Diamonds*, *Dashed Arcane*) — all keep the 1px `bg` knock-out casing; a curated monochrome **Heraldic Crest** from `game-icons.net` (already the vendored CC-BY set, §4.5) used on hover cards, combat logs, and custom Map Pings; character **Epithet** subtitle; custom mono-caps Crit/Fumble roll-card callout text.
+* **Functional shortcuts:** the `1–9` hotbar (§4.4) bound per-player to declarative `RollSpec`s, handout bookmarks/marginalia tags (§4.6), and saved camera bookmarks (`F1`/`F2`…) — a natural extension of the existing `FocusAnchor` camera work.
+* *(v2.2 resolution: ring styles land as variants on the existing `token_ring` overlay primitive rather than new shaders; crests are pre-vetted vendored icons, not player uploads — they ride the corpus/stamps path, not the §4.7 upload pipeline.)*
+
+### 4.14 Agent MCP Surface — Vocabulary, Not a New Endpoint *(v2.2)*
+
+The addendum proposes an `rmcp` MCP server inside `blackletter_server`. *(v2.2 resolution: the §2 architecture note stands — the CLI owns the agent-facing MCP surface (`blackletter_cli mcp`, rmcp over stdio), and the server exposes plain HTTP/WS. The addendum's table is adopted as the **tool/resource vocabulary** for the CLI's live-bound mode, not as a second MCP endpoint.)* The boundary is **Read-Freely / Stage-Only-Writes**:
+
+* **Resources:** `vtt://scene/current` (geometry, rooms, phase layers, clocks, Layer 0/1 positions), `vtt://combat/state` (turn order, HP/conditions, zones, `EffectLink`s, reactions remaining), `vtt://session/log?since={seq}` (filtered WAL stream).
+* **Tools:** `stage_encounter` (Layer 1 only), `stage_ledger_slip` (DM Staging Pile), `propose_table_action` (DM approval chip — clock tick, phase swap), `query_tactical_geometry` (authoritative A*/cover/LoS).
+* **Prompt:** `session_recap_diff` (WAL digest + flattened `yrs` journals → Shale `pending-edits/` diff).
+* An agent can never deal damage, reveal Layer 0 fog, or deliver handouts; every write is a stage or a proposal the DM commits.
+
+---
+
 ## 5. Phased Implementation Plan
 
 ### Phase 0: Shared Theme & Core Upgrades (`blackletter_theme`, `blackletter_types`, `blackletter_dungeon`)
@@ -224,7 +309,9 @@ One tactile object — flat `surface_alt` cards, 1px `border_strong` hairline, t
 * **Saved Room Templates *(v2.1)*:** `<campaign>/templates/` library (the `MapSlab` JSON/TOML form), `/` picker, `Connector` edge-to-edge snapping, generator pulls, and treasure-coupled `LootParcel`/`NoteSlip` seeds that drop into the Staging Pile on stamp.
 * **Ledger Clocks + numeric action bar *(v2.1)*:** `Clock` state (commutative segment deltas) + Rhai completion hooks in `blackletter_table`; HUD rings and the `1–9` action bar in `blackletter_vtt`.
 * **`LedgerSlip` core (§4.6) *(v2.1)*:** slip payloads, DM Staging Pile, drag-to-deliver, ghost drop zones, `LootParcel` map markers + claim flow, `Deck` shuffle/deal, dual-channel `UpdateNotice`, Instant Retract, and the Shale frontmatter auto-stager (poll of the existing read-only `CampaignIndex` bridge + a props accessor — no new Shale reader). Improv stickies (`Shift+N`) and paste-to-spawn (`Ctrl+V`).
-* **Exit Gate:** Full combat encounter featuring *Spike Growth* hazards, concentration tracking, decoy HP masking, right-click *Silvery Barbs*, and a live Phase Layer terrain swap — plus a dealt-from deck, a clock-triggered Phase swap, and a retracted handout leaving no client cache.
+* **Perception & reveal toolkit *(v2.2, §4.9)*:** `DiscoverySpec` on tokens/portals/zones/props, `SenseGate` parsing in `blackletter_table` (the shared `[gate]` grammar, §4.11), sense-graded `Approx` projections (Truesight pierces Decoy; Blindsight/Tremorsense get identity-free radar), the Tier-0 `DmOverride` cascade entry with `Reveal to All / Player / Re-hide`, Roll-to-Reveal right-click → `[ Reveal Linked Object ]`, and the player Callout (`C`) with `CalloutBehavior` + `ONLY YOU` pills. (The `PlayerId`-keyed half of `revealed_to` waits for Phase 4 auth; the DM-side overrides land now.)
+* **Scene modes + NPC/Shop cards *(v2.2, §4.10)*:** `SceneMode` state (`TacticalGrid`/`Backdrop`/`WorldMap`/`Landing`), NPC Spotlight slips, Shop Ledger cards with atomic single-writer checkout and gated backroom rows. Shale `VttCardSpec` extraction (§4.11) rides the same poll loop as the handout auto-stager.
+* **Exit Gate:** Full combat encounter featuring *Spike Growth* hazards, concentration tracking, decoy HP masking, right-click *Silvery Barbs*, and a live Phase Layer terrain swap — plus a dealt-from deck, a clock-triggered Phase swap, a retracted handout leaving no client cache, and a *Secret Door* revealed one way by a passive and another way by a player Callout.
 
 ### Phase 4: Networking, Thin Web Client & Two-Way Blackletter Sync
 
@@ -234,12 +321,16 @@ One tactile object — flat `surface_alt` cards, 1px `border_strong` hairline, t
 * **Player-side slip persistence *(v2.1)*:** `PlayerId`-bound inbox + notification history in WAL, `SessionHydrate`/`AckRead`, and the Handout Ledger tray in the VTT.
 * **Journal Tab + CRDT party journals *(v2.1)*:** standard (non-vim) editor in Blackletter GPUI and `blackletter_web`; `yrs`/`yjs` shared journals with WAL-persisted update logs; periodic flatten to `<campaign>/journals/*.md` for Calmwater compaction.
 * **Touch-friendly `blackletter_web` + X-Card button *(v2.1)*:** phone/tablet layout for at-the-table players; the anonymous X-Card/Pause (`h` native, literal on-screen X button on web) as a DM alert chip in both clients.
-* **Exit Gate:** Remote browser player, native Blackletter GPUI player, and DM Bevy host stay synchronized live with zero silent overwrites — including a slip delivered offline and hydrated on reconnect.
+* **PGC & avatar upload pipeline *(v2.2, §4.7)*:** the `axum` sanitize route (magic-byte allow-list PNG/JPEG/WebP, `image::Limits`, EXIF-stripping re-encode to WebP, `blake3` content-addressed `assets/uploads/`, `SetActorAvatar` through the actor loop), player quotas/rate limits + orphan GC, `player_uploads` campaign policy, `Reset to Monogram`, and the `Rubricate Avatars` token shader pass. Player SVGs banned at the router.
+* **Player personalization *(v2.2, §4.13)*:** `PlayerId`-scoped declarative prefs in WAL (theme, font scale, grid style, rail density, audio mutes), token ring style choices, Heraldic Crest + epithet flair, custom Crit/Fumble callout text, `1–9` `RollSpec` hotbar, camera bookmarks. Zero CSS/JS — palette tokens only.
+* **Config tier split *(v2.2, §4.12)*:** `~/.config/blackletter/config.toml` (migrating today's `TableConfig` TOML in), `<campaign>/campaign.toml`, and `state.sqlite` runtime state; asset path resolution (note-relative → vault → `campaign://`) with escape checks and hash-named serving.
+* **Exit Gate:** Remote browser player, native Blackletter GPUI player, and DM Bevy host stay synchronized live with zero silent overwrites — including a slip delivered offline and hydrated on reconnect, and a player avatar upload that survives a server restart by hash alone.
 
 ### Phase 5: Rhai Superpowers, Shale/Calmwater Bridges & Distribution
 
-* Wire transactional Rhai execution into `blackletter_server` for the `:` REPL, traps/lair actions, dynamic permission predicates, and `house_rules.rhai`.
-* Connect DM Map Pins and auto-numbered rooms to Shale over `.shale/mcp.lock` (jumping directly to `^id` blocks) and expose `blackletter_server` MCP endpoints so Calmwater can read live encounters, stage prep to `Layer 1`, and compact session event logs into Shale's pending-edit queue.
+* Wire transactional Rhai execution into `blackletter_server` for the `:` REPL, traps/lair actions, dynamic permission predicates, and `house_rules.rhai`. *(v2.2: adopt the reviewer's sandbox contract — `Engine::new_raw` + explicit packages + `no_module`, operation/call-depth/expr-depth/string-size caps, read-only `ctx` snapshot + typed `cmd` intent buffer committed atomically under one `combat_revision`; bindings stay in `blackletter_scripting`. Hook set: `on_enter`/`on_exit`/`on_turn_start`/`on_round_start`/`on_interact`/`on_clock_tick`/`eval_policy`.)*
+* **Item & feature instance state *(v2.2, §4.8)*:** `ItemInstance`/`FeatureState` on actor instances in WAL (definition-vs-instance split against the immutable `Arc<CorpusBundle>`), first-class `ResourcePool` charges with recharge policies + auto PipMeter UI, bounded `custom_state` KV bag with `DmOnly`/`OwnerVisible`/`Gated(SenseGate)` visibility, hidden-state-only mutations suppressing player broadcasts while still hitting WAL, and the DM Inspector's badges/inline edits/visibility cycle.
+* Connect DM Map Pins and auto-numbered rooms to Shale over `.shale/mcp.lock` (jumping directly to `^id` blocks), and extend `blackletter_cli mcp`'s live-bound mode with the §4.14 vocabulary — `vtt://scene/current`, `vtt://combat/state`, `vtt://session/log?since={seq}` resources; `stage_encounter`, `stage_ledger_slip`, `propose_table_action`, `query_tactical_geometry` tools; `session_recap_diff` prompt — so Calmwater can read live encounters, stage prep to `Layer 1`, and compact session event logs into Shale's pending-edit queue. *(v2.2 resolution: the addendum's server-hosted rmcp endpoint is rejected — one MCP surface, the CLI's; the server grows the HTTP/WS endpoints it reads over, which Phase 4 builds anyway.)*
 * **Portable Adventure Bundles (`.blmod`) *(v2.1)*:** single export/import archive (via `blackletter_cli`) bundling the `blackletter_dungeon` graph, linked `.uvtt`/Draft scenes, room templates, Layer 1 encounters, and local corpus overrides.
 * **Session Folio PDF *(v2.1)*:** Iron-Gall Ink & Vellum tiled 1-inch = 5-ft battlemat PDFs paired with delivered handouts and flattened party journals into one archival zine export.
 
