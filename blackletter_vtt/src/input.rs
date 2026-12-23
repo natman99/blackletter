@@ -304,6 +304,7 @@ pub fn click_actions(
     table: Res<LocalTable>,
     inspector: Res<crate::chrome::InspectorOpen>,
     zones: Res<crate::zones::ZoneState>,
+    mut menu: ResMut<crate::rolls::ReactionMenu>,
 ) {
     if *mode != InputMode::Table {
         return;
@@ -314,18 +315,10 @@ pub fn click_actions(
     // release toggled it straight back off (and the release-time
     // cursor position made "drag to the destination" the only path
     // that ever committed a move). One click, one action, on press.
-    // Right button: clear the selection and its path preview
-    // (escape hatch; Draft mode's right-click commit lives in the
-    // draft system, and this system is Table-mode only).
-    if buttons.just_pressed(MouseButton::Right) {
-        if selection.token.is_some() || !preview.path.is_empty() {
-            clear_selection(&mut selection, &mut preview, &mut flag);
-        }
+    if !buttons.just_pressed(MouseButton::Left) && !buttons.just_pressed(MouseButton::Right) {
         return;
     }
-    if !buttons.just_pressed(MouseButton::Left) {
-        return;
-    }
+    let right = buttons.just_pressed(MouseButton::Right);
     // Which window took the click? The DM window (this system is
     // DM-side; players act through their own path later).
     let Ok(window) = windows.single() else { return };
@@ -350,6 +343,26 @@ pub fn click_actions(
         cam.center,
         cam.zoom,
     );
+    // Right button: on a token, select it and open the reaction
+    // menu against the newest roll card (the plan's "RollCard
+    // right-click reaction menus"). On empty ground, clear the
+    // selection and its path preview (escape hatch; Draft mode's
+    // right-click commit lives in the draft system, and this
+    // system is Table-mode only).
+    if right {
+        if let Some((view, _)) = tokens
+            .iter()
+            .find(|(_, t)| crate::mirror::world_to_cell(t.translation) == cell)
+        {
+            // Right-clicking a token selects it (the payer for the
+            // reaction is the selection) and opens the menu.
+            selection.token = Some(view.id);
+            menu.0 = true;
+        } else if selection.token.is_some() || !preview.path.is_empty() {
+            clear_selection(&mut selection, &mut preview, &mut flag);
+        }
+        return;
+    }
     // Zone brush active: the click places (modal-brush semantics —
     // same as Draft's brushes). Placement under a token is legal
     // (Spike Growth centered on a creature is a real 2014 play).

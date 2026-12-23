@@ -2080,6 +2080,7 @@ dependencies = [
  "blackletter_table",
  "blackletter_types",
  "proptest",
+ "rand",
  "rusqlite",
  "serde",
  "serde_json",
