@@ -168,12 +168,11 @@ pub fn readout_pill(
     cams: Query<(&Transform, &Projection)>,
     preview: Res<MovePreview>,
     selection: Res<Selection>,
-    view_as: Res<crate::viewas::ViewAs>,
-    mirror: Res<crate::mirror::ZoneMirror>,
     tokens: Query<(&TokenView, &Transform)>,
     fog: Res<crate::fog::FogState>,
     map: Res<crate::mapload::TableMap>,
     theme: Res<ActiveTheme>,
+    fonts: Res<crate::theme::UiFonts>,
     cfg: Res<crate::config::TableConfig>,
     table_cams: Res<TableCameras>,
     mut commands: Commands,
@@ -283,32 +282,11 @@ pub fn readout_pill(
                     label.push_str(&format!(" \u{b7} turn {} ft", ft));
                 }
             }
-            if let Some(sel) = selection.token
-                && let Some((view, _)) = tokens.iter().find(|(v, _)| v.id == sel)
-            {
-                // Tier-aware HP: the DM tier shows truth (plus the
-                // decoy annotation in the inspector); a View-As tier
-                // shows what that viewer's wire would carry.
-                let hp = match *view_as {
-                    crate::viewas::ViewAs::Dm => format!("{}/{}", view.hp_current, view.hp_max),
-                    v => match crate::viewas::preview_hp(v, view) {
-                        blackletter_protocol::view::HpView::Number { current, max } => format!("{current}/{max}"),
-                        blackletter_protocol::view::HpView::Band { label } => label,
-                        blackletter_protocol::view::HpView::Hidden => "hidden".into(),
-                    },
-                };
-                label.push_str(&format!(" \u{b7} {} {hp}", view.label));
-            }
-            // Newest roll card (the DM's dice readout: the result the
-            // actor rolled, so reaction windows are visible without
-            // opening the menu).
-            if let Some(card) = mirror.cards.last() {
-                label.push_str(&format!(
-                    " \u{b7} {} {}",
-                    card.spec.label,
-                    card.total.map(|t| t.to_string()).unwrap_or_else(|| "…".into())
-                ));
-            }
+            // The pill stays minimal on-canvas telemetry (reviewer
+            // 2026-12-23): coords, range, LoS, turn travel. HP and
+            // the newest roll live in the inspector (the roll also
+            // rides the reaction menu's header) — a fat pill sat
+            // over the token being moved.
         } else {
             // Player infosec: coords only over explored cells; no
             // DM hover state. Selection is DM-side state in this
@@ -327,9 +305,10 @@ pub fn readout_pill(
             .find(|(_, pill, _, _)| pill.window == win)
             .map(|(e, _, _, _)| e);
         if let Some(e) = existing {
+            let (left, top) = pill_anchor(cursor.x, cursor.y, size.x, size.y);
             let kids = if let Ok((_, _, mut node, kids)) = pills.get_mut(e) {
-                node.left = Val::Px(cursor.x + 14.0);
-                node.top = Val::Px(cursor.y + 18.0);
+                node.left = Val::Px(left);
+                node.top = Val::Px(top);
                 kids.iter().collect::<Vec<_>>()
             } else {
                 Vec::new()
@@ -352,7 +331,7 @@ pub fn readout_pill(
                 for (txt, color) in pill_runs(&label, &sections, p) {
                     commands.spawn((
                         Text::new(txt),
-                        TextFont { font_size: FontSize::Px(12.0), ..default() },
+                        pill_text_font(&fonts),
                         TextColor(color),
                         ReadoutText,
                         ChildOf(e),
@@ -365,12 +344,13 @@ pub fn readout_pill(
         if label.is_empty() {
             continue;
         }
+        let (left, top) = pill_anchor(cursor.x, cursor.y, size.x, size.y);
         let e = commands
             .spawn((
                 Node {
                     position_type: PositionType::Absolute,
-                    left: Val::Px(cursor.x + 14.0),
-                    top: Val::Px(cursor.y + 18.0),
+                    left: Val::Px(left),
+                    top: Val::Px(top),
                     padding: UiRect::axes(Val::Px(7.0), Val::Px(3.0)),
                     border: UiRect::all(Val::Px(1.0)),
                     ..default()
@@ -385,7 +365,7 @@ pub fn readout_pill(
         for (txt, color) in pill_runs(&label, &sections, p) {
             commands.spawn((
                 Text::new(txt),
-                TextFont { font_size: FontSize::Px(12.0), ..default() },
+                pill_text_font(&fonts),
                 TextColor(color),
                 ReadoutText,
                 ChildOf(e),
@@ -393,4 +373,37 @@ pub fn readout_pill(
         }
         shown.insert(win, (label, e));
     }
+}
+
+/// The pill's text style: explicit mono (JetBrains). `..default()`
+/// fell through to Bevy's built-in FiraSans, which lacks the middot
+/// separator — the tofu boxes the reviewer saw in the floating
+/// telemetry (the inspector's mono runs rendered `·` fine).
+#[must_use]
+fn pill_text_font(fonts: &crate::theme::UiFonts) -> TextFont {
+    TextFont {
+        font: fonts.regular.clone().into(),
+        font_size: FontSize::Px(12.0),
+        ..default()
+    }
+}
+
+/// Anchor the pill ABOVE the cursor (the old bottom-right offset sat
+/// over the token being moved mid-path). 28px of clearance, then
+/// clamped inside the viewport so it never runs off an edge.
+#[must_use]
+fn pill_anchor(cx: f32, cy: f32, win_x: f32, win_y: f32) -> (f32, f32) {
+    const CLEARANCE: f32 = 28.0;
+    const EST_WIDTH: f32 = 240.0; // a generous upper bound for clamping
+    const EST_HEIGHT: f32 = 24.0;
+    let left = (cx - 14.0).clamp(8.0, (win_x - EST_WIDTH - 8.0).max(8.0));
+    let above = cy - CLEARANCE - EST_HEIGHT;
+    // Flip below the cursor when there is no room above (cursor near
+    // the top rail).
+    let top = if above > crate::chrome::TOP_BAR_PX + crate::chrome::RAIL_PX {
+        above
+    } else {
+        (cy + CLEARANCE).min(win_y - crate::chrome::TRAY_PX - EST_HEIGHT)
+    };
+    (left, top)
 }

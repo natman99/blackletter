@@ -55,7 +55,10 @@ pub fn register_grade_shader(app: &mut bevy::app::App) {
 /// Map theme tokens into the Ink Plate ramp (Vec4 sRGB, alpha 1).
 #[must_use]
 pub fn ramp_srgb(c: blackletter_theme::Rgb) -> Vec4 {
-    Vec4::new(f32::from(c.0) / 255.0, f32::from(c.1) / 255.0, f32::from(c.2) / 255.0, 1.0)
+    // Linearized: the Ink Plate ramp composites in the renderer's
+    // linear working space (see theme::rgb_vec3).
+    let v = crate::theme::rgb_vec3(c);
+    Vec4::new(v.x, v.y, v.z, 1.0)
 }
 
 #[must_use]

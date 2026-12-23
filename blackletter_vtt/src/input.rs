@@ -711,7 +711,9 @@ pub fn ping_key(
     preview: Res<MovePreview>,
     session: Res<LocalSession>,
 ) {
-    if *mode != InputMode::Table || !keys.just_pressed(KeyCode::KeyX) {
+    // `p` (Table mode): the Draft polygon brush also uses `p`, but
+    // that handler is Draft-mode-only, so the two never collide.
+    if *mode != InputMode::Table || !keys.just_pressed(KeyCode::KeyP) {
         return;
     }
     if let Some(cell) = preview.hover {

@@ -10,10 +10,25 @@ use blackletter_theme::{MapTokens, Palette};
 
 use crate::grade::{self, BackdropMaterial};
 
-/// Theme token -> shader uniform color (sRGB channels, 0..1).
+/// Theme token -> shader uniform color, **linearized**.
+///
+/// The WGSL pipelines (fog scrim, draft floor/walls, Ink Plate
+/// ramp) composite these uniforms in the renderer's linear working
+/// space. Feeding raw sRGB channels (0..1) makes every uniform read
+/// far too bright once composited and re-encoded (measured: the fog
+/// scrim over `bg` landed at #3C3F47 instead of ~#131418). Bevy's
+/// `Color` path does this conversion for `ColorMaterial`; these
+/// hand-rolled uniforms must do it too.
 #[must_use]
 pub fn rgb_vec3(c: blackletter_theme::Rgb) -> Vec3 {
-    Vec3::new(f32::from(c.0) / 255.0, f32::from(c.1) / 255.0, f32::from(c.2) / 255.0)
+    let srgb = bevy::color::Srgba::new(
+        f32::from(c.0) / 255.0,
+        f32::from(c.1) / 255.0,
+        f32::from(c.2) / 255.0,
+        1.0,
+    );
+    let lin = bevy::color::LinearRgba::from(srgb);
+    Vec3::new(lin.red, lin.green, lin.blue)
 }
 
 /// Theme token -> WGSL `vec4<f32>` uniform (sRGB channels, alpha).

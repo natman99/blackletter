@@ -172,18 +172,25 @@ pub fn sync_tokens(
         let body = CELL_PX * 0.8;
         // Precompute handles: a closure over `&mut Assets` would
         // conflict with the body's own add() in the same spawn.
+        // Strict rubrication (reviewer 2026-12-23): the interior is
+        // always dark charcoal (`surface_alt`) — only the outer ring
+        // carries faction semantics, so friend/foe reads at a glance
+        // without bright fills competing. The decoy marker keeps the
+        // body but as a matte warm cast (DM-side tell only; the wire
+        // never carries it).
         let body_mat = materials.add(ColorMaterial::from(
             if t.decoy_hp.is_some() {
-                Color::srgb(0.75, 0.35, 0.10) // decoyed: DM sees the mask marker
+                Color::srgb(0.28, 0.19, 0.15) // decoyed: charcoal with a warm cast
             } else {
-                Color::srgb(0.20, 0.55, 0.75)
+                crate::chrome::col(p.surface_alt)
             },
         ));
         let ring_mat = materials.add(ColorMaterial::from(ring));
         let casing_mat = materials.add(ColorMaterial::from(bg));
-        let tag_mat = materials.add(ColorMaterial::from(crate::chrome::col(
-            if t.faction == Faction::Hostile { p.danger } else { p.accent },
-        )));
+        // The tag chip carries the faction ring color (strict
+        // rubrication: semantics live on the ring vocabulary, not
+        // the action-accent).
+        let tag_mat = materials.add(ColorMaterial::from(ring));
         // Light discs (if the seed carries any): children of the
         // stack, so a move carries the light with the token.
         let light_children: Vec<Entity> = t
@@ -229,8 +236,10 @@ pub fn sync_tokens(
             crate::TABLE_LAYER,
             children![
                 disc(body, body_mat, 0.0),
-                disc(body + 8.0, ring_mat, -0.5),
-                disc(body + 10.0, casing_mat, -1.0),
+                // 2.5px ring band + 1px bg knock-out casing (the
+                // reviewer's strict-rubrication widths).
+                disc(body + 5.0, ring_mat, -0.5),
+                disc(body + 7.0, casing_mat, -1.0),
                 (
                     Mesh2d(square_mesh.clone()),
                     MeshMaterial2d(tag_mat),
@@ -337,6 +346,7 @@ pub struct TokenTag;
 pub fn apply_outcomes(
     session: Res<crate::session::LocalSession>,
     time: Res<Time>,
+    theme: Res<crate::theme::ActiveTheme>,
     mut q: Query<(Entity, &mut TokenView, &mut Transform)>,
     discs: Query<(Entity, &TokenLightDisc)>,
     mut zones: ResMut<ZoneMirror>,
@@ -370,9 +380,9 @@ pub fn apply_outcomes(
                         if view.id == token {
                             view.decoy_hp = decoy;
                             let color = if decoy.is_some() {
-                                Color::srgb(0.75, 0.35, 0.10) // decoyed: DM sees the mask marker
+                                Color::srgb(0.28, 0.19, 0.15) // decoyed: charcoal with a warm cast
                             } else {
-                                Color::srgb(0.20, 0.55, 0.75)
+                                crate::chrome::col(theme.palette.surface_alt)
                             };
                             if let Some(mut mat) = materials.get_mut(&view.body_mat) {
                                 mat.color = color;

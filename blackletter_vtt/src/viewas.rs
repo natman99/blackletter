@@ -130,17 +130,20 @@ pub struct ViewAsBanner;
 
 pub fn view_as_banner(
     view: Res<ViewAs>,
+    inspector: Res<crate::chrome::InspectorOpen>,
     theme: Res<ActiveTheme>,
     fonts: Res<UiFonts>,
     cams: Res<crate::chrome::TableCameras>,
-    mut last: Local<Option<ViewAs>>,
+    mut last: Local<Option<(ViewAs, bool)>>,
     mut commands: Commands,
     banners: Query<Entity, With<ViewAsBanner>>,
 ) {
-    if *last == Some(*view) {
+    // The dock side depends on the inspector drawer too: re-dock
+    // when it opens/closes, not just when the tier cycles.
+    if *last == Some((*view, inspector.0)) {
         return;
     }
-    *last = Some(*view);
+    *last = Some((*view, inspector.0));
     for e in banners.iter() {
         commands.entity(e).despawn();
     }
@@ -148,12 +151,20 @@ pub fn view_as_banner(
         return;
     }
     let p = &theme.palette;
+    // Dock clear of the inspector drawer: with the drawer open the
+    // right edge belongs to ROOM INSPECTOR, so the banner sits just
+    // left of it (reviewer: the banner sat on the panel header).
+    let right = if inspector.0 {
+        crate::chrome::INSPECTOR_PX + 12.0
+    } else {
+        12.0
+    };
     commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(96.0),
-                top: Val::Px(56.0),
+                right: Val::Px(right),
+                top: Val::Px(crate::chrome::TOP_BAR_PX + 8.0),
                 padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
                 border: UiRect::all(Val::Px(1.0)),
                 ..default()

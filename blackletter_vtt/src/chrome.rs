@@ -333,7 +333,7 @@ pub fn spawn_chrome_for(
                         },
                         children![
                             prose_medium(fonts, "BLACKLETTER TABLE", 14.0, p.text),
-                            prose(fonts, "local session \u{203a} tactical sketch", 11.0, p.text_faint),
+                            prose(fonts, "local session \u{b7} tactical sketch", 11.0, p.text_faint),
                         ],
                     ),
                 ],
@@ -398,7 +398,7 @@ pub fn spawn_chrome_for(
                     },
                     surface(p),
                     children![(
-                        Text::new("\u{25a3}"), // half block: the ledger mark
+                        Text::new("\u{2500}\u{2502}"), // ─│: the ledger corner (box-drawing lives in the mono face; U+25A3 is in neither vendored font)
                         TextFont {
                             font: fonts.regular.clone().into(),
                             font_size: FontSize::Px(11.0),
@@ -740,7 +740,7 @@ fn tray_keys(mode: InputMode) -> &'static [&'static str] {
             "h decoy",
             "f fog",
             "v sight",
-            "x ping",
+            "p ping",
             "u undo",
             "c focus",
             "g grade",
