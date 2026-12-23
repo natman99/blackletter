@@ -75,6 +75,10 @@ pub enum Brush {
     Polygon,
     /// Single door cell: floor + portal marker (`d`).
     Door,
+    /// Paint difficult-terrain zones (`z`): drag paints, Alt-drag
+    /// erases. Zones fold into `Cell::difficult` (A* cost x2) and
+    /// export in the uvtt extension block.
+    Zone,
 }
 
 /// An in-progress drag (start cell, subtract flag from Alt).
@@ -93,15 +97,22 @@ pub struct DraftState {
     pub drag: Option<Drag>,
     /// Committed polygon vertices (cell coords) while `p` is active.
     pub poly: Vec<Pos>,
+    /// Painted difficult-terrain zone cells (`z` brush). Folded
+    /// into TableMap as Cell::difficult; exported in the uvtt
+    /// extension block. Undo/redo snapshots cover these too.
+    pub zones: Vec<Pos>,
     pub hover: Option<Pos>,
-    /// Carver snapshots for `u` (draft-local undo; the actor's `u`
-    /// is Table-mode only).
-    undo: Vec<FloorCarver>,
-    /// Carver snapshots for `y` (redo; cleared by any new commit).
-    redo: Vec<FloorCarver>,
+    /// Carver+zone snapshots for `u` (draft-local undo; the actor's
+    /// `u` is Table-mode only).
+    undo: Vec<(FloorCarver, Vec<Pos>)>,
+    /// Snapshots for `y` (redo; cleared by any new commit).
+    redo: Vec<(FloorCarver, Vec<Pos>)>,
     /// Bounds folded into `TableMap.cells` on the last commit — the
     /// next fold resets these first so undo removes its walls.
     last_bounds: Option<(i32, i32, i32, i32)>,
+    /// Zone cells folded on the last commit (reset before re-fold,
+    /// so undoing a zone paint clears the difficult flag).
+    last_zones: Vec<Pos>,
     /// Bounds baked into the SDF texture — the next bake dirties the
     /// union so undo re-bakes the area it removed.
     baked_bounds: Option<(i32, i32, i32, i32)>,
@@ -116,10 +127,12 @@ impl Default for DraftState {
             width_cells: 1,
             drag: None,
             poly: Vec::new(),
+            zones: Vec::new(),
             hover: None,
             undo: Vec::new(),
             redo: Vec::new(),
             last_bounds: None,
+            last_zones: Vec::new(),
             baked_bounds: None,
             dirty: false,
         }
@@ -128,26 +141,39 @@ impl Default for DraftState {
 
 impl DraftState {
     /// Snapshot before a mutation, then run it. A new commit kills
-    /// the redo branch (standard undo/redo semantics).
+    /// the redo branch (standard undo/redo semantics). Snapshots
+    /// cover the zone cells too (the `z` brush mutates only zones,
+    /// never the carver).
     fn commit(&mut self, f: impl FnOnce(&mut FloorCarver)) {
-        self.undo.push(self.carver.clone());
+        self.undo.push((self.carver.clone(), self.zones.clone()));
         self.redo.clear();
         f(&mut self.carver);
         self.dirty = true;
     }
 
+    /// A zone-only mutation: same snapshot semantics, no carver
+    /// touch (so the SDF bake stays clean).
+    fn commit_zones(&mut self, f: impl FnOnce(&mut Vec<Pos>)) {
+        self.undo.push((self.carver.clone(), self.zones.clone()));
+        self.redo.clear();
+        f(&mut self.zones);
+        self.dirty = true;
+    }
+
     fn undo_last(&mut self) {
-        if let Some(prev) = self.undo.pop() {
-            self.redo.push(self.carver.clone());
-            self.carver = prev;
+        if let Some((prev_carver, prev_zones)) = self.undo.pop() {
+            self.redo.push((self.carver.clone(), self.zones.clone()));
+            self.carver = prev_carver;
+            self.zones = prev_zones;
             self.dirty = true;
         }
     }
 
     fn redo_last(&mut self) {
-        if let Some(next) = self.redo.pop() {
-            self.undo.push(self.carver.clone());
-            self.carver = next;
+        if let Some((next_carver, next_zones)) = self.redo.pop() {
+            self.undo.push((self.carver.clone(), self.zones.clone()));
+            self.carver = next_carver;
+            self.zones = next_zones;
             self.dirty = true;
         }
     }
@@ -343,6 +369,11 @@ pub fn draft_input(
         draft.poly.clear();
         changed.0 = true;
     }
+    if keys.just_pressed(KeyCode::KeyZ) {
+        draft.brush = Brush::Zone;
+        draft.poly.clear();
+        changed.0 = true;
+    }
     if keys.just_pressed(KeyCode::BracketLeft) {
         draft.width_cells = (draft.width_cells - 1).max(1);
         changed.0 = true;
@@ -374,6 +405,29 @@ pub fn draft_input(
     let subtract = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
 
     match draft.brush {
+        Brush::Zone => {
+            // Drag a rectangle of difficult terrain; Alt-drag
+            // erases. Zones never touch the carver (no SDF bake).
+            if buttons.just_pressed(MouseButton::Left) {
+                draft.drag = Some(Drag { start: hover, subtract });
+            } else if draft.drag.is_some() && buttons.just_released(MouseButton::Left) {
+                let drag_state = draft.drag.take().expect("checked above");
+                let cells = rect_cells(drag_state.start, hover);
+                draft.commit_zones(|z| {
+                    if drag_state.subtract {
+                        z.retain(|p| !cells.contains(p));
+                    } else {
+                        for p in cells {
+                            if !z.contains(&p) {
+                                z.push(p);
+                            }
+                        }
+                    }
+                });
+                fold_into_table(&mut map, &mut draft);
+                changed.0 = true;
+            }
+        }
         Brush::Room | Brush::Corridor | Brush::Door => {
             if buttons.just_pressed(MouseButton::Left) {
                 draft.drag = Some(Drag { start: hover, subtract });
@@ -412,6 +466,29 @@ pub fn draft_input(
                         }
                     });
                 }
+                fold_into_table(&mut map, &mut draft);
+                changed.0 = true;
+            }
+        }
+        Brush::Zone => {
+            // Drag a rectangle of difficult terrain; Alt-drag
+            // erases. Zones never touch the carver (no SDF bake).
+            if buttons.just_pressed(MouseButton::Left) {
+                draft.drag = Some(Drag { start: hover, subtract });
+            } else if draft.drag.is_some() && buttons.just_released(MouseButton::Left) {
+                let drag_state = draft.drag.take().expect("checked above");
+                let cells = rect_cells(drag_state.start, hover);
+                draft.commit_zones(|z| {
+                    if drag_state.subtract {
+                        z.retain(|p| !cells.contains(p));
+                    } else {
+                        for p in cells {
+                            if !z.contains(&p) {
+                                z.push(p);
+                            }
+                        }
+                    }
+                });
                 fold_into_table(&mut map, &mut draft);
                 changed.0 = true;
             }
@@ -467,11 +544,28 @@ fn fold_into_table(map: &mut TableMap, draft: &mut DraftState) {
             }
         }
     }
+    // Zone cells outside the carver's bounds never get reset by the
+    // scan box above: clear the previously folded zones first so
+    // undoing a paint (or an erase) lands correctly everywhere.
+    for p in draft.last_zones.drain(..) {
+        if let Some(c) = map.cells.get_mut(&p) {
+            c.difficult = false;
+        }
+    }
     let cells = draft.carver.to_cells();
     draft.last_bounds = draft.carver.bounds();
     for (p, cell) in cells {
         map.cells.insert(p, cell);
     }
+    // Zones ride on top of the carved floor: difficult terrain
+    // (A* crossing cost x2, SRD). Painted over walls stays painted
+    // (a zone on a blocked cell is inert until the wall moves).
+    for p in &draft.zones {
+        if let Some(c) = map.cells.get_mut(p) {
+            c.difficult = true;
+        }
+    }
+    draft.last_zones = draft.zones.clone();
 }
 
 // ---- render ----
@@ -690,6 +784,10 @@ pub fn ghost_cells(draft: &DraftState) -> Vec<Pos> {
             }
         }
         Brush::Door => vec![hover],
+        Brush::Zone => match draft.drag {
+            Some(d) => rect_cells(d.start, hover),
+            None => vec![hover],
+        },
     }
 }
 
@@ -726,11 +824,32 @@ pub fn draw_draft_ghost(
     flag.0 = false;
     commands.despawn_all::<With<DraftGhost>>();
     let p = &theme.palette;
+    // Zone ghosts read in `warning` (the rubrication vocabulary:
+    // warn = difficult terrain); other brushes keep accent/danger.
+    let zone_ghost = draft.brush == Brush::Zone;
     let fill = if draft.drag.is_some_and(|d| d.subtract) {
         crate::chrome::col(p.danger).with_alpha(0.30)
+    } else if zone_ghost {
+        crate::chrome::col(p.warning).with_alpha(0.30)
     } else {
         crate::chrome::col(p.accent).with_alpha(0.30)
     };
+    // Already-painted zones stay visible while drafting (dim amber
+    // quads under the ghost) so erasing is aimable.
+    for cell in &draft.zones {
+        commands.spawn((
+            crate::overlay::cased_quad(
+                Vec2::splat(CELL_PX * 0.85),
+                crate::chrome::col(p.warning).with_alpha(0.14),
+                crate::chrome::col(p.bg),
+            ),
+            // 1.6: casing child lands at 0.6, just above the draft
+            // quad (0.5) — no z-fight; the ghost (2.0) stays on top.
+            Transform::from_translation(crate::mirror::cell_to_world(*cell) + Vec3::splat(1.6)),
+            DraftGhost,
+            crate::DM_LAYER,
+        ));
+    }
     for cell in ghost_cells(&draft) {
         commands.spawn((
             crate::overlay::cased_quad(
@@ -760,6 +879,7 @@ pub fn draw_draft_ghost(
         Brush::Corridor => "corridor",
         Brush::Polygon => "polygon",
         Brush::Door => "portal",
+        Brush::Zone => "zone",
     };
     commands.despawn_all::<With<DraftPill>>();
     let Some(cursor) = windows.cursor_position() else { return };
@@ -877,6 +997,32 @@ mod tests {
         d.undo_last();
         fold_into_table(&mut map, &mut d);
         assert!(!map.cells[&Pos(-1, 0)].blocked, "undo reset the folded bounds");
+    }
+
+    #[test]
+    fn zone_paint_folds_difficult_and_undo_clears_it() {
+        let mut map = TableMap::sketch();
+        let mut d = DraftState::default();
+        // Paint a 2x1 zone, then carve a room under it.
+        d.commit_zones(|z| z.extend([Pos(3, 3), Pos(4, 3)]));
+        d.commit(|c| c.union_rect(0.0, 0.0, 6.0, 6.0));
+        fold_into_table(&mut map, &mut d);
+        assert!(map.cells[&Pos(3, 3)].difficult && map.cells[&Pos(4, 3)].difficult);
+        assert!(!map.cells[&Pos(0, 0)].difficult, "unpainted floor stays normal");
+        // Undo the room carve (zones survive: they were committed
+        // first, and undo pops the newest snapshot).
+        d.undo_last();
+        fold_into_table(&mut map, &mut d);
+        assert!(map.cells[&Pos(3, 3)].difficult, "the zone outlives the carve undo");
+        assert!(!map.cells[&Pos(3, 3)].blocked, "the carve's bounds reset to open");
+        // Undo the zone paint too.
+        d.undo_last();
+        fold_into_table(&mut map, &mut d);
+        assert!(!map.cells[&Pos(3, 3)].difficult, "undo cleared the zone");
+        // Redo puts the zone back.
+        d.redo_last();
+        fold_into_table(&mut map, &mut d);
+        assert!(map.cells[&Pos(3, 3)].difficult, "redo restored the zone");
     }
 
     #[test]
