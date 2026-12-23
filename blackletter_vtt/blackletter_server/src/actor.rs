@@ -70,11 +70,19 @@ pub struct TableActor {
     /// One ring per session (plan's per-session buffer).
     rings: std::collections::HashMap<SessionId, DedupRing>,
     ring_capacity: usize,
-    /// Universal undo (plan §"server-backed undo stack (`u`)"): the
-    /// pre-mutation snapshot of every undoable command, newest last.
-    /// Exact snapshots, not inverted deltas (temp-HP absorption is
-    /// not invertible by negation).
-    undo_stack: Vec<(TokenId, blackletter_protocol::commands::TokenSnapshot)>,
+    /// Universal undo (plan §"server-backed undo stack (`u`)"): one
+    /// group per undoable command — everything that command touched,
+    /// captured before it applied, newest last. Exact snapshots, not
+    /// inverted deltas (temp-HP absorption is not invertible by
+    /// negation). A group is atomic: `u` restores the whole unit (a
+    /// zone placement + its link, a damage tick + its teardown
+    /// cascade) in one logged row.
+    undo_stack: Vec<UndoGroup>,
+    /// The redo side: groups popped by `Undo {}`, newest last. A
+    /// `Redo {}` pops this stack and pushes the inverse group back
+    /// onto `undo_stack`, so undo and redo walk the same
+    /// logged-snapshot mechanism in both directions.
+    redo_stack: Vec<UndoGroup>,
     /// The corpus the actor reads zone rows from (plan: tags are
     /// authored on corpus rows, resolved server-side — the client
     /// sends a slug, never tags). Default = empty corpus (headless
@@ -145,6 +153,80 @@ fn zone_row(corpus: &CorpusHandle, spell_index: &str) -> (String, Vec<blacklette
     }
 }
 
+/// One undoable unit: the pre-mutation state of everything a single
+/// command could touch. `tokens` covers the token-subject path;
+/// `encounter` covers the spatial slice (zones, links, round) for
+/// commands that can mutate it — zone placement/removal, round
+/// ticks, concentration teardowns. The group is the unit `u` pops
+/// and `Redo` re-applies, and the unit `UndoState`/`RedoState` rows
+/// carry, so replay rebuilds both stacks exactly.
+#[derive(Debug, Clone, PartialEq)]
+struct UndoGroup {
+    /// The command this group reverts (the log's audit link: the
+    /// `Undone` body names it, the client log strikes its entry).
+    target_op: blackletter_protocol::ids::OpId,
+    tokens: Vec<(blackletter_protocol::ids::TokenId, blackletter_protocol::commands::TokenSnapshot)>,
+    encounter: Option<(
+        blackletter_protocol::ids::EncounterId,
+        blackletter_protocol::commands::EncounterSnapshot,
+    )>,
+}
+
+/// Which commands enter the undo stack. The rule: anything that
+/// mutates world state. Rolls/reactions' audit rows (`RecordRoll`)
+/// and pings don't; restores (`UndoState`/`RedoState`) are handled
+/// by their own arms and warm the opposite stack instead.
+#[must_use]
+fn is_undoable(payload: &CommandPayload) -> bool {
+    matches!(
+        payload,
+        CommandPayload::MoveToken { .. }
+            | CommandPayload::ApplySheetDelta { .. }
+            | CommandPayload::SetTokenLight { .. }
+            | CommandPayload::SetDecoy { .. }
+            | CommandPayload::PlaceZone { .. }
+            | CommandPayload::EndZone { .. }
+            | CommandPayload::EncounterTurn { .. }
+            | CommandPayload::ResolveReaction { .. }
+    )
+}
+
+/// Do a restore row's subjects match a stack-top group? Replay uses
+/// this to carry the original command's op through the synthesized
+/// restore rows (which name subjects, not the original op).
+#[must_use]
+fn same_subjects(
+    group: &UndoGroup,
+    tokens: &[(blackletter_protocol::ids::TokenId, blackletter_protocol::commands::TokenSnapshot)],
+    encounter: &Option<(
+        blackletter_protocol::ids::EncounterId,
+        blackletter_protocol::commands::EncounterSnapshot,
+    )>,
+) -> bool {
+    group.tokens.len() == tokens.len()
+        && group.tokens.iter().zip(tokens).all(|((a, _), (b, _))| a == b)
+        && match (&group.encounter, encounter) {
+            (Some((a, _)), Some((b, _))) => a == b,
+            (None, None) => true,
+            _ => false,
+        }
+}
+
+/// The subjects a restore touched (for the `Undone`/`Redone` bodies:
+/// the client re-syncs exactly these).
+#[must_use]
+fn group_subjects(
+    group: &UndoGroup,
+) -> (
+    Vec<blackletter_protocol::ids::TokenId>,
+    Vec<blackletter_protocol::ids::EncounterId>,
+) {
+    (
+        group.tokens.iter().map(|(t, _)| *t).collect(),
+        group.encounter.iter().map(|(e, _)| *e).collect(),
+    )
+}
+
 /// Outcome of handling one command: what to broadcast (already
 /// viewer-resolved by the caller's fan-out, or a raw body the
 /// transport projects per viewer) — kept as bodies here; the
@@ -168,6 +250,7 @@ impl TableActor {
             rings: std::collections::HashMap::new(),
             ring_capacity,
             undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
             corpus: CorpusHandle::default(),
             cards: Vec::new(),
             rng: None,
@@ -235,13 +318,16 @@ impl TableActor {
             CommandPayload::PlaceZone { encounter, .. } => (Some(*encounter), None),
             CommandPayload::EndZone { zone } => (self.find_zone_encounter(*zone), None),
             CommandPayload::EncounterTurn { encounter } => (Some(*encounter), None),
-            // Undo/Ping are table-wide: resolve to any encounter is
-            // wrong; they bypass the token-subject path.
-            CommandPayload::Undo {} | CommandPayload::Ping { .. } => (None, None),
-            CommandPayload::UndoState { token, .. } => {
-                let enc = self.find_token_encounter(*token);
-                (enc, Some(*token))
-            }
+            // Undo/Redo/Ping are table-wide: resolve to any encounter
+            // is wrong; they bypass the token-subject path. The
+            // group-shaped restore rows (UndoState/RedoState) name
+            // their encounters inside the payload, so they too skip
+            // the subject gate (applied by id in the pre-gate arm).
+            CommandPayload::Undo {}
+            | CommandPayload::Redo {}
+            | CommandPayload::UndoState { .. }
+            | CommandPayload::RedoState { .. }
+            | CommandPayload::Ping { .. } => (None, None),
             _ => (None, None),
         };
         // Undo/Ping have no token subject: handle them before the
@@ -544,12 +630,18 @@ impl TableActor {
                 return Outcome::Applied { seq, bodies };
             }
             CommandPayload::Undo {} => {
-                let Some((token, prev)) = self.undo_stack.pop() else {
+                let Some(group) = self.undo_stack.pop() else {
                     return Outcome::Rejected {
                         kind: RejectKind::UnknownId,
                         reason: "nothing to undo".into(),
                     };
                 };
+                // Capture the CURRENT state of the group's subjects
+                // before restoring: that capture is what `Redo`
+                // re-applies, and replay derives the same capture
+                // from the same row order (the world sits at
+                // post-command state when the restore row replays).
+                let redo = self.capture_group(&group);
                 // The restore is itself a logged command (replay sees
                 // it), with a fresh op_id so it dedups independently.
                 let restore = ClientCommand {
@@ -557,15 +649,15 @@ impl TableActor {
                     expected_build_revision: None,
                     expected_combat_revision: None,
                     payload: CommandPayload::UndoState {
-                        token,
-                        prev: Box::new(prev.clone()),
+                        tokens: group.tokens.clone(),
+                        encounter: group.encounter.clone(),
                     },
                 };
                 let seq = match wal::append(&self.log, &restore) {
                     Ok(s) => s,
                     Err(e) => {
                         // Put the snapshot back: the undo did not happen.
-                        self.undo_stack.push((token, prev));
+                        self.undo_stack.push(group);
                         return Outcome::Rejected {
                             kind: RejectKind::UnknownId,
                             reason: format!("event log write failed: {e}"),
@@ -573,18 +665,79 @@ impl TableActor {
                     }
                 };
                 self.seq = seq;
-                for enc in self.world.encounters.values_mut() {
-                    if let Some(t) = enc.token_mut(token) {
-                        t.restore(&prev);
-                        break;
-                    }
-                }
+                self.apply_group(&group);
+                self.redo_stack.push(redo);
+                let (tokens, encounters) = group_subjects(&group);
                 return Outcome::Applied {
                     seq,
                     bodies: vec![
                         MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
-                        MessageBody::Undone { op_id: cmd.op_id, token },
+                        MessageBody::Undone {
+                            op_id: cmd.op_id,
+                            target_op: group.target_op,
+                            tokens,
+                            encounters,
+                        },
                     ],
+                };
+            }
+            CommandPayload::Redo {} => {
+                let Some(group) = self.redo_stack.pop() else {
+                    return Outcome::Rejected {
+                        kind: RejectKind::UnknownId,
+                        reason: "nothing to redo".into(),
+                    };
+                };
+                // Symmetric with Undo: capture the current (post-
+                // undo) state so the group is undoable again, then
+                // restore the redo group and push the capture back
+                // onto the undo stack.
+                let undoable = self.capture_group(&group);
+                let restore = ClientCommand {
+                    op_id: OpId::new_v4(),
+                    expected_build_revision: None,
+                    expected_combat_revision: None,
+                    payload: CommandPayload::RedoState {
+                        tokens: group.tokens.clone(),
+                        encounter: group.encounter.clone(),
+                    },
+                };
+                let seq = match wal::append(&self.log, &restore) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        self.redo_stack.push(group);
+                        return Outcome::Rejected {
+                            kind: RejectKind::UnknownId,
+                            reason: format!("event log write failed: {e}"),
+                        };
+                    }
+                };
+                self.seq = seq;
+                self.apply_group(&group);
+                self.undo_stack.push(undoable);
+                let (tokens, encounters) = group_subjects(&group);
+                return Outcome::Applied {
+                    seq,
+                    bodies: vec![
+                        MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                        MessageBody::Redone {
+                            op_id: cmd.op_id,
+                            target_op: group.target_op,
+                            tokens,
+                            encounters,
+                        },
+                    ],
+                };
+            }
+            CommandPayload::UndoState { .. } | CommandPayload::RedoState { .. } => {
+                // Server-synthesized rows arriving live (the replay
+                // path applies them directly; a client-sent restore
+                // is filtered by the Phase 4 transport, and the
+                // local session never sends one). Refuse rather than
+                // append a second restore row for the same group.
+                return Outcome::Rejected {
+                    kind: RejectKind::UnknownId,
+                    reason: "restore rows are server-synthesized".into(),
                 };
             }
             _ => {}
@@ -625,31 +778,19 @@ impl TableActor {
             }
         };
         self.seq = seq;
-        // 5. Apply to the world. Undo restores are NOT themselves
-        // undoable (undoing an undo would loop the stack).
-        if !matches!(cmd.payload, CommandPayload::UndoState { .. }) {
-            if let Some(t) = token {
-                // Snapshot first (ends the world borrow), then push.
-                let snap = self
-                    .world
-                    .encounters
-                    .get(&encounter_id)
-                    .and_then(|e| e.token(t))
-                    .map(|t| t.snapshot());
-                if let Some(snap) = snap {
-                    self.undo_stack.push((t, snap));
-                }
-            }
+        // 5. Capture the undo group BEFORE applying (undo restores
+        // are not themselves undoable — they were handled pre-gate,
+        // so this arm only sees world-mutating commands). A new
+        // mutation invalidates the redo side: the world has moved
+        // past the undone groups (standard undo/redo semantics, and
+        // replay mirrors this rule so the stacks rebuild identically).
+        if is_undoable(&cmd.payload) {
+            self.redo_stack.clear();
+            let group = self.capture_undoable(cmd);
+            self.undo_stack.push(group);
         }
         let enc = self.world.encounters.get_mut(&encounter_id).expect("just found");
         let bodies = match &cmd.payload {
-            CommandPayload::UndoState { token, prev } => {
-                enc.token_mut(*token).expect("found above").restore(prev);
-                vec![
-                    MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
-                    MessageBody::Undone { op_id: cmd.op_id, token: *token },
-                ]
-            }
             CommandPayload::ApplySheetDelta { token, delta } => {
                 // Damage is the NEGATIVE amount (apply_delta's
                 // convention: -7 deals 7). Concentration holders get
@@ -894,6 +1035,92 @@ impl TableActor {
             .map(|(id, _)| *id)
     }
 
+    /// Capture the undo group for an undoable command: the token
+    /// subject's snapshot plus the subject encounter's whole spatial
+    /// slice (zones, links, round). The slice rides even for token
+    /// commands because a delta can touch it — `BreakConcentration`
+    /// cascades zone teardown — and snapshots are small. Captured
+    /// BEFORE the command applies: the group is the exact prior
+    /// state of everything the command could touch.
+    fn capture_undoable(&self, cmd: &ClientCommand) -> UndoGroup {
+        let mut tokens = Vec::new();
+        let mut encounter = None;
+        // The subject encounter for every undoable shape.
+        let subject_enc = match &cmd.payload {
+            CommandPayload::MoveToken { token, .. }
+            | CommandPayload::ApplySheetDelta { token, .. }
+            | CommandPayload::SetTokenLight { token, .. }
+            | CommandPayload::SetDecoy { token, .. } => self.find_token_encounter(*token),
+            CommandPayload::PlaceZone { encounter: enc, .. }
+            | CommandPayload::EncounterTurn { encounter: enc } => Some(*enc),
+            CommandPayload::EndZone { zone } => self.find_zone_encounter(*zone),
+            // The slot spend is the undoable part (the forced reroll
+            // card is an audit artifact: the log keeps both rolls,
+            // and undoing a reaction restores the slot without
+            // erasing the reroll from history).
+            CommandPayload::ResolveReaction { source, .. } => self.find_token_encounter(*source),
+            _ => None,
+        };
+        if let Some(enc) = &subject_enc {
+            if let Some(e) = self.world.encounters.get(enc) {
+                encounter = Some((*enc, e.snapshot()));
+                // Token subject: snapshot from the same encounter.
+                if let CommandPayload::MoveToken { token, .. }
+                | CommandPayload::ApplySheetDelta { token, .. }
+                | CommandPayload::SetTokenLight { token, .. }
+                | CommandPayload::SetDecoy { token, .. }
+                | CommandPayload::ResolveReaction { source: token, .. } = &cmd.payload
+                {
+                    if let Some(t) = e.token(*token) {
+                        tokens.push((*token, t.snapshot()));
+                    }
+                }
+            }
+        }
+        UndoGroup { target_op: cmd.op_id, tokens, encounter }
+    }
+
+    /// Capture the CURRENT state of a group's subjects (the inverse
+    /// capture: what an undo/redo is leaving behind, which the
+    /// opposite stack re-applies).
+    fn capture_group(&self, group: &UndoGroup) -> UndoGroup {
+        let mut tokens = Vec::new();
+        for (id, _) in &group.tokens {
+            if let Some(enc) = self.find_token_encounter(*id) {
+                if let Some(t) = self.world.encounters[&enc].token(*id) {
+                    tokens.push((*id, t.snapshot()));
+                }
+            }
+        }
+        let mut encounter = None;
+        if let Some((enc_id, _)) = &group.encounter {
+            if let Some(e) = self.world.encounters.get(enc_id) {
+                encounter = Some((*enc_id, e.snapshot()));
+            }
+        }
+        UndoGroup { target_op: group.target_op, tokens, encounter }
+    }
+
+    /// Restore a group wholesale: token snapshots by id, the
+    /// encounter slice by id. Subjects that vanished (a token
+    /// removed between capture and undo) are skipped — the restore
+    /// is best-effort over what still exists.
+    fn apply_group(&mut self, group: &UndoGroup) {
+        for (id, snap) in &group.tokens {
+            for enc in self.world.encounters.values_mut() {
+                if let Some(t) = enc.token_mut(*id) {
+                    t.restore(snap);
+                    break;
+                }
+            }
+        }
+        if let Some((enc_id, snap)) = &group.encounter {
+            if let Some(enc) = self.world.encounters.get_mut(enc_id) {
+                enc.restore(snap);
+            }
+        }
+    }
+
     /// Replay the WAL into the World (crash recovery; the exit
     /// gate's "exact state reconstruction from WAL replay"). Contract:
     /// call on a FRESHLY SEEDED world (tokens at their snapshot state,
@@ -909,6 +1136,22 @@ impl TableActor {
             // Undo restores replay too: the log is the truth, and
             // replaying the original + its restore lands the same
             // final state as the live run did.
+            //
+            // Stack warming (the restart-safe undo history): the
+            // same captures the live path makes, in the same order.
+            // An undoable row pushes its pre-state onto the undo
+            // stack (and clears redo — the world moved past the
+            // undone groups, exactly as live does); an UndoState row
+            // captures the current (post-command) state onto the
+            // redo stack before restoring; a RedoState row captures
+            // the post-undo state back onto the undo stack. After a
+            // full replay both stacks match what a live run of the
+            // same command sequence would hold.
+            if is_undoable(&ev.command.payload) {
+                self.redo_stack.clear();
+                let group = self.capture_undoable(&ev.command);
+                self.undo_stack.push(group);
+            }
             match &ev.command.payload {
                 CommandPayload::ApplySheetDelta { token, delta } => {
                     for enc in self.world.encounters.values_mut() {
@@ -1073,14 +1316,59 @@ impl TableActor {
                         }
                     }
                 }
-                CommandPayload::UndoState { token, prev } => {
-                    for enc in self.world.encounters.values_mut() {
-                        if let Some(t) = enc.token_mut(*token) {
-                            t.restore(prev);
-                            applied += 1;
-                            break;
-                        }
-                    }
+                CommandPayload::UndoState { tokens, encounter } => {
+                    // Warm the redo stack with the state the undo is
+                    // leaving behind (the world currently sits at
+                    // post-command state — the same capture the live
+                    // Undo arm made), then restore the group. The
+                    // group's target_op (the ORIGINAL command's op,
+                    // which the row itself doesn't carry) comes from
+                    // the undo-stack top the live path popped — the
+                    // row's subjects must match it (a well-formed
+                    // log guarantees it; the check keeps a corrupt
+                    // log from mislabeling the redo side).
+                    let matched = self
+                        .undo_stack
+                        .last()
+                        .is_some_and(|g| same_subjects(g, tokens, encounter));
+                    let target_op = if matched {
+                        self.undo_stack.pop().expect("just checked").target_op
+                    } else {
+                        ev.command.op_id
+                    };
+                    let group = UndoGroup {
+                        target_op,
+                        tokens: tokens.clone(),
+                        encounter: encounter.clone(),
+                    };
+                    let redo = self.capture_group(&group);
+                    self.apply_group(&group);
+                    self.redo_stack.push(redo);
+                    applied += 1;
+                }
+                CommandPayload::RedoState { tokens, encounter } => {
+                    // Mirror image: the redo-stack top is the group
+                    // the live Redo arm popped; its target_op carries
+                    // through. Capture the post-undo state back onto
+                    // the undo stack, then restore forward.
+                    let matched = self
+                        .redo_stack
+                        .last()
+                        .is_some_and(|g| same_subjects(g, tokens, encounter));
+                    let target_op = if matched {
+                        self.redo_stack.pop().expect("just checked").target_op
+                    } else {
+                        ev.command.op_id
+                    };
+                    let group = UndoGroup {
+                        target_op,
+                        tokens: tokens.clone(),
+                        encounter: encounter.clone(),
+                    };
+                    let undoable = self.capture_group(&group);
+                    self.apply_group(&group);
+                    self.undo_stack.push(undoable);
+                    applied += 1;
                 }
                 _ => {}
             }
@@ -1713,6 +2001,186 @@ mod tests {
         assert!(matches!(a2.handle(blackletter_protocol::ids::SessionId::new_v4(), &end), Outcome::Applied { .. }));
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&corpus_dir).ok();
+    }
+
+    #[test]
+    fn zone_placement_is_undoable_and_redoable() {
+        // The gap the group undo closes: PlaceZone has no token
+        // subject, so the old token-scoped stack never saw it. The
+        // encounter-slice snapshot makes placement undoable as a
+        // unit (zone AND its concentration link).
+        let (mut a, dir) = actor("zone-undo");
+        let (corpus, corpus_dir) = tagged_corpus("zone-undo");
+        a.corpus = corpus;
+        let enc = EncounterId::new_v4();
+        a.world.encounters.entry(enc).or_default();
+        let session = blackletter_protocol::ids::SessionId::new_v4();
+        let zone = blackletter_protocol::ids::ZoneId::new_v4();
+        let place = ClientCommand {
+            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+            payload: CommandPayload::PlaceZone {
+                encounter: enc, zone, spell_index: "spike-growth".into(),
+                shape: blackletter_protocol::commands::ZoneShape::Circle { center: (2, 2), radius_ft: 20 },
+                caster: None,
+            },
+        };
+        assert!(matches!(a.handle(session, &place), Outcome::Applied { .. }));
+        assert!(a.world.encounters[&enc].zone(zone).is_some());
+        let undo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, payload: CommandPayload::Undo {} };
+        let out = a.handle(session, &undo);
+        let bodies = match out { Outcome::Applied { bodies, .. } => bodies, o => panic!("{o:?}") };
+        assert!(a.world.encounters[&enc].zone(zone).is_none(), "the placement reverted");
+        let undone = bodies.iter().find(|b| matches!(b, MessageBody::Undone { .. })).expect("Undone body");
+        match undone {
+            MessageBody::Undone { target_op, encounters, tokens, .. } => {
+                assert_eq!(*target_op, place.op_id, "the body names the reverted command");
+                assert_eq!(encounters.as_slice(), &[enc]);
+                assert!(tokens.is_empty(), "a zoneless-token command restores the slice only");
+            }
+            _ => unreachable!(),
+        }
+        // Redo walks it forward.
+        let redo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, payload: CommandPayload::Redo {} };
+        assert!(matches!(a.handle(session, &redo), Outcome::Applied { .. }));
+        assert!(a.world.encounters[&enc].zone(zone).is_some(), "the placement came back");
+        // And it is undoable AGAIN (the redo pushed the inverse
+        // capture onto the undo stack). Fresh op_id: the ring dedups
+        // the first Undo's op, so re-sending it would be a Duplicate.
+        let undo2 = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, payload: CommandPayload::Undo {} };
+        assert!(matches!(a.handle(session, &undo2), Outcome::Applied { .. }));
+        assert!(a.world.encounters[&enc].zone(zone).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&corpus_dir).ok();
+    }
+
+    #[test]
+    fn grouped_undo_restores_token_and_zones_in_one_key() {
+        // One command, one atomic group: BreakConcentration mutates
+        // the token (concentrating=false) AND tears down linked
+        // zones. A single `u` must restore both — the old stack
+        // restored the token and left the zones dead.
+        let (mut a, dir) = actor("group-undo");
+        let (corpus, corpus_dir) = tagged_corpus("group-undo");
+        a.corpus = corpus;
+        let enc = EncounterId::new_v4();
+        let caster = {
+            let t = Token {
+                id: blackletter_protocol::ids::TokenId::new_v4(),
+                encounter: enc, label: "Druid".into(),
+                pos: blackletter_table::grid::Pos(0, 0),
+                faction: blackletter_table::state::Faction::Party,
+                hp_current: 30, hp_max: 30, temp_hp: 0, decoy_hp: None,
+                slots: vec![], conditions: vec![], concentrating: true,
+                exhaustion: 0, death_saves: (0, 0), light: None, combat_revision: 0, sheet: None,
+            };
+            let id = t.id;
+            a.world.encounters.entry(enc).or_default().tokens.push(t);
+            id
+        };
+        let session = blackletter_protocol::ids::SessionId::new_v4();
+        let zone = blackletter_protocol::ids::ZoneId::new_v4();
+        a.handle(session, &ClientCommand {
+            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+            payload: CommandPayload::PlaceZone {
+                encounter: enc, zone, spell_index: "spike-growth".into(),
+                shape: blackletter_protocol::commands::ZoneShape::Circle { center: (2, 2), radius_ft: 20 },
+                caster: Some(caster),
+            },
+        });
+        let brk = ClientCommand {
+            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+            payload: CommandPayload::ApplySheetDelta {
+                token: caster, delta: SheetDelta::BreakConcentration,
+            },
+        };
+        assert!(matches!(a.handle(session, &brk), Outcome::Applied { .. }));
+        assert!(a.world.encounters[&enc].zone(zone).is_none(), "the cascade tore it down");
+        // ONE undo: token AND zones AND the link come back together.
+        let undo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, payload: CommandPayload::Undo {} };
+        assert!(matches!(a.handle(session, &undo), Outcome::Applied { .. }));
+        {
+            let e = &a.world.encounters[&enc];
+            assert!(e.token(caster).unwrap().concentrating, "the caster concentrates again");
+            let z = e.zone(zone).expect("the zone came back in the same undo");
+            assert!(z.link.is_some(), "the teardown link came back too");
+            assert_eq!(e.links.len(), 1);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&corpus_dir).ok();
+    }
+
+    #[test]
+    fn new_mutation_clears_the_redo_stack() {
+        let (mut a, session, _enc, token) = seed_actor(
+            &std::env::temp_dir().join(format!("bl-redo-clear-{}", OpId::new_v4())),
+        );
+        let mv = ClientCommand {
+            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+            payload: CommandPayload::MoveToken { token, to: (4, 2) },
+        };
+        a.handle(session, &mv);
+        let undo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, payload: CommandPayload::Undo {} };
+        assert!(matches!(a.handle(session, &undo), Outcome::Applied { .. }));
+        assert_eq!(a.redo_stack.len(), 1, "the undo parked one group");
+        // A fresh mutation invalidates the redo side.
+        a.handle(session, &ClientCommand {
+            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+            payload: CommandPayload::MoveToken { token, to: (1, 1) },
+        });
+        assert!(a.redo_stack.is_empty(), "the world moved past the undone group");
+        let redo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, payload: CommandPayload::Redo {} };
+        assert!(matches!(a.handle(session, &redo), Outcome::Rejected { .. }), "nothing to redo");
+    }
+
+    #[test]
+    fn replay_warms_undo_and_redo_stacks() {
+        // The restart-safe undo history (the session-restore gap):
+        // a fresh actor replaying the log holds the SAME stacks a
+        // live run holds — undo across a restart works.
+        let dir = std::env::temp_dir().join(format!("bl-replay-stacks-{}", OpId::new_v4()));
+        let (mut a, session, enc, token) = seed_actor(&dir);
+        let mv = ClientCommand {
+            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+            payload: CommandPayload::MoveToken { token, to: (4, 2) },
+        };
+        a.handle(session, &mv);
+        let dmg = ClientCommand {
+            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+            payload: CommandPayload::ApplySheetDelta {
+                token, delta: SheetDelta::AdjustHp { amount: -3, temp: 0 },
+            },
+        };
+        a.handle(session, &dmg);
+        let undo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, payload: CommandPayload::Undo {} };
+        assert!(matches!(a.handle(session, &undo), Outcome::Applied { .. }));
+        // Live stacks: one undoable group (the move) + one redo group.
+        assert_eq!(a.undo_stack.len(), 1);
+        assert_eq!(a.redo_stack.len(), 1);
+        assert_eq!(a.undo_stack[0].target_op, mv.op_id);
+        assert_eq!(a.redo_stack[0].target_op, dmg.op_id);
+
+        // Fresh actor, same log: replay rebuilds both stacks.
+        let conn = wal::open(&dir.join("events.db")).unwrap();
+        let mut a2 = TableActor::new(conn, 8);
+        a2.world.encounters.entry(enc).or_default().tokens.push(Token {
+            id: token, encounter: enc, label: "T".into(),
+            pos: blackletter_table::grid::Pos(0, 0),
+            faction: blackletter_table::state::Faction::Hostile,
+            hp_current: 10, hp_max: 10, temp_hp: 0, decoy_hp: None,
+            slots: vec![], conditions: vec![], concentrating: false,
+            exhaustion: 0, death_saves: (0, 0), light: None, combat_revision: 0, sheet: None,
+        });
+        a2.replay().unwrap();
+        assert_eq!(a2.world.encounters[&enc].token(token).unwrap().pos,
+                   a.world.encounters[&enc].token(token).unwrap().pos, "world state matches");
+        assert_eq!(a2.undo_stack, a.undo_stack, "the undo stack survived the restart");
+        assert_eq!(a2.redo_stack, a.redo_stack, "the redo stack survived the restart");
+        // And it is USABLE: undo on the replayed actor reverts the move.
+        let s2 = blackletter_protocol::ids::SessionId::new_v4();
+        assert!(matches!(a2.handle(s2, &undo), Outcome::Applied { .. }));
+        assert_eq!(a2.world.encounters[&enc].token(token).unwrap().pos,
+                   blackletter_table::grid::Pos(0, 0), "undo works across a restart");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

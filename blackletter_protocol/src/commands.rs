@@ -143,11 +143,32 @@ pub enum CommandPayload {
     /// inverting deltas (temp-HP absorption is not invertible by
     /// negation — snapshots are exact).
     Undo {},
-    /// Server-appended (never client-sent): restore this token to
-    /// `prev`. Lives in the log so replay sees the restore.
+    /// Redo the last undone group (the inverse of `Undo {}`): the
+    /// actor answers with a `RedoState` row carrying the state as it
+    /// was *before* the undo restored it.
+    Redo {},
+    /// Server-appended (never client-sent): restore this undo group.
+    /// A group is everything ONE command touched, captured before it
+    /// applied: the token snapshots plus (when the command could
+    /// touch the spatial layer) the encounter's zones/links/round.
+    /// One row, one atomic restore — a zone placement, a concentration
+    /// teardown, and a damage tick each undo as a unit. Lives in the
+    /// log so replay sees the restore (and rebuilds the redo stack).
     UndoState {
-        token: crate::ids::TokenId,
-        prev: Box<TokenSnapshot>,
+        #[serde(default)]
+        tokens: Vec<(crate::ids::TokenId, TokenSnapshot)>,
+        #[serde(default)]
+        encounter: Option<(crate::ids::EncounterId, EncounterSnapshot)>,
+    },
+    /// Server-appended (never client-sent): the same restore shape as
+    /// `UndoState`, produced by `Redo {}`. The variant exists so
+    /// replay knows which stack to warm (undo rows push the redo
+    /// stack; redo rows push the undo stack).
+    RedoState {
+        #[serde(default)]
+        tokens: Vec<(crate::ids::TokenId, TokenSnapshot)>,
+        #[serde(default)]
+        encounter: Option<(crate::ids::EncounterId, EncounterSnapshot)>,
     },
     /// Ephemeral attention ring at a grid cell (plan §"tile Pings").
     Ping {
@@ -176,6 +197,52 @@ pub struct TokenSnapshot {
     /// as unlit rather than failing.
     #[serde(default)]
     pub light: Option<(u16, u16)>,
+}
+
+/// The undoable slice of an encounter's spatial layer: zones,
+/// teardown links, and the round counter. Captured whole (a zone
+/// placement, an EndZone, a concentration teardown, and a round
+/// tick all mutate this slice), restored whole on undo. Bounded and
+/// small: one encounter's zones, not the world.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EncounterSnapshot {
+    pub zones: Vec<ZoneSnapshot>,
+    pub links: Vec<LinkSnapshot>,
+    #[serde(default)]
+    pub round: u32,
+}
+
+/// One zone, in wire shape (the table crate converts both ways —
+/// the protocol stays dependency-free of the table crate, and
+/// `ZoneTag` is a plain wire enum here so the snapshot serializes
+/// without the types crate).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ZoneSnapshot {
+    pub id: crate::ids::ZoneId,
+    #[serde(default)]
+    pub spell_index: Option<String>,
+    pub label: String,
+    pub shape: ZoneShape,
+    pub tags: Vec<String>,
+    pub rounds_left: Option<i32>,
+    pub link: Option<crate::ids::EffectLinkId>,
+}
+
+/// One teardown group, in wire shape.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinkSnapshot {
+    pub id: crate::ids::EffectLinkId,
+    /// The anchor: a caster's concentration (the only anchor kind
+    /// the table has today) or a named status effect.
+    pub anchor: LinkAnchorSnapshot,
+    pub zones: Vec<crate::ids::ZoneId>,
+    pub statuses: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum LinkAnchorSnapshot {
+    Concentration { caster: crate::ids::TokenId },
+    Status { effect: String },
 }
 
 /// Zone geometry: circles/squares in grid cells, centered or anchored.
@@ -229,9 +296,11 @@ mod tests {
             "record-roll",
             "say",
             "undo",
+            "redo",
             "set-token-light",
             "set-decoy",
             "undo-state",
+            "redo-state",
             "ping",
         ];
         let payloads = [
@@ -288,24 +357,29 @@ mod tests {
             },
             CommandPayload::Say { text: "hi".into(), whisper_to: vec![] },
             CommandPayload::Undo {},
+            CommandPayload::Redo {},
             CommandPayload::SetTokenLight { token: TokenId::new_v4(), radii_ft: Some((20, 20)) },
             CommandPayload::SetDecoy { token: TokenId::new_v4(), decoy: Some((42, 42)) },
             CommandPayload::UndoState {
-                token: TokenId::new_v4(),
-                prev: Box::new(crate::commands::TokenSnapshot {
-                    pos: (0, 0),
-                    hp_current: 10,
-                    hp_max: 10,
-                    temp_hp: 0,
-                    decoy_hp: None,
-                    slots: vec![(1, 4)],
-                    conditions: vec![],
-                    concentrating: false,
-                    exhaustion: 0,
-                    death_saves: (0, 0),
-                    light: None,
-                }),
+                tokens: vec![(
+                    TokenId::new_v4(),
+                    crate::commands::TokenSnapshot {
+                        pos: (0, 0),
+                        hp_current: 10,
+                        hp_max: 10,
+                        temp_hp: 0,
+                        decoy_hp: None,
+                        slots: vec![(1, 4)],
+                        conditions: vec![],
+                        concentrating: false,
+                        exhaustion: 0,
+                        death_saves: (0, 0),
+                        light: None,
+                    },
+                )],
+                encounter: None,
             },
+            CommandPayload::RedoState { tokens: vec![], encounter: None },
             CommandPayload::Ping { cell: (3, 4) },
         ];
         for (tag, p) in tags.iter().zip(payloads) {

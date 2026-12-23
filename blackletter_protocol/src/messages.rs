@@ -123,12 +123,33 @@ pub enum MessageBody {
         /// was addressed to them; PublicScreen never receives these).
         whisper: bool,
     },
-    /// An undo landed: the token was restored to its prior snapshot
-    /// (the client re-reads the token from the resulting state; the
-    /// body exists so viewers can animate/annotate).
+    /// An undo landed: the group's subjects were restored to their
+    /// prior snapshots (the client re-reads them from the resulting
+    /// state; the body exists so viewers can animate/annotate).
+    /// `tokens`/`encounters` name what the restore touched — the
+    /// client strikes the log entry for the undone op and re-syncs
+    /// each subject (tokens via fresh HP/slot views, encounters via
+    /// ZoneEnded/ZonePlaced replays).
     Undone {
+        /// The `Undo {}` command's own op (acks like any command).
         op_id: OpId,
-        token: TokenId,
+        /// The command that was reverted — the client log strikes
+        /// the entry carrying this op.
+        target_op: OpId,
+        #[serde(default)]
+        tokens: Vec<TokenId>,
+        #[serde(default)]
+        encounters: Vec<EncounterId>,
+    },
+    /// A redo landed: the same shape as `Undone` (the restore moved
+    /// state forward again).
+    Redone {
+        op_id: OpId,
+        target_op: OpId,
+        #[serde(default)]
+        tokens: Vec<TokenId>,
+        #[serde(default)]
+        encounters: Vec<EncounterId>,
     },
     /// Ephemeral attention ring at a grid cell (plan §"tile Pings").
     Pinged {

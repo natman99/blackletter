@@ -161,6 +161,90 @@ impl Encounter {
         self.zones.iter().find(|z| z.id == id)
     }
 
+    /// The undoable slice of the spatial layer (zones, links, round):
+    /// captured whole before a command that can touch it, restored
+    /// whole on undo. Same exact-snapshot rule as tokens — a
+    /// concentration teardown or a round-expiry is not invertible by
+    /// negation.
+    #[must_use]
+    pub fn snapshot(&self) -> blackletter_protocol::commands::EncounterSnapshot {
+        blackletter_protocol::commands::EncounterSnapshot {
+            zones: self
+                .zones
+                .iter()
+                .map(|z| blackletter_protocol::commands::ZoneSnapshot {
+                    id: z.id,
+                    spell_index: z.spell_index.clone(),
+                    label: z.label.clone(),
+                    shape: z.shape.clone(),
+                    tags: z.tags.iter().map(|t| t.to_string()).collect(),
+                    rounds_left: z.rounds_left,
+                    link: z.link,
+                })
+                .collect(),
+            links: self
+                .links
+                .iter()
+                .map(|l| blackletter_protocol::commands::LinkSnapshot {
+                    id: l.id,
+                    anchor: match &l.anchor {
+                        crate::zones::LinkAnchor::Concentration { caster } => {
+                            blackletter_protocol::commands::LinkAnchorSnapshot::Concentration {
+                                caster: *caster,
+                            }
+                        }
+                        crate::zones::LinkAnchor::Status { effect } => {
+                            blackletter_protocol::commands::LinkAnchorSnapshot::Status {
+                                effect: effect.clone(),
+                            }
+                        }
+                    },
+                    zones: l.zones.clone(),
+                    statuses: l.statuses.clone(),
+                })
+                .collect(),
+            round: self.round,
+        }
+    }
+
+    /// Restore the spatial slice wholesale (the undo path). Zones and
+    /// links are replaced, not merged: the snapshot is the whole
+    /// truth of the slice at capture time.
+    pub fn restore(&mut self, s: &blackletter_protocol::commands::EncounterSnapshot) {
+        self.round = s.round;
+        self.zones = s
+            .zones
+            .iter()
+            .map(|z| Zone {
+                id: z.id,
+                encounter: self.id,
+                spell_index: z.spell_index.clone(),
+                label: z.label.clone(),
+                shape: z.shape.clone(),
+                tags: z.tags.iter().filter_map(|t| t.parse().ok()).collect(),
+                rounds_left: z.rounds_left,
+                link: z.link,
+            })
+            .collect();
+        self.links = s
+            .links
+            .iter()
+            .map(|l| crate::zones::EffectLink {
+                id: l.id,
+                anchor: match &l.anchor {
+                    blackletter_protocol::commands::LinkAnchorSnapshot::Concentration { caster } => {
+                        crate::zones::LinkAnchor::Concentration { caster: *caster }
+                    }
+                    blackletter_protocol::commands::LinkAnchorSnapshot::Status { effect } => {
+                        crate::zones::LinkAnchor::Status { effect: effect.clone() }
+                    }
+                },
+                zones: l.zones.clone(),
+                statuses: l.statuses.clone(),
+            })
+            .collect();
+    }
+
     /// Remove a zone by id (EndZone); returns it so the caller can
     /// report what ended.
     pub fn remove_zone(&mut self, id: blackletter_protocol::ids::ZoneId) -> Option<Zone> {
