@@ -8,6 +8,7 @@ use bevy::prelude::*;
 
 use blackletter_protocol::ids::TokenId;
 use blackletter_table::grid::Pos;
+use blackletter_table::state::Faction;
 
 /// Pixels per 5-ft grid cell at zoom 1.0 (the plan's tactical grid).
 pub const CELL_PX: f32 = 50.0;
@@ -27,6 +28,58 @@ pub struct TokenView {
     /// off until then).
     #[allow(dead_code)]
     pub decoy_hp: Option<(i32, i32)>,
+    /// Who this token fights for — the rubrication key for the
+    /// ring color (plan §2.2). Mirrored from the actor's `Token`.
+    pub faction: Faction,
+    /// Staged encounter order (the initiative rail's row order;
+    /// there is no initiative field in the protocol yet, so the
+    /// rail shows encounter order, not invented rolls).
+    pub order: usize,
+    /// Instance tag for same-name combatants (`Skeleton` -> `S1`,
+    /// `S2`, ...): assigned at mirror time, display-only.
+    pub instance: usize,
+    /// The rail node's letter/short tag (first letter of the label
+    /// for uniques, `S{n}` for instances).
+    pub instance_label: String,
+    /// Condition names (mirrored from the actor's `Token`): the
+    /// rail's status pills. `concentrating` rides its own entry.
+    pub conditions: Vec<String>,
+    /// Cache string for the rail/inspector change signatures.
+    pub faction_str: &'static str,
+}
+
+/// Faction -> short display name (inspector census/selection line).
+#[must_use]
+pub fn faction_str(f: Faction) -> &'static str {
+    match f {
+        Faction::Party => "party",
+        Faction::Hostile => "hostile",
+        Faction::Neutral => "neutral",
+    }
+}
+
+/// Assign instance tags: the n-th token sharing a label gets
+/// `X{n}` (mockup: `S1`, `S2`, `S3`); uniques keep their initial.
+#[must_use]
+pub fn instance_tags(labels: &[String]) -> Vec<(usize, String)> {
+    let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for l in labels {
+        *counts.entry(l.as_str()).or_default() += 1;
+    }
+    labels
+        .iter()
+        .map(|l| {
+            let n = *seen.entry(l.as_str()).or_default() + 1;
+            *seen.get_mut(l.as_str()).unwrap() = n;
+            if counts[l.as_str()] > 1 {
+                let initial = l.chars().next().unwrap_or('?').to_ascii_uppercase();
+                (n, format!("{initial}{n}"))
+            } else {
+                (n, l.chars().next().unwrap_or('?').to_ascii_uppercase().to_string())
+            }
+        })
+        .collect()
 }
 
 /// Grid cell -> world position of the cell's CENTER (grid +y is
@@ -53,13 +106,19 @@ pub fn world_to_cell(v: Vec3) -> Pos {
 }
 
 /// Spawn/refresh token entities from the session's seeded encounter.
-/// The DM cockpit seeds the table at startup; tokens render as
-/// colored quads (art atlases land with the token-defaults work).
+/// The DM cockpit seeds the table at startup; tokens render as the
+/// rubrication stack (plan §2.2): a faction-colored ring disc with
+/// a 1px `bg` casing, the token body on top, and a mono label
+/// beneath. Art atlases land with the token-defaults work.
 pub fn sync_tokens(
     session: Res<crate::session::LocalSession>,
     table: Res<crate::session::LocalTable>,
     map: Res<crate::mapload::TableMap>,
+    theme: Res<crate::theme::ActiveTheme>,
+    fonts: Res<crate::theme::UiFonts>,
     mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<ColorMaterial>>,
     existing: Query<(Entity, &mut Transform), With<TokenView>>,
     mut seeded: Local<'_, bool>,
 ) {
@@ -77,30 +136,111 @@ pub fn sync_tokens(
         Pos(map.origin.0 + map.cells_x / 2, map.origin.1 + map.cells_y / 2),
     );
     session.send(crate::session::SessionIn::Seed(enc.clone()));
-    for t in &enc.tokens {
+    let p = &theme.palette;
+    // Unit shapes, scaled per node: a unit Circle has diameter 2.0,
+    // a unit Rectangle 1.0.
+    const CIRCLE_DIAMETER: f32 = 2.0;
+    let circle_mesh = meshes.add(Circle { radius: 1.0 });
+    let square_mesh = meshes.add(Rectangle::new(1.0, 1.0));
+    let labels: Vec<String> = enc.tokens.iter().map(|t| t.label.clone()).collect();
+    let tags = instance_tags(&labels);
+    for (i, t) in enc.tokens.iter().enumerate() {
+        let (instance, instance_label) = tags[i].clone();
+        let mut conditions = t.conditions.clone();
+        if t.concentrating {
+            conditions.push("concentrating".into());
+        }
+        let ring = crate::chrome::col(crate::chrome::faction_ring(p, t.faction));
+        let bg = crate::chrome::col(p.bg);
+        let pos = cell_to_world(t.pos);
+        // The rubrication stack (plan §2.2), all children of the
+        // token body so a move carries the whole stack:
+        //   ring: a faction-colored disc one ring-width larger than
+        //     the body, one z behind (the body covers the interior,
+        //     so the visible band is the ring);
+        //   casing: a `bg` disc 2px larger still (§3.7 knock-out
+        //     stroke, flat — no shadows);
+        //   tag: the instance chip on the rim's bottom-right.
+        // Circles, not quads: the mockup's combatant nodes are
+        // round, and round reads as "token" against the square grid.
+        let body = CELL_PX * 0.8;
+        // Precompute handles: a closure over `&mut Assets` would
+        // conflict with the body's own add() in the same spawn.
+        let body_mat = materials.add(ColorMaterial::from(
+            if t.decoy_hp.is_some() {
+                Color::srgb(0.75, 0.35, 0.10) // decoyed: DM sees the mask marker
+            } else {
+                Color::srgb(0.20, 0.55, 0.75)
+            },
+        ));
+        let ring_mat = materials.add(ColorMaterial::from(ring));
+        let casing_mat = materials.add(ColorMaterial::from(bg));
+        let tag_mat = materials.add(ColorMaterial::from(crate::chrome::col(
+            if t.faction == Faction::Hostile { p.danger } else { p.accent },
+        )));
+        // The body entity itself stays UNSCALED (a move translates
+        // it; children ride along), and every disc child carries
+        // its own absolute scale — parent scale 1.0 keeps child
+        // scales world-true.
+        let disc = |diameter: f32, mat: Handle<ColorMaterial>, z: f32| {
+            (
+                Mesh2d(circle_mesh.clone()),
+                MeshMaterial2d(mat),
+                Transform::from_xyz(0.0, 0.0, z).with_scale(Vec3::splat(diameter / CIRCLE_DIAMETER)),
+            )
+        };
         commands.spawn((
-            Sprite::from_color(
-                if t.decoy_hp.is_some() {
-                    Color::srgb(0.75, 0.35, 0.10) // decoyed: DM sees the mask marker
-                } else {
-                    Color::srgb(0.20, 0.55, 0.75)
-                },
-                Vec2::splat(CELL_PX * 0.8),
-            ),
-            Transform::from_translation(cell_to_world(t.pos).into()),
+            // The body disc is a child too (uniform treatment);
+            // the TokenView entity is the stack's anchor.
+            Transform::from_translation(pos),
             TokenView {
                 id: t.id,
                 label: t.label.clone(),
                 hp_current: t.hp_current,
                 hp_max: t.hp_max,
                 decoy_hp: t.decoy_hp,
+                faction: t.faction,
+                order: i,
+                instance,
+                instance_label: instance_label.clone(),
+                conditions,
+                faction_str: faction_str(t.faction),
             },
             // Shared table content: both windows draw it (layer 0).
             crate::TABLE_LAYER,
+            children![
+                disc(body, body_mat, 0.0),
+                disc(body + 8.0, ring_mat, -0.5),
+                disc(body + 10.0, casing_mat, -1.0),
+                (
+                    Mesh2d(square_mesh.clone()),
+                    MeshMaterial2d(tag_mat),
+                    Transform::from_xyz(body * 0.35, -body * 0.35, 0.1).with_scale(Vec3::splat(14.0)),
+                    TokenTag,
+                ),
+                // The instance letter rides the node center (mono,
+                // the vendored face): `M`, `S1`, ... — the rail and
+                // the map token read as the same combatant.
+                (
+                    Text2d(instance_label.clone()),
+                    TextFont {
+                        font: fonts.regular.clone().into(),
+                        font_size: FontSize::Px(if instance_label.len() > 1 { 12.0 } else { 16.0 }),
+                        ..default()
+                    },
+                    TextColor(crate::chrome::col(p.text)),
+                    crate::TABLE_LAYER,
+                    Transform::from_xyz(0.0, -2.0, 0.2),
+                ),
+            ],
         ));
     }
     let _ = &existing;
 }
+
+/// Marks a token's instance-tag chip (child of the token body).
+#[derive(Component)]
+pub struct TokenTag;
 
 /// Apply actor outcomes to the mirror: token moves land as transform
 /// updates; HP views land as pip colors (DM sees truth, the shared
@@ -118,6 +258,8 @@ pub fn apply_outcomes(
         for body in out.bodies {
             match body {
                 blackletter_protocol::messages::MessageBody::TokenMoved { token, to, .. } => {
+                    // The ring/tag stack rides with the body (they
+                    // are children of the token entity).
                     for (view, mut t) in q.iter_mut() {
                         if view.id == token {
                             t.translation = cell_to_world(Pos(to.0, to.1)).into();
@@ -179,6 +321,16 @@ pub fn ping_visuals(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instance_tags_disambiguate_shared_names() {
+        let labels = ["Mira".to_string(), "Skeleton".into(), "Skeleton".into(), "Skeleton".into()];
+        let tags = instance_tags(&labels);
+        assert_eq!(tags[0], (1, "M".into()));
+        assert_eq!(tags[1], (1, "S1".into()));
+        assert_eq!(tags[2], (2, "S2".into()));
+        assert_eq!(tags[3], (3, "S3".into()));
+    }
 
     #[test]
     fn cell_center_is_offset_by_half_a_cell() {
