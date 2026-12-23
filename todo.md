@@ -1,7 +1,16 @@
 Agents can check off items with ~~crossout~~ and should append the commit hash and date after a finished item
 
-vtt: Check on picking when we have more ui - currently using a work-around that bypasses the picking backend for bevy
+vtt: ~~Check on picking when we have more ui - currently using a work-around that bypasses the picking backend for bevy~~ re-checked 2026-12-23: UI chrome DOES use the picking backend (Activate events, Pickable::IGNORE on roots); only table clicks stay geometric (press-vs-release semantics + two-camera render-layer filtering still block sprites there). Revisit when per-window selection/player input lands
 
-vtt: look at `PresentMode::Mailbox` and `AutoNoVsync` (if not supported by nvidia driver) to fix niri's offscreen throttling bug
+vtt: ~~look at `PresentMode::Mailbox` and `AutoNoVsync` (if not supported by nvidia driver) to fix niri's offscreen throttling bug~~ cda8470 2026-12-23 (Mailbox on both windows; bevy 0.20.1's chooser falls back Mailbox->Immediate->Fifo with a log line, verified in vendored sources)
 
 vtt: ~~draft mode pill doesn't update state when pressing new states until the mouse moves to reset it~~ 99f6137 2026-12-22
+
+global: check on blackletter's vault reading once vtt live updating is added - make blackletter auto-update items from the vault?
+
+Expand blackletter corpus system to have vtt assets all in one pack?
+
+~~Vtt: on a token's turn, show its starting position and absolute distance (in movement tiles) from that (for revisions or corrections)~~ f691754 2026-12-23 (ghost pip at selection-time cell + `turn N ft` in the pill)
+
+~~Vtt: add absolute distance number for measuring spells~~ f691754 2026-12-23 (selected-token -> cursor grid_distance in the pill; amber + `(no LoS)` when a wall breaks the line — soft warning, no hard block, per the plan's UX invariant)
+~~Vtt: moving over tokens doesn't display a yellow path even though they count as difficult terrain to move through~~ aeb9a62 2026-12-23 (draw_preview was reading TableMap; the difficult flag lives in the per-preview grid — now harvested into MovePreview.difficult, regression-tested)
