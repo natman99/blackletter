@@ -33,6 +33,9 @@ pub struct ImportedMap {
     pub ppi: f64,
     /// Rasterized walls (blocked cells).
     pub blocked: Vec<Pos>,
+    /// Difficult-terrain cells (from the `blackletter` extension
+    /// block's zones: `kind: "difficult_terrain"`).
+    pub difficult: Vec<Pos>,
     /// Portals/doors: (a, b) cell pairs the caller links as doors.
     pub portals: Vec<(Pos, Pos)>,
     /// Light sources: center cell + radius in feet.
@@ -159,6 +162,9 @@ fn parse_dd2vtt(v: &serde_json::Value) -> Result<ImportedMap, MapError> {
         cells_y,
         ppi: doc.ppi,
         blocked,
+        // dd2vtt has no zone vocabulary: difficult terrain only
+        // arrives through the uvtt `blackletter` extension block.
+        difficult: Vec::new(),
         portals,
         lights,
         format: MapFormat::Dd2vtt,
@@ -173,6 +179,28 @@ struct UvttDoc {
     resolution: UvttResolution,
     #[serde(default)]
     objects: UvttObjects,
+    /// Blackletter's own extension block (the community schema
+    /// ignores unknown keys; we read ours back). Cells here are
+    /// ALREADY world cells (y up) — written by our exporter, not
+    /// Foundry — so they take no y-flip.
+    #[serde(default, rename = "blackletter")]
+    blackletter: BlackletterExt,
+}
+
+#[derive(Deserialize, Default)]
+struct BlackletterExt {
+    #[serde(default)]
+    zones: Vec<BlZone>,
+}
+
+#[derive(Deserialize)]
+struct BlZone {
+    /// `difficult_terrain` zones fold into the pathfinder grid;
+    /// other kinds (light, effect) ride the inspector only.
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    cells: Vec<[i32; 2]>,
 }
 
 #[derive(Deserialize, Default)]
@@ -247,12 +275,20 @@ fn parse_uvtt(v: &serde_json::Value) -> Result<ImportedMap, MapError> {
         .iter()
         .map(|l| LightSource { at: to_cell(l.x, l.y), radius_ft: l.radius_ft })
         .collect();
+    let difficult: Vec<Pos> = doc
+        .blackletter
+        .zones
+        .iter()
+        .filter(|z| z.kind == "difficult_terrain")
+        .flat_map(|z| z.cells.iter().map(|c| Pos(c[0], c[1])))
+        .collect();
     Ok(ImportedMap {
         image: doc.resolution.image,
         cells_x,
         cells_y,
         ppi,
         blocked,
+        difficult,
         portals,
         lights,
         format: MapFormat::Uvtt,
@@ -300,6 +336,11 @@ pub fn to_cells(m: &ImportedMap) -> std::collections::HashMap<Pos, Cell> {
     for p in &m.blocked {
         if let Some(c) = cells.get_mut(p) {
             c.blocked = true;
+        }
+    }
+    for p in &m.difficult {
+        if let Some(c) = cells.get_mut(p) {
+            c.difficult = true;
         }
     }
     cells
@@ -515,6 +556,30 @@ mod tests {
     #[test]
     fn unknown_format_rejected() {
         assert!(parse(r#"{"hello": 1}"#).is_err());
+    }
+
+    #[test]
+    fn uvtt_blackletter_zones_fold_into_difficult_cells() {
+        // The extension block carries world cells (y up, no flip):
+        // the rubble zone must land on exactly those cells and set
+        // Cell::difficult through to_cells.
+        let doc = r#"{
+            "version": 2,
+            "resolution": {"gridType": "square", "gridCellsX": 4, "gridCellsY": 4,
+                           "gridPixelSize": 50, "map": "art.png"},
+            "objects": {},
+            "blackletter": {
+                "zones": [
+                    {"kind": "difficult_terrain", "cells": [[1, 2], [2, 2]]},
+                    {"kind": "light", "cells": [[0, 0]]}
+                ]
+            }
+        }"#;
+        let m = parse(doc).unwrap();
+        assert_eq!(m.difficult, vec![Pos(1, 2), Pos(2, 2)]);
+        let cells = to_cells(&m);
+        assert!(cells[&Pos(1, 2)].difficult && cells[&Pos(2, 2)].difficult);
+        assert!(!cells[&Pos(0, 0)].difficult, "non-terrain zones stay out of the grid");
     }
 
     #[test]
