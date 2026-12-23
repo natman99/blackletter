@@ -45,11 +45,17 @@ pub struct LocalSession {
 }
 
 impl LocalSession {
-    /// Spawn the actor thread over a WAL file in `campaign_dir`.
-    pub fn spawn(campaign_dir: &std::path::Path) -> anyhow::Result<Self> {
+    /// Spawn the actor thread over a WAL file in `campaign_dir`,
+    /// with the cockpit's layered corpus (vendored SRD + config
+    /// packs) so the actor can resolve zone rows server-side.
+    pub fn spawn(
+        campaign_dir: &std::path::Path,
+        corpus: blackletter_server::reload::CorpusHandle,
+    ) -> anyhow::Result<Self> {
         std::fs::create_dir_all(campaign_dir)?;
         let conn = wal::open(&campaign_dir.join("table-events.db"))?;
         let mut actor = TableActor::new(conn, 256);
+        actor.corpus = corpus;
         let (itx, irx) = channel::<SessionIn>();
         let (otx, orx) = channel::<SessionOut>();
         std::thread::Builder::new()

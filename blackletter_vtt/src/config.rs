@@ -29,11 +29,20 @@ pub struct TableConfig {
     pub diagonals: DiagonalMode,
     /// Active palette name (blackletter_theme).
     pub theme: String,
+    /// Corpus pack dirs, merged over the vendored SRD in order
+    /// (system pack first, campaign pack last — same precedence as
+    /// the CLI). Zone tags and other authored VTT semantics live on
+    /// pack rows, so the cockpit loads the same layers the CLI does.
+    pub packs: Vec<std::path::PathBuf>,
 }
 
 impl Default for TableConfig {
     fn default() -> Self {
-        Self { diagonals: DiagonalMode::FiveFiveFive, theme: "charcoal_gold".into() }
+        Self {
+            diagonals: DiagonalMode::FiveFiveFive,
+            theme: "charcoal_gold".into(),
+            packs: Vec::new(),
+        }
     }
 }
 
@@ -63,6 +72,8 @@ struct TableSection {
     diagonals: Option<String>,
     #[serde(default)]
     theme: Option<String>,
+    #[serde(default)]
+    packs: Vec<std::path::PathBuf>,
 }
 
 impl TableConfig {
@@ -114,6 +125,22 @@ impl TableConfig {
                 warn!("config theme {t:?}: unknown palette — keeping charcoal_gold");
             }
         }
+        // Pack dirs: relative paths resolve against the config
+        // file's directory (the campaign folder owns its packs);
+        // missing dirs warn but stay in the list (a not-yet-created
+        // campaign pack should not silently vanish from config).
+        let base = path.parent().unwrap_or(std::path::Path::new("."));
+        cfg.packs = file
+            .table
+            .packs
+            .into_iter()
+            .map(|p| if p.is_absolute() { p } else { base.join(p) })
+            .collect();
+        for p in &cfg.packs {
+            if !p.is_dir() {
+                warn!("config pack {p:?}: not a directory — zone tags from it will be absent");
+            }
+        }
         info!("config loaded from {path:?}: {cfg:?}");
         cfg
     }
@@ -132,8 +159,20 @@ mod tests {
                 |s| parse_diagonals(s).unwrap(),
             ),
             theme: c.table.theme.unwrap_or_else(|| "charcoal_gold".into()),
+            packs: c.table.packs,
         };
         assert_eq!(cfg, TableConfig::default());
+    }
+
+    #[test]
+    fn pack_dirs_parse_in_order() {
+        let c: FileShape = toml::from_str(
+            "[table]\npacks = [\"/srv/system-pack\", \"corpus\"]\n",
+        )
+        .unwrap();
+        assert_eq!(c.table.packs.len(), 2);
+        assert_eq!(c.table.packs[0], std::path::PathBuf::from("/srv/system-pack"));
+        assert_eq!(c.table.packs[1], std::path::PathBuf::from("corpus"));
     }
 
     #[test]

@@ -32,6 +32,7 @@ mod overlay;
 mod player_window;
 mod session;
 mod theme;
+mod zones;
 
 /// Registers the embedded fog shader asset.
 struct FogShaderPlugin;
@@ -81,8 +82,19 @@ fn player_layers() -> RenderLayers {
 fn main() {
     let campaign_dir = std::path::Path::new("scratch/vtt-local");
     let cfg = config::TableConfig::discover();
+    // Layered corpus (vendored SRD + config packs, CLI precedence):
+    // the actor resolves zone rows against it, so authored zone tags
+    // land server-side. A load failure is not fatal — the table runs
+    // with an empty corpus (zones become DM-authored) and warns.
+    let corpus = match blackletter_server::reload::CorpusHandle::load_layered(&cfg.packs) {
+        Ok(h) => h,
+        Err(e) => {
+            warn!("corpus load failed ({e}); zones will be DM-authored only");
+            blackletter_server::reload::CorpusHandle::default()
+        }
+    };
     let session =
-        session::LocalSession::spawn(campaign_dir).expect("local session actor starts");
+        session::LocalSession::spawn(campaign_dir, corpus).expect("local session actor starts");
     // Frame-rate toggle: default is the battery-friendly 60Hz focused
     // cap; `--uncapped` (or BLACKLETTER_UNCAPPED=1) restores the
     // uncapped Continuous loop. The niri offscreen throttle is owned
@@ -157,6 +169,9 @@ fn main() {
         .insert_resource(fog::FogState::new_all_fogged())
         .insert_resource(mapload::TableMap::sketch())
         .insert_resource(fog::FogDirty::default())
+        .insert_resource(zones::ZoneState::default())
+        .insert_resource(mirror::ZoneMirror::default())
+        .insert_resource(mirror::ZoneMaterials::default())
         // The player window is opt-in (tray button), so startup
         // spawns only the DM cockpit window + camera.
         .add_systems(Startup, spawn_table)
@@ -183,38 +198,49 @@ fn main() {
         // the texture/quad from FogState.
         .add_systems(Startup, (mapload::load_map, fog::spawn_fog).chain())
         .add_systems(Startup, draft::spawn_draft_quad)
+        .add_systems(Startup, mirror::build_zone_materials)
         .add_systems(
             Update,
             // Nested chains: a flat 21-tuple exceeds the 20-tuple
             // .chain() limit; nesting flattens into one total order.
             (
                 (
-                    input::mode_keys,
-                    input::mode_switch_cleanup,
-                    input::turn_anchor,
-                    draft::draft_input,
-                    draft::draw_draft_ghost,
-                    draft::sync_draft_texture,
-                    mirror::sync_tokens,
-                    mirror::apply_outcomes,
-                    mirror::ping_visuals,
-                    input::undo_and_pull,
-                    input::ping_key,
-                    input::light_key,
-                    input::hover_preview,
-                    input::click_actions,
-                    input::draw_preview,
-                    overlay::draw_selection,
-                    overlay::draw_turn_anchor,
-                    overlay::readout_pill,
-                    fog::reveal_keys,
-                    fog::sight_toggle_key,
+                    (
+                        input::mode_keys,
+                        input::mode_switch_cleanup,
+                        input::turn_anchor,
+                        draft::draft_input,
+                        draft::draw_draft_ghost,
+                        draft::sync_draft_texture,
+                        mirror::sync_tokens,
+                        mirror::apply_outcomes,
+                        mirror::ping_visuals,
+                        input::undo_and_pull,
+                        input::ping_key,
+                        input::light_key,
+                        input::hover_preview,
+                        input::click_actions,
+                        input::draw_preview,
+                        zones::zone_keys,
+                        zones::end_zone_key,
+                        zones::draw_zone_ghost,
+                        overlay::draw_selection,
+                    )
+                        .chain(),
+                    (
+                        overlay::draw_turn_anchor,
+                        overlay::readout_pill,
+                        fog::reveal_keys,
+                        fog::sight_toggle_key,
+                    )
+                        .chain(),
                 )
                     .chain(),
                 (
                     fog::sync_fog_texture,
                     grade::grade_toggle,
                     theme::theme_cycle,
+                    mirror::zone_theme_sync,
                     chrome::retheme_chrome,
                     chrome::sync_tray,
                     chrome::inspector_key,

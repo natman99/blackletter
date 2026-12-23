@@ -38,23 +38,33 @@ impl Zone {
     /// offsets to feet before comparing.
     #[must_use]
     pub fn covers(&self, p: Pos) -> bool {
-        match self.shape {
-            ZoneShape::Circle { center, radius_ft } => {
-                let dx = (p.0 - center.0) * 5;
-                let dy = (p.1 - center.1) * 5;
-                dx * dx + dy * dy <= (radius_ft * radius_ft) as i32
-            }
-            ZoneShape::Square { center, side_ft } => {
-                // A side-ft square centered on a cell: half-extent in
-                // feet, compared in feet.
-                let half = side_ft as i32 / 2;
-                ((p.0 - center.0) * 5).abs() <= half && ((p.1 - center.1) * 5).abs() <= half
-            }
-            // Rect corners are cell coordinates (dungeon Region links
-            // are cell-aligned).
-            ZoneShape::Rect { min, max } => {
-                p.0 >= min.0 && p.0 <= max.0 && p.1 >= min.1 && p.1 <= max.1
-            }
+        shape_covers(&self.shape, p)
+    }
+}
+
+/// Shape coverage, free function so render-side mirrors can
+/// hit-test a `ZoneShape` (from a `ZonePlaced` body) without
+/// building a whole `Zone`. `Zone::covers` delegates here — one
+/// source of truth for the cell-vs-feet conversion.
+#[must_use]
+pub fn shape_covers(shape: &blackletter_protocol::commands::ZoneShape, p: Pos) -> bool {
+    use blackletter_protocol::commands::ZoneShape;
+    match *shape {
+        ZoneShape::Circle { center, radius_ft } => {
+            let dx = (p.0 - center.0) * 5;
+            let dy = (p.1 - center.1) * 5;
+            dx * dx + dy * dy <= (radius_ft * radius_ft) as i32
+        }
+        ZoneShape::Square { center, side_ft } => {
+            // A side-ft square centered on a cell: half-extent in
+            // feet, compared in feet.
+            let half = side_ft as i32 / 2;
+            ((p.0 - center.0) * 5).abs() <= half && ((p.1 - center.1) * 5).abs() <= half
+        }
+        // Rect corners are cell coordinates (dungeon Region links
+        // are cell-aligned).
+        ZoneShape::Rect { min, max } => {
+            p.0 >= min.0 && p.0 <= max.0 && p.1 >= min.1 && p.1 <= max.1
         }
     }
 }

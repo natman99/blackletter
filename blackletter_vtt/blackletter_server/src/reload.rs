@@ -5,9 +5,9 @@
 //! consistent snapshot. The blake3 `CorpusManifest` (Phase 0) is
 //! what tells a reload whether anything actually changed.
 
-use std::{path::Path, sync::Arc};
+use std::{path::Path, path::PathBuf, sync::Arc};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use blackletter_types::database::corpus::Corpus;
 use blackletter_types::database::manifest::CorpusManifest;
 use blackletter_types::database::reference::Edition;
@@ -43,6 +43,30 @@ impl CorpusHandle {
     /// Load fresh from `dir` (edition-pinned) and take the handle.
     pub fn load(dir: &Path, edition: Edition) -> Result<Self> {
         Ok(Self { inner: Arc::new(build_bundle(dir, edition)?) })
+    }
+
+    /// Layered load (same merge order as the CLI: vendored SRD first,
+    /// then pack dirs in order, later packs win on a shared index).
+    /// The VTT cockpit needs this because zone tags live on pack
+    /// rows that shadow SRD spells. The manifest is the per-dir
+    /// manifests merged by file stem (later layers win), matching
+    /// what a reload poll would see for the same stack. Edition is
+    /// pinned 2014 by `load_vendored` (Blackletter is strict 2014).
+    pub fn load_layered(packs: &[PathBuf]) -> Result<Self> {
+        let mut corpus = blackletter_types::database::corpus::Corpus::load_vendored()?;
+        let mut manifest = CorpusManifest::default();
+        for p in packs {
+            corpus
+                .merge_dir(p)
+                .with_context(|| format!("merging corpus pack {p:?}"))?;
+            let layer = CorpusManifest::build(p)?;
+            for (stem, hash) in layer.files {
+                manifest.files.insert(stem, hash);
+            }
+        }
+        Ok(Self {
+            inner: Arc::new(CorpusBundle { corpus, library: Library::default(), manifest }),
+        })
     }
 
     /// Current snapshot (clone the Arc; readers never block).

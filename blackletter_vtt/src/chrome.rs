@@ -731,6 +731,8 @@ fn tray_keys(mode: InputMode) -> &'static [&'static str] {
             "Tab inspect",
             "click move",
             "esc deselect",
+            "z zone",
+            "q end zone",
             "f fog",
             "v sight",
             "x ping",

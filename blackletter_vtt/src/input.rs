@@ -303,6 +303,7 @@ pub fn click_actions(
     session: Res<LocalSession>,
     table: Res<LocalTable>,
     inspector: Res<crate::chrome::InspectorOpen>,
+    zones: Res<crate::zones::ZoneState>,
 ) {
     if *mode != InputMode::Table {
         return;
@@ -349,6 +350,12 @@ pub fn click_actions(
         cam.center,
         cam.zoom,
     );
+    // Zone brush active: the click places (modal-brush semantics —
+    // same as Draft's brushes). Placement under a token is legal
+    // (Spike Growth centered on a creature is a real 2014 play).
+    if crate::zones::try_place_zone(&zones, cell, &session, &table) {
+        return;
+    }
     // Token occupying the clicked cell? (geometric hit test)
     if let Some((view, _)) = tokens
         .iter()
