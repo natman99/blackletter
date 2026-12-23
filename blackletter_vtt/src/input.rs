@@ -44,6 +44,13 @@ pub struct Selection {
 pub struct MovePreview {
     pub path: Vec<Pos>,
     pub cost_ft: u32,
+    /// Path cells (beyond the origin) that cost double IN THE GRID
+    /// THE PATHFINDING ACTUALLY USED. Not derivable from `TableMap`
+    /// at draw time: token-occupied cells are difficult only in the
+    /// per-preview grid (`table_grid` marks them there), so reading
+    /// `map.cells` in `draw_preview` left moves over other tokens
+    /// un-ambered even though A* charged them double.
+    pub difficult: Vec<Pos>,
     /// Hover target (ground cell), if the pointer is over the board.
     pub hover: Option<Pos>,
 }
@@ -89,6 +96,7 @@ fn clear_selection(
     selection.token = None;
     preview.path.clear();
     preview.cost_ft = 0;
+    preview.difficult.clear();
     flag.0 = true;
 }
 
@@ -208,6 +216,7 @@ pub fn hover_preview(
     let (Some(cell), Some(sel)) = (cell, selection.token) else {
         preview.path.clear();
         preview.cost_ft = 0;
+        preview.difficult.clear();
         return;
     };
     // Selected token's current cell from the mirror (translations
@@ -222,12 +231,19 @@ pub fn hover_preview(
     let grid = table_grid(&map, &others, from, cfg.diagonals);
     match find_path(&grid, cfg.diagonals, from, cell, u32::MAX) {
         Ok((path, cost)) => {
+            preview.difficult = path
+                [1..]
+                .iter()
+                .filter(|p| grid.cells.get(p).is_some_and(|c| c.difficult))
+                .copied()
+                .collect();
             preview.path = path;
             preview.cost_ft = cost;
         }
         Err(_) => {
             preview.path.clear();
             preview.cost_ft = 0;
+            preview.difficult.clear();
         }
     }
 }
@@ -359,7 +375,6 @@ pub fn click_actions(
 /// (`despawn_all` is the 0.20 command idiom).
 pub fn draw_preview(
     preview: Res<MovePreview>,
-    map: Res<crate::mapload::TableMap>,
     theme: Res<crate::theme::ActiveTheme>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -395,7 +410,7 @@ pub fn draw_preview(
     for pair in preview.path.windows(2) {
         let a = cell_to_world(pair[0]);
         let b = cell_to_world(pair[1]);
-        let seg_col = if map.cells.get(&pair[1]).is_some_and(|c| c.difficult) {
+        let seg_col = if preview.difficult.contains(&pair[1]) {
             diff_line
         } else {
             line
@@ -506,6 +521,39 @@ mod tests {
         let (_, cost) =
             find_path(&grid, DiagonalMode::FiveTenFive, Pos(0, 0), Pos(2, 0), u32::MAX).unwrap();
         assert!(cost <= 15, "A* routes around the difficult cell: {cost}");
+    }
+
+    #[test]
+    fn token_occupied_cells_land_in_the_amber_list() {
+        // Regression: moves over another token render amber. The
+        // difficult flag lives only in the per-preview grid, so the
+        // amber list must be harvested from THAT grid, not TableMap
+        // (draw_preview used to read map.cells and stayed blank).
+        let other = TokenId::new_v4();
+        let grid = table_grid(
+            &crate::mapload::TableMap::sketch(),
+            &[(other, Pos(1, 0))],
+            Pos(0, 0),
+            DiagonalMode::FiveTenFive,
+        );
+        let (path, _) =
+            find_path(&grid, DiagonalMode::FiveTenFive, Pos(0, 0), Pos(2, 0), u32::MAX).unwrap();
+        let difficult: Vec<Pos> = path[1..]
+            .iter()
+            .filter(|p| grid.cells.get(p).is_some_and(|c| c.difficult))
+            .copied()
+            .collect();
+        if path.contains(&Pos(1, 0)) {
+            assert!(difficult.contains(&Pos(1, 0)), "the token's cell reads amber");
+        }
+        // TableMap itself never carries the flag — proof the old
+        // draw-time lookup could not have found it.
+        assert!(
+            !crate::mapload::TableMap::sketch()
+                .cells
+                .get(&Pos(1, 0))
+                .is_some_and(|c| c.difficult)
+        );
     }
 }
 
