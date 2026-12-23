@@ -263,6 +263,15 @@ pub fn click_actions(
     // release toggled it straight back off (and the release-time
     // cursor position made "drag to the destination" the only path
     // that ever committed a move). One click, one action, on press.
+    // Right button: clear the selection and its path preview
+    // (escape hatch; Draft mode's right-click commit lives in the
+    // draft system, and this system is Table-mode only).
+    if buttons.just_pressed(MouseButton::Right) {
+        if selection.token.is_some() || !preview.path.is_empty() {
+            clear_selection(&mut selection, &mut preview, &mut flag);
+        }
+        return;
+    }
     if !buttons.just_pressed(MouseButton::Left) {
         return;
     }
