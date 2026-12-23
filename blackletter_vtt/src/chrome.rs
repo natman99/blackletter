@@ -651,11 +651,16 @@ fn spawn_inspector(commands: &mut Commands, p: &Palette, fonts: &UiFonts) -> Ent
                         row_gap: Val::Px(6.0),
                         ..default()
                     },
+                    // Hierarchy (reviewer): a dim uppercase label
+                    // column + a brighter value column per row, so
+                    // the panel reads as a table, not a wall of
+                    // equal-weight text. The value node carries the
+                    // InspectorLine tag (sync_inspector rewrites it).
                     children![
-                        ((Text::new("scene: -"), TextFont { font: fonts.regular.clone().into(), font_size: FontSize::Px(11.0), ..default() }, TextColor(col(p.text_dim)), InspectorLine("scene"))),
-                        ((Text::new("extent: -"), TextFont { font: fonts.regular.clone().into(), font_size: FontSize::Px(11.0), ..default() }, TextColor(col(p.text_dim)), InspectorLine("extent"))),
-                        ((Text::new("terrain: -"), TextFont { font: fonts.regular.clone().into(), font_size: FontSize::Px(11.0), ..default() }, TextColor(col(p.text_dim)), InspectorLine("terrain"))),
-                        ((Text::new("fog: -"), TextFont { font: fonts.regular.clone().into(), font_size: FontSize::Px(11.0), ..default() }, TextColor(col(p.text_dim)), InspectorLine("fog"))),
+                        inspector_row(fonts, p, "EXTENT", "extent"),
+                        inspector_row(fonts, p, "TERRAIN", "terrain"),
+                        inspector_row(fonts, p, "FOG", "fog"),
+                        inspector_row(fonts, p, "SCENE", "scene"),
                     ],
                 ),
             ),
@@ -672,14 +677,57 @@ fn spawn_inspector(commands: &mut Commands, p: &Palette, fonts: &UiFonts) -> Ent
                     },
                     children![
                         mono_bold(fonts, "ENCOUNTER", 11.0, p.text_faint),
-                        ((Text::new("-"), TextFont { font: fonts.regular.clone().into(), font_size: FontSize::Px(11.0), ..default() }, TextColor(col(p.text_dim)), InspectorLine("census"))),
-                        ((Text::new("-"), TextFont { font: fonts.regular.clone().into(), font_size: FontSize::Px(11.0), ..default() }, TextColor(col(p.text_dim)), InspectorLine("selected"))),
+                        inspector_row(fonts, p, "CENSUS", "census"),
+                        inspector_row(fonts, p, "SELECTED", "selected"),
+                        inspector_row(fonts, p, "HP", "hp"),
+                        inspector_row(fonts, p, "LAST ROLL", "roll"),
                     ],
                 ),
             ),
         ],
     ))
     .id()
+}
+
+/// One inspector row: a dim uppercase mono label (the design
+/// language's 11px/600-caps header tier) beside a brighter value.
+/// The value node carries the `InspectorLine` tag; sync_inspector
+/// rewrites only the value.
+fn inspector_row(
+    fonts: &UiFonts,
+    p: &Palette,
+    label: &'static str,
+    key: &'static str,
+) -> impl Bundle {
+    (
+        Node {
+            display: Display::Flex,
+            flex_direction: FlexDirection::Row,
+            column_gap: Val::Px(8.0),
+            ..default()
+        },
+        children![
+            (
+                Text::new(label),
+                TextFont {
+                    font: fonts.bold.clone().into(),
+                    font_size: FontSize::Px(10.0),
+                    ..default()
+                },
+                TextColor(col(p.text_faint)),
+            ),
+            (
+                Text::new("-"),
+                TextFont {
+                    font: fonts.regular.clone().into(),
+                    font_size: FontSize::Px(11.0),
+                    ..default()
+                },
+                TextColor(col(p.text)),
+                InspectorLine(key),
+            ),
+        ],
+    )
 }
 
 /// Inspector text lines, tagged by kind (rewritten in place by
@@ -1292,6 +1340,7 @@ pub fn sync_inspector(
     tokens: Query<&TokenView>,
     selection: Res<crate::input::Selection>,
     view_as: Res<crate::viewas::ViewAs>,
+    mirror: Res<crate::mirror::ZoneMirror>,
     mut lines: Query<(&mut Text, &InspectorLine)>,
     mut last: Local<String>,
 ) {
@@ -1333,35 +1382,51 @@ pub fn sync_inspector(
         }
     }
 
+    // Values only: the label column (EXTENT, TERRAIN, ...) is
+    // static per row; the value carries no "key:" prefix.
+    let selected = selection
+        .token
+        .and_then(|id| tokens.iter().find(|v| v.id == id));
     let texts = [
-        ("scene", format!("scene: {} (build {})", map.format.unwrap_or("tactical-sketch"), map.cells.len())),
+        ("scene", map.format.unwrap_or("tactical-sketch").to_string()),
         ("extent", format!(
-            "extent: {} x {} cells = {} x {} ft",
+            "{} x {} \u{b7} {} x {} ft",
             map.cells_x, map.cells_y, map.cells_x * 5, map.cells_y * 5
         )),
         ("terrain", format!(
-            "terrain: {blocked} blocked \u{b7} {open} open \u{b7} {difficult} difficult"
+            "{blocked} blocked \u{b7} {open} open \u{b7} {difficult} difficult"
         )),
         ("fog", format!(
-            "fog: {explored}/{total} explored ({}%)",
+            "{explored}/{total} explored ({}%)",
             if total == 0 { 0 } else { explored * 100 / total }
         )),
         ("census", format!(
             "party {party} \u{b7} hostile {hostile} \u{b7} neutral {neutral}"
         )),
-        ("selected", match selection.token {
-            Some(id) => tokens
-                .iter()
-                .find(|v| v.id == id)
-                .map(|v| format!(
-                    "selected: {} \u{b7} {} \u{b7} {}",
-                    v.label,
-                    crate::viewas::selected_hp_text(*view_as, v),
-                    v.faction_str
-                ))
-                .unwrap_or_else(|| "selected: -".into()),
-            None => "selected: none".into(),
+        ("selected", match selected {
+            Some(v) => format!("{} \u{b7} {}", v.label, v.faction_str),
+            None => "none".into(),
         }),
+        // The inline HP/status widget (reviewer): the selected
+        // token's tier-resolved HP plus its conditions, so the
+        // panel is interactive rather than read-only prose.
+        ("hp", match selected {
+            Some(v) => {
+                let mut s = crate::viewas::selected_hp_text(*view_as, v);
+                if !v.conditions.is_empty() {
+                    s.push_str(&format!(" \u{b7} {}", v.conditions.join(", ")));
+                }
+                s
+            }
+            None => "-".into(),
+        }),
+        // The newest roll card (moved out of the floating pill).
+        ("roll", mirror.cards.last().map(|c| format!(
+            "{}: {}{}",
+            c.spec.label,
+            c.total.map(|t| t.to_string()).unwrap_or_else(|| "pending".into()),
+            if c.crit { " CRIT" } else { "" }
+        )).unwrap_or_else(|| "-".into())),
     ];
     for (mut text, line) in lines.iter_mut() {
         if let Some((_, t)) = texts.iter().find(|(k, _)| *k == line.0) {

@@ -173,6 +173,7 @@ fn main() {
         .insert_resource(fog::FogDirty::default())
         .insert_resource(zones::ZoneState::default())
         .insert_resource(rolls::ReactionMenu::default())
+        .insert_resource(rolls::ReactionSlots::default())
         .insert_resource(viewas::ViewAs::default())
         .insert_resource(rolls::CorpusRes(corpus))
         .insert_resource(mirror::ZoneMirror::default())
@@ -241,6 +242,7 @@ fn main() {
                             zones::concentration_keys,
                             rolls::roll_key,
                             rolls::reaction_menu_key,
+                        rolls::reaction_slot_keys,
                         viewas::view_as_key,
                         viewas::decoy_keys,
                             zones::draw_zone_ghost,
