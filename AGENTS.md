@@ -18,5 +18,5 @@ Use https://taintedcoders.com/ as a reference for modern ergonomic bevy info. I 
 
 The bevy version is **0.20.1**, do not use suboptimal patterns in your memory from older bevy versions
 
-### For Calmwater
-Your skills tool doesn't yet read skills per repo, you may need to read the skill manually
+Follow `docs/design-language.md` when it does not contradict the VTT documents (raise any issues to the user)
+
