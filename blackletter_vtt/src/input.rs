@@ -61,7 +61,9 @@ pub fn mode_keys(
     mut flag: ResMut<PreviewChanged>,
     keys: Res<ButtonInput<KeyCode>>,
 ) {
-    if keys.just_pressed(KeyCode::Tab) {
+    if keys.just_pressed(KeyCode::Tab) && *mode != InputMode::Draft {
+        // In Draft, Tab belongs to the portal brush (cycles the
+        // door kind); Esc is the way out.
         *mode = if *mode == InputMode::Table {
             InputMode::Inspect
         } else {

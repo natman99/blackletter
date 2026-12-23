@@ -81,6 +81,63 @@ pub enum Brush {
     Zone,
 }
 
+/// Portal kinds (`d` + `Tab` cycles): the plan's Portal Snap set.
+/// All punch a floor cell; the kind drives the marker glyph and the
+/// exported uvtt door object (window/portcullis are walls that
+/// pass light but not movement in Foundry; secret hides from
+/// players; archway is an open gap).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DoorKind {
+    #[default]
+    Door,
+    Double,
+    Window,
+    Portcullis,
+    Secret,
+    Archway,
+}
+
+impl DoorKind {
+    const ALL: [DoorKind; 6] = [
+        DoorKind::Door,
+        DoorKind::Double,
+        DoorKind::Window,
+        DoorKind::Portcullis,
+        DoorKind::Secret,
+        DoorKind::Archway,
+    ];
+    #[must_use]
+    pub fn next(self) -> Self {
+        let i = Self::ALL.iter().position(|k| *k == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            DoorKind::Door => "door",
+            DoorKind::Double => "double",
+            DoorKind::Window => "window",
+            DoorKind::Portcullis => "portcullis",
+            DoorKind::Secret => "secret",
+            DoorKind::Archway => "archway",
+        }
+    }
+    /// Movement-blocking kinds (Foundry semantics): windows and
+    /// portcullises stop tokens but not sight; a secret door is
+    /// passable but hidden; archways are open.
+    #[must_use]
+    pub fn blocks_movement(self) -> bool {
+        matches!(self, DoorKind::Window | DoorKind::Portcullis)
+    }
+}
+
+/// A committed portal: cell + kind (exported as a uvtt door).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Portal {
+    pub cell: Pos,
+    pub kind: DoorKind,
+}
+
 /// An in-progress drag (start cell, subtract flag from Alt).
 #[derive(Debug, Clone, Copy)]
 pub struct Drag {
@@ -101,12 +158,17 @@ pub struct DraftState {
     /// into TableMap as Cell::difficult; exported in the uvtt
     /// extension block. Undo/redo snapshots cover these too.
     pub zones: Vec<Pos>,
+    /// Current portal kind (`d` + `Tab` cycles).
+    pub door_kind: DoorKind,
+    /// Committed portals (cell + kind): gold markers on the canvas,
+    /// exported as uvtt door objects.
+    pub portals: Vec<Portal>,
     pub hover: Option<Pos>,
-    /// Carver+zone snapshots for `u` (draft-local undo; the actor's
-    /// `u` is Table-mode only).
-    undo: Vec<(FloorCarver, Vec<Pos>)>,
+    /// Carver+zone+portal snapshots for `u` (draft-local undo; the
+    /// actor's `u` is Table-mode only).
+    undo: Vec<(FloorCarver, Vec<Pos>, Vec<Portal>)>,
     /// Snapshots for `y` (redo; cleared by any new commit).
-    redo: Vec<(FloorCarver, Vec<Pos>)>,
+    redo: Vec<(FloorCarver, Vec<Pos>, Vec<Portal>)>,
     /// Bounds folded into `TableMap.cells` on the last commit — the
     /// next fold resets these first so undo removes its walls.
     last_bounds: Option<(i32, i32, i32, i32)>,
@@ -128,6 +190,8 @@ impl Default for DraftState {
             drag: None,
             poly: Vec::new(),
             zones: Vec::new(),
+            door_kind: DoorKind::default(),
+            portals: Vec::new(),
             hover: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -145,7 +209,7 @@ impl DraftState {
     /// cover the zone cells too (the `z` brush mutates only zones,
     /// never the carver).
     fn commit(&mut self, f: impl FnOnce(&mut FloorCarver)) {
-        self.undo.push((self.carver.clone(), self.zones.clone()));
+        self.undo.push((self.carver.clone(), self.zones.clone(), self.portals.clone()));
         self.redo.clear();
         f(&mut self.carver);
         self.dirty = true;
@@ -154,26 +218,47 @@ impl DraftState {
     /// A zone-only mutation: same snapshot semantics, no carver
     /// touch (so the SDF bake stays clean).
     fn commit_zones(&mut self, f: impl FnOnce(&mut Vec<Pos>)) {
-        self.undo.push((self.carver.clone(), self.zones.clone()));
+        self.undo.push((self.carver.clone(), self.zones.clone(), self.portals.clone()));
         self.redo.clear();
         f(&mut self.zones);
         self.dirty = true;
     }
 
+    /// A portal commit: punch the cell AND record the kind (the
+    /// marker + the uvtt door object ride the record).
+    fn commit_portal(&mut self, p: Portal) {
+        self.undo.push((self.carver.clone(), self.zones.clone(), self.portals.clone()));
+        self.redo.clear();
+        self.carver.union_rect(
+            f64::from(p.cell.0),
+            f64::from(p.cell.1),
+            f64::from(p.cell.0 + 1),
+            f64::from(p.cell.1 + 1),
+        );
+        if let Some(old) = self.portals.iter_mut().find(|q| q.cell == p.cell) {
+            old.kind = p.kind;
+        } else {
+            self.portals.push(p);
+        }
+        self.dirty = true;
+    }
+
     fn undo_last(&mut self) {
-        if let Some((prev_carver, prev_zones)) = self.undo.pop() {
-            self.redo.push((self.carver.clone(), self.zones.clone()));
+        if let Some((prev_carver, prev_zones, prev_portals)) = self.undo.pop() {
+            self.redo.push((self.carver.clone(), self.zones.clone(), self.portals.clone()));
             self.carver = prev_carver;
             self.zones = prev_zones;
+            self.portals = prev_portals;
             self.dirty = true;
         }
     }
 
     fn redo_last(&mut self) {
-        if let Some((next_carver, next_zones)) = self.redo.pop() {
-            self.undo.push((self.carver.clone(), self.zones.clone()));
+        if let Some((next_carver, next_zones, next_portals)) = self.redo.pop() {
+            self.undo.push((self.carver.clone(), self.zones.clone(), self.portals.clone()));
             self.carver = next_carver;
             self.zones = next_zones;
+            self.portals = next_portals;
             self.dirty = true;
         }
     }
@@ -369,6 +454,12 @@ pub fn draft_input(
         draft.poly.clear();
         changed.0 = true;
     }
+    // Tab cycles the portal kind while the door brush is active
+    // (the plan's Portal Snap set).
+    if keys.just_pressed(KeyCode::Tab) && draft.brush == Brush::Door {
+        draft.door_kind = draft.door_kind.next();
+        changed.0 = true;
+    }
     if keys.just_pressed(KeyCode::KeyZ) {
         draft.brush = Brush::Zone;
         draft.poly.clear();
@@ -436,14 +527,8 @@ pub fn draft_input(
                 let start = drag_state.start;
                 let sub = drag_state.subtract;
                 if draft.brush == Brush::Door {
-                    draft.commit(move |c| {
-                        c.union_rect(
-                            f64::from(hover.0),
-                            f64::from(hover.1),
-                            f64::from(hover.0 + 1),
-                            f64::from(hover.1 + 1),
-                        );
-                    });
+                    let kind = draft.door_kind;
+                    draft.commit_portal(Portal { cell: hover, kind });
                 } else {
                     let cells = if draft.brush == Brush::Corridor {
                         corridor_cells(start, hover, draft.width_cells)
@@ -566,6 +651,14 @@ fn fold_into_table(map: &mut TableMap, draft: &mut DraftState) {
         }
     }
     draft.last_zones = draft.zones.clone();
+    // Portals: the punched cell is open floor for door/double/
+    // secret/archway; window and portcullis block movement (they
+    // pass light, not tokens — the fog mask keeps them open).
+    for q in &draft.portals {
+        if let Some(c) = map.cells.get_mut(&q.cell) {
+            c.blocked = q.kind.blocks_movement();
+        }
+    }
 }
 
 // ---- render ----
@@ -798,6 +891,7 @@ pub fn draw_draft_ghost(
     draft: Res<DraftState>,
     mut flag: ResMut<DraftChanged>,
     theme: Res<crate::theme::ActiveTheme>,
+    fonts: Res<crate::theme::UiFonts>,
     cams: Res<TableCameras>,
     windows: Single<&Window, With<bevy::window::PrimaryWindow>>,
     mut commands: Commands,
@@ -850,6 +944,32 @@ pub fn draw_draft_ghost(
             crate::DM_LAYER,
         ));
     }
+    // Committed portals: gold hairline squares (rubrication: gold
+    // = interactive door) with the kind initial in mono.
+    for q in &draft.portals {
+        commands.spawn((
+            crate::overlay::cased_quad(
+                Vec2::splat(CELL_PX * 0.9),
+                crate::chrome::col(p.accent).with_alpha(0.18),
+                crate::chrome::col(p.bg),
+            ),
+            Transform::from_translation(crate::mirror::cell_to_world(q.cell) + Vec3::splat(1.7)),
+            DraftGhost,
+            crate::DM_LAYER,
+        ));
+        commands.spawn((
+            Text2d(q.kind.label()[..1].to_uppercase()),
+            TextFont {
+                font: fonts.regular.clone().into(),
+                font_size: FontSize::Px(11.0),
+                ..default()
+            },
+            TextColor(crate::chrome::col(p.accent)),
+            Transform::from_translation(crate::mirror::cell_to_world(q.cell) + Vec3::splat(2.4)),
+            DraftGhost,
+            crate::DM_LAYER,
+        ));
+    }
     for cell in ghost_cells(&draft) {
         commands.spawn((
             crate::overlay::cased_quad(
@@ -878,7 +998,7 @@ pub fn draw_draft_ghost(
         Brush::Room => "room",
         Brush::Corridor => "corridor",
         Brush::Polygon => "polygon",
-        Brush::Door => "portal",
+        Brush::Door => draft.door_kind.label(),
         Brush::Zone => "zone",
     };
     commands.despawn_all::<With<DraftPill>>();
@@ -1023,6 +1143,46 @@ mod tests {
         d.redo_last();
         fold_into_table(&mut map, &mut d);
         assert!(map.cells[&Pos(3, 3)].difficult, "redo restored the zone");
+    }
+
+    #[test]
+    fn door_kinds_cycle_and_block_movement_per_kind() {
+        // Tab cycle order covers the plan's Portal Snap set.
+        let mut k = DoorKind::default();
+        let mut seen = vec![k.label()];
+        for _ in 0..5 {
+            k = k.next();
+            seen.push(k.label());
+        }
+        assert_eq!(seen, vec!["door", "double", "window", "portcullis", "secret", "archway"]);
+        assert_eq!(k.next(), DoorKind::Door, "wraps");
+        // Foundry semantics: windows/portcullises stop tokens, not
+        // sight; the rest are passable.
+        assert!(DoorKind::Window.blocks_movement() && DoorKind::Portcullis.blocks_movement());
+        assert!(!DoorKind::Door.blocks_movement() && !DoorKind::Secret.blocks_movement());
+    }
+
+    #[test]
+    fn portal_commit_punches_folds_and_undoes() {
+        let mut map = TableMap::sketch();
+        let mut d = DraftState::default();
+        // Carve a room, then punch a door in its wall.
+        d.commit(|c| c.union_rect(0.0, 0.0, 4.0, 4.0));
+        d.commit_portal(Portal { cell: Pos(-1, 1), kind: DoorKind::Door });
+        fold_into_table(&mut map, &mut d);
+        assert!(!map.cells[&Pos(-1, 1)].blocked, "a door opens the wall cell");
+        // A window in the same cell flips it back to blocked.
+        d.commit_portal(Portal { cell: Pos(-1, 1), kind: DoorKind::Window });
+        fold_into_table(&mut map, &mut d);
+        assert!(map.cells[&Pos(-1, 1)].blocked, "window blocks movement");
+        assert_eq!(d.portals.len(), 1, "re-punching a cell updates the kind");
+        // Undo the window, then the door: the cell returns to wall.
+        d.undo_last();
+        fold_into_table(&mut map, &mut d);
+        assert!(!map.cells[&Pos(-1, 1)].blocked, "back to the punched door");
+        d.undo_last();
+        fold_into_table(&mut map, &mut d);
+        assert!(map.cells[&Pos(-1, 1)].blocked, "portal undone: wall again");
     }
 
     #[test]
