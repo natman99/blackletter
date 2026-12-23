@@ -168,6 +168,7 @@ pub fn readout_pill(
     cams: Query<(&Transform, &Projection)>,
     preview: Res<MovePreview>,
     selection: Res<Selection>,
+    view_as: Res<crate::viewas::ViewAs>,
     mirror: Res<crate::mirror::ZoneMirror>,
     tokens: Query<(&TokenView, &Transform)>,
     fog: Res<crate::fog::FogState>,
@@ -176,8 +177,10 @@ pub fn readout_pill(
     cfg: Res<crate::config::TableConfig>,
     table_cams: Res<TableCameras>,
     mut commands: Commands,
-    mut pills: Query<(Entity, &ReadoutPill, &mut Node)>,
-    pill_children: Query<&Children, With<ReadoutPill>>,
+    // Children ride the same entities as the pill itself, so one
+    // query covers both (param-count budget: Bevy's SystemParam
+    // tuple impls top out at 16).
+    mut pills: Query<(Entity, &ReadoutPill, &mut Node, &Children)>,
     // (window entity, label) last shown, per pill slot.
     mut shown: Local<HashMap<Entity, (String, Entity)>>,
 ) {
@@ -193,7 +196,7 @@ pub fn readout_pill(
         let Projection::Orthographic(ortho) = proj else { continue };
         let Some(cursor) = window.cursor_position() else {
             // Cursor outside this window: drop its pill.
-            for (e, pill, _) in pills.iter() {
+            for (e, pill, _, _) in pills.iter() {
                 if pill.window == win {
                     commands.entity(e).despawn();
                 }
@@ -283,10 +286,18 @@ pub fn readout_pill(
             if let Some(sel) = selection.token
                 && let Some((view, _)) = tokens.iter().find(|(v, _)| v.id == sel)
             {
-                label.push_str(&format!(
-                    " \u{b7} {} {}/{}",
-                    view.label, view.hp_current, view.hp_max
-                ));
+                // Tier-aware HP: the DM tier shows truth (plus the
+                // decoy annotation in the inspector); a View-As tier
+                // shows what that viewer's wire would carry.
+                let hp = match *view_as {
+                    crate::viewas::ViewAs::Dm => format!("{}/{}", view.hp_current, view.hp_max),
+                    v => match crate::viewas::preview_hp(v, view) {
+                        blackletter_protocol::view::HpView::Number { current, max } => format!("{current}/{max}"),
+                        blackletter_protocol::view::HpView::Band { label } => label,
+                        blackletter_protocol::view::HpView::Hidden => "hidden".into(),
+                    },
+                };
+                label.push_str(&format!(" \u{b7} {} {hp}", view.label));
             }
             // Newest roll card (the DM's dice readout: the result the
             // actor rolled, so reaction windows are visible without
@@ -313,13 +324,16 @@ pub fn readout_pill(
         // text only when the label changed.
         let existing = pills
             .iter()
-            .find(|(_, pill, _)| pill.window == win)
-            .map(|(e, _, _)| e);
+            .find(|(_, pill, _, _)| pill.window == win)
+            .map(|(e, _, _, _)| e);
         if let Some(e) = existing {
-            if let Ok((_, _, mut node)) = pills.get_mut(e) {
+            let kids = if let Ok((_, _, mut node, kids)) = pills.get_mut(e) {
                 node.left = Val::Px(cursor.x + 14.0);
                 node.top = Val::Px(cursor.y + 18.0);
-            }
+                kids.iter().collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
             let stale = shown.get(&win).is_none_or(|(last, _)| *last != label);
             if label.is_empty() {
                 commands.entity(e).despawn();
@@ -332,10 +346,8 @@ pub fn readout_pill(
                 // The pill's only children are its Text runs (the
                 // pill node itself carries the background), so all
                 // children go.
-                if let Ok(children) = pill_children.get(e) {
-                    for child in children.iter() {
-                        commands.entity(child).despawn();
-                    }
+                for child in kids {
+                    commands.entity(child).despawn();
                 }
                 for (txt, color) in pill_runs(&label, &sections, p) {
                     commands.spawn((

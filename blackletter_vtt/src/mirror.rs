@@ -26,8 +26,11 @@ pub struct TokenView {
     /// the true HP (plan's visibility model). Read once per-window
     /// selection lands (the player pill's selection line is gated
     /// off until then).
-    #[allow(dead_code)]
     pub decoy_hp: Option<(i32, i32)>,
+    /// This token's body-disc material (per-token handle): the
+    /// decoy marker recolors it when the mask is authored/cleared
+    /// (the DM's mask marker, plan's visibility model).
+    pub body_mat: Handle<ColorMaterial>,
     /// Who this token fights for — the rubrication key for the
     /// ring color (plan §2.2). Mirrored from the actor's `Token`.
     pub faction: Faction,
@@ -213,6 +216,7 @@ pub fn sync_tokens(
                 hp_current: t.hp_current,
                 hp_max: t.hp_max,
                 decoy_hp: t.decoy_hp,
+                body_mat: body_mat.clone(),
                 faction: t.faction,
                 order: i,
                 instance,
@@ -352,6 +356,29 @@ pub fn apply_outcomes(
                     for (_, view, mut t) in q.iter_mut() {
                         if view.id == token {
                             t.translation = cell_to_world(Pos(to.0, to.1)).into();
+                        }
+                    }
+                }
+                blackletter_protocol::messages::MessageBody::DecoySet { token, decoy } => {
+                    // DM-cockpit state: the mirror's TokenView keeps
+                    // the mask so the inspector's `7/42 [decoy:
+                    // 42/42]` annotation and the View-As preview both
+                    // see it, and the body disc recolors to the
+                    // mask marker (the DM's own tell — the wire
+                    // never carries it).
+                    for (entity, mut view, _) in q.iter_mut() {
+                        if view.id == token {
+                            view.decoy_hp = decoy;
+                            let color = if decoy.is_some() {
+                                Color::srgb(0.75, 0.35, 0.10) // decoyed: DM sees the mask marker
+                            } else {
+                                Color::srgb(0.20, 0.55, 0.75)
+                            };
+                            if let Some(mut mat) = materials.get_mut(&view.body_mat) {
+                                mat.color = color;
+                            }
+                            let _ = entity;
+                            break;
                         }
                     }
                 }

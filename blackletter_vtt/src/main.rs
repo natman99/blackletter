@@ -33,6 +33,7 @@ mod player_window;
 mod rolls;
 mod session;
 mod theme;
+mod viewas;
 mod zones;
 
 /// Registers the embedded fog shader asset.
@@ -172,6 +173,7 @@ fn main() {
         .insert_resource(fog::FogDirty::default())
         .insert_resource(zones::ZoneState::default())
         .insert_resource(rolls::ReactionMenu::default())
+        .insert_resource(viewas::ViewAs::default())
         .insert_resource(rolls::CorpusRes(corpus))
         .insert_resource(mirror::ZoneMirror::default())
         .insert_resource(mirror::ZoneMaterials::default())
@@ -235,6 +237,8 @@ fn main() {
                             zones::concentration_keys,
                             rolls::roll_key,
                             rolls::reaction_menu_key,
+                        viewas::view_as_key,
+                        viewas::decoy_keys,
                             zones::draw_zone_ghost,
                             overlay::draw_selection,
                         )
@@ -248,6 +252,7 @@ fn main() {
                         fog::sight_toggle_key,
                         zones::conc_banner,
                         rolls::reaction_menu,
+                        viewas::view_as_banner,
                     )
                         .chain(),
                 )

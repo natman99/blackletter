@@ -736,6 +736,8 @@ fn tray_keys(mode: InputMode) -> &'static [&'static str] {
             "n round",
             "r roll",
             "x react",
+            "m view-as",
+            "h decoy",
             "f fog",
             "v sight",
             "x ping",
@@ -1289,21 +1291,23 @@ pub fn sync_inspector(
     fog: Res<crate::fog::FogState>,
     tokens: Query<&TokenView>,
     selection: Res<crate::input::Selection>,
+    view_as: Res<crate::viewas::ViewAs>,
     mut lines: Query<(&mut Text, &InspectorLine)>,
     mut last: Local<String>,
 ) {
     // Change gate: rebuild only when an input actually moved.
     let token_sig: Vec<String> = tokens
         .iter()
-        .map(|v| format!("{}{}{}", v.label, v.hp_current, v.faction_str))
+        .map(|v| format!("{}{}{:?}", v.label, v.hp_current, v.decoy_hp))
         .collect();
     let sig = format!(
-        "{}|{}|{}|{}|{:?}|{}",
+        "{}|{}|{}|{}|{:?}|{:?}|{}",
         map.cells_x,
         map.cells_y,
         map.format.unwrap_or("sketch"),
         fog.fogged.iter().filter(|f| !**f).count(),
         selection.token,
+        *view_as,
         token_sig.join(",")
     );
     if sig == *last {
@@ -1350,8 +1354,10 @@ pub fn sync_inspector(
                 .iter()
                 .find(|v| v.id == id)
                 .map(|v| format!(
-                    "selected: {} \u{b7} {}/{} hp \u{b7} {}",
-                    v.label, v.hp_current, v.hp_max, v.faction_str
+                    "selected: {} \u{b7} {} \u{b7} {}",
+                    v.label,
+                    crate::viewas::selected_hp_text(*view_as, v),
+                    v.faction_str
                 ))
                 .unwrap_or_else(|| "selected: -".into()),
             None => "selected: none".into(),
