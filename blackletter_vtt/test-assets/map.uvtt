@@ -1,1 +1,392 @@
-{"version": 2, "resolution": {"gridType": "square", "gridCellsX": 10, "gridCellsY": 10, "gridPixelSize": 50, "map": "map.png"}, "objects": {"wall": [{"x1": 0, "y1": 250, "x2": 500, "y2": 250}], "door": [{"x1": 200, "y1": 250, "x2": 250, "y2": 250}], "light": [{"x": 100, "y": 100, "range": 30}]}}
+{
+ "version": 2,
+ "resolution": {
+  "gridType": "square",
+  "gridCellsX": 14,
+  "gridCellsY": 10,
+  "gridPixelSize": 50,
+  "map": "map.png"
+ },
+ "objects": {
+  "wall": [
+   {
+    "x1": 25,
+    "y1": 25,
+    "x2": 675,
+    "y2": 25
+   },
+   {
+    "x1": 675,
+    "y1": 25,
+    "x2": 675,
+    "y2": 475
+   },
+   {
+    "x1": 675,
+    "y1": 475,
+    "x2": 375,
+    "y2": 475
+   },
+   {
+    "x1": 225,
+    "y1": 475,
+    "x2": 25,
+    "y2": 475
+   },
+   {
+    "x1": 25,
+    "y1": 475,
+    "x2": 25,
+    "y2": 25
+   },
+   {
+    "x1": 225,
+    "y1": 125,
+    "x2": 375,
+    "y2": 125
+   },
+   {
+    "x1": 475,
+    "y1": 125,
+    "x2": 475,
+    "y2": 125
+   },
+   {
+    "x1": 175,
+    "y1": 225,
+    "x2": 175,
+    "y2": 225
+   },
+   {
+    "x1": 175,
+    "y1": 425,
+    "x2": 175,
+    "y2": 425
+   },
+   {
+    "x1": 525,
+    "y1": 225,
+    "x2": 525,
+    "y2": 225
+   },
+   {
+    "x1": 525,
+    "y1": 425,
+    "x2": 525,
+    "y2": 425
+   },
+   {
+    "x1": 225,
+    "y1": 175,
+    "x2": 225,
+    "y2": 175
+   },
+   {
+    "x1": 225,
+    "y1": 275,
+    "x2": 225,
+    "y2": 275
+   },
+   {
+    "x1": 375,
+    "y1": 175,
+    "x2": 375,
+    "y2": 175
+   },
+   {
+    "x1": 375,
+    "y1": 275,
+    "x2": 375,
+    "y2": 275
+   },
+   {
+    "x1": 75,
+    "y1": 175,
+    "x2": 75,
+    "y2": 175
+   },
+   {
+    "x1": 75,
+    "y1": 375,
+    "x2": 75,
+    "y2": 375
+   },
+   {
+    "x1": 575,
+    "y1": 225,
+    "x2": 575,
+    "y2": 225
+   },
+   {
+    "x1": 575,
+    "y1": 375,
+    "x2": 575,
+    "y2": 375
+   },
+   {
+    "x1": 625,
+    "y1": 375,
+    "x2": 625,
+    "y2": 375
+   }
+  ],
+  "door": [
+   {
+    "x1": 175,
+    "y1": 175,
+    "x2": 175,
+    "y2": 175
+   },
+   {
+    "x1": 175,
+    "y1": 375,
+    "x2": 175,
+    "y2": 375
+   },
+   {
+    "x1": 525,
+    "y1": 175,
+    "x2": 525,
+    "y2": 175
+   },
+   {
+    "x1": 525,
+    "y1": 375,
+    "x2": 525,
+    "y2": 375
+   },
+   {
+    "x1": 425,
+    "y1": 125,
+    "x2": 425,
+    "y2": 125
+   },
+   {
+    "x1": 275,
+    "y1": 475,
+    "x2": 325,
+    "y2": 475
+   }
+  ],
+  "light": [
+   {
+    "x": 325,
+    "y": 75,
+    "range": 30
+   },
+   {
+    "x": 75,
+    "y": 175,
+    "range": 15
+   },
+   {
+    "x": 575,
+    "y": 225,
+    "range": 15
+   },
+   {
+    "x": 325,
+    "y": 475,
+    "range": 20
+   }
+  ]
+ },
+ "blackletter": {
+  "zones": [
+   {
+    "id": "rubble-g07-i09",
+    "label": "RUBBLE (Difficult Terrain)",
+    "cells": [
+     [
+      6,
+      1
+     ],
+     [
+      7,
+      1
+     ],
+     [
+      8,
+      1
+     ],
+     [
+      6,
+      2
+     ],
+     [
+      7,
+      2
+     ],
+     [
+      8,
+      2
+     ],
+     [
+      6,
+      3
+     ],
+     [
+      7,
+      3
+     ],
+     [
+      8,
+      3
+     ]
+    ],
+    "kind": "difficult_terrain",
+    "cost_multiplier": 2
+   }
+  ],
+  "elevation": [
+   {
+    "id": "dais-f01-h02",
+    "label": "Dais +5 ft",
+    "cells": [
+     [
+      5,
+      8
+     ],
+     [
+      6,
+      8
+     ],
+     [
+      7,
+      8
+     ],
+     [
+      5,
+      9
+     ],
+     [
+      6,
+      9
+     ],
+     [
+      7,
+      9
+     ]
+    ],
+    "dz_ft": 5
+   },
+   {
+    "id": "altar-g01",
+    "label": "Altar (cover)",
+    "cells": [
+     [
+      6,
+      9
+     ]
+    ],
+    "dz_ft": 5,
+    "cover": "half"
+   }
+  ],
+  "stairs": [
+   {
+    "id": "stairs-west",
+    "cells": [
+     [
+      3,
+      4
+     ],
+     [
+      3,
+      3
+     ]
+    ],
+    "direction": "descend"
+   },
+   {
+    "id": "stairs-east",
+    "cells": [
+     [
+      10,
+      4
+     ],
+     [
+      10,
+      3
+     ]
+    ],
+    "direction": "ascend"
+   }
+  ],
+  "tokens": [
+   {
+    "id": "bbeg",
+    "label": "Ashen Lord",
+    "x": 325,
+    "y": 175,
+    "faction": "hostile",
+    "decoy_hp": true
+   },
+   {
+    "id": "sk1",
+    "label": "Skeleton",
+    "x": 275,
+    "y": 225,
+    "faction": "hostile"
+   },
+   {
+    "id": "sk2",
+    "label": "Skeleton",
+    "x": 425,
+    "y": 175,
+    "faction": "hostile"
+   },
+   {
+    "id": "sk3",
+    "label": "Skeleton",
+    "x": 275,
+    "y": 325,
+    "faction": "hostile"
+   },
+   {
+    "id": "paladin",
+    "label": "Paladin",
+    "x": 325,
+    "y": 275,
+    "faction": "party",
+    "conditions": [
+     "concentrating"
+    ]
+   },
+   {
+    "id": "rogue",
+    "label": "Rogue",
+    "x": 225,
+    "y": 375,
+    "faction": "party"
+   }
+  ],
+  "exits": [
+   {
+    "from": [
+     8,
+     7
+    ],
+    "to_room": "ossuary-west",
+    "label": "West Ossuary"
+   },
+   {
+    "from": [
+     6,
+     0
+    ],
+    "to_room": "south-hall",
+    "label": "South Hall"
+   },
+   {
+    "from": [
+     10,
+     2
+    ],
+    "to_room": "east-vault",
+    "label": "East Vault"
+   }
+  ],
+  "shale_note": "crypt-f2.md#^room-4b"
+ }
+}
