@@ -74,6 +74,8 @@ pub fn mode_keys(
     mut preview: ResMut<MovePreview>,
     mut flag: ResMut<PreviewChanged>,
     keys: Res<ButtonInput<KeyCode>>,
+    // The ? cheat sheet owns Escape with top priority.
+    cheat: Res<crate::chrome::CheatSheet>,
 ) {
     if keys.just_pressed(KeyCode::Tab) && *mode != InputMode::Draft {
         // In Draft, Tab belongs to the portal brush (cycles the
@@ -87,7 +89,11 @@ pub fn mode_keys(
     if keys.just_pressed(KeyCode::KeyB) && *mode != InputMode::Draft {
         *mode = InputMode::Draft;
     }
-    if keys.just_pressed(KeyCode::Escape) && *mode != InputMode::Draft && selection.token.is_some() {
+    if keys.just_pressed(KeyCode::Escape)
+        && *mode != InputMode::Draft
+        && !cheat.0
+        && selection.token.is_some()
+    {
         clear_selection(&mut selection, &mut preview, &mut flag);
     }
 }

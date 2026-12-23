@@ -520,6 +520,9 @@ pub fn draft_input(
     mut draft: ResMut<DraftState>,
     mut map: ResMut<TableMap>,
     mut changed: ResMut<DraftChanged>,
+    // The ? cheat sheet owns Escape with top priority: while it is
+    // open, Esc closes the help instead of leaving Draft.
+    cheat: Res<crate::chrome::CheatSheet>,
 ) {
     if *mode != InputMode::Draft {
         return;
@@ -631,7 +634,7 @@ pub fn draft_input(
         fold_into_table(&mut map, &mut draft);
         changed.0 = true;
     }
-    if keys.just_pressed(KeyCode::Escape) {
+    if keys.just_pressed(KeyCode::Escape) && !cheat.0 {
         *mode = InputMode::Table;
         draft.drag = None;
         draft.poly.clear();

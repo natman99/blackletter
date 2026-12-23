@@ -742,19 +742,27 @@ pub struct InspectorLine(pub &'static str);
 #[derive(Resource, Default)]
 pub struct CheatSheet(pub bool);
 
-/// `?` (Shift+/) toggles the overlay; Escape closes it.
+/// `?` (Shift+/) toggles the overlay; Escape closes it. The
+/// overlay owns Escape with top priority: while it is open the key
+/// is consumed here (reset), and every other Escape handler gates
+/// on `!CheatSheet` — otherwise Draft mode's Escape (back to Table)
+/// fires first and the help stays up.
 pub fn cheat_key(
-    keys: Res<ButtonInput<KeyCode>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
     modifiers: Res<ButtonInput<KeyCode>>,
     mut open: ResMut<CheatSheet>,
 ) {
     let shift = modifiers.pressed(KeyCode::ShiftLeft) || modifiers.pressed(KeyCode::ShiftRight);
-    let question = keys.just_pressed(KeyCode::Slash) && shift;
-    if question {
+    if keys.just_pressed(KeyCode::Slash) && shift {
         open.0 = !open.0;
     }
-    if keys.just_pressed(KeyCode::Escape) {
+    if open.0 && keys.just_pressed(KeyCode::Escape) {
         open.0 = false;
+        // Consume: the other Escape handlers gate on cheat.0, but
+        // they may run after this one clears it — resetting the key
+        // keeps a single press from closing the help AND exiting
+        // Draft/deselecting in the same frame.
+        keys.reset(KeyCode::Escape);
     }
 }
 

@@ -71,11 +71,16 @@ pub fn reaction_menu_key(
     keys: Res<ButtonInput<KeyCode>>,
     selection: Res<crate::input::Selection>,
     mut menu: ResMut<ReactionMenu>,
+    // The ? cheat sheet owns Escape with top priority.
+    cheat: Res<crate::chrome::CheatSheet>,
 ) {
     if *mode != InputMode::Table {
         return;
     }
-    if keys.just_pressed(KeyCode::Escape) {
+    // The ? cheat sheet owns Escape with top priority (cheat_key
+    // also resets the key for later-scheduled systems; the gate
+    // covers the earlier-scheduled case).
+    if keys.just_pressed(KeyCode::Escape) && !cheat.0 {
         menu.0 = false;
     }
     if keys.just_pressed(KeyCode::KeyX) && selection.token.is_some() {
