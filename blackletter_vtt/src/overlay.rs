@@ -72,6 +72,68 @@ pub fn draw_selection(
 }
 
 
+/// Marks the turn-start anchor pip (rebuilt when the anchor moves).
+#[derive(Component)]
+pub struct TurnAnchorPip;
+
+/// The turn-start anchor (todo 2026-12-23: "on a token's turn, show
+/// its starting position and absolute distance from that"). A hollow
+/// ghost pip (bg-cased `text`-colored ring, smaller than the token)
+/// at the cell the selected token occupied when it was selected —
+/// the "it started here" mark for revisions and corrections. The
+/// absolute distance number rides the readout pill (`readout_pill`).
+/// DM-side only: like the selection ring, it is cockpit state.
+pub fn draw_turn_anchor(
+    selection: Res<Selection>,
+    mut last: Local<Option<(blackletter_protocol::ids::TokenId, blackletter_table::grid::Pos)>>,
+    theme: Res<ActiveTheme>,
+    mut commands: Commands,
+) {
+    let anchor = selection
+        .token
+        .and_then(|t| selection.turn_start.filter(|(id, _)| *id == t));
+    if *last == anchor && !theme.is_changed() {
+        return;
+    }
+    *last = anchor;
+    commands.despawn_all::<With<TurnAnchorPip>>();
+    let Some((_, pos)) = anchor else { return };
+    let p = &theme.palette;
+    let size = Vec2::splat(CELL_PX * 0.45);
+    let mut ghost = col(p.text);
+    ghost.set_alpha(0.35);
+    commands.spawn((
+        cased_quad(size, ghost, col(p.bg)),
+        Transform::from_translation(crate::mirror::cell_to_world(pos) + Vec3::Z * 0.4),
+        TurnAnchorPip,
+        crate::DM_LAYER,
+    ));
+}
+
+/// The pill's text as colored runs (0.20: multi-colored text is
+/// sibling `Text` nodes, not sections inside one). `sections`
+/// carries the amber-flagged fragments of `label`; the rest renders
+/// in `text`. Returns spawn-ready child bundles.
+fn pill_runs(label: &str, sections: &[(String, bool)], p: &blackletter_theme::Palette) -> Vec<(String, Color)> {
+    let mut runs: Vec<(String, bool)> = Vec::new();
+    let mut rest = label;
+    for (frag, amber) in sections {
+        if let Some(idx) = rest.find(frag.as_str()) {
+            if idx > 0 {
+                runs.push((rest[..idx].to_string(), false));
+            }
+            runs.push((frag.clone(), *amber));
+            rest = &rest[idx + frag.len()..];
+        }
+    }
+    if !rest.is_empty() {
+        runs.push((rest.to_string(), false));
+    }
+    runs.into_iter()
+        .map(|(t, amber)| (t, col(if amber { p.warning } else { p.text })))
+        .collect()
+}
+
 /// Marks a readout pill UI root, bound to its window + camera.
 #[derive(Component)]
 pub struct ReadoutPill {
@@ -108,11 +170,13 @@ pub fn readout_pill(
     selection: Res<Selection>,
     tokens: Query<(&TokenView, &Transform)>,
     fog: Res<crate::fog::FogState>,
+    map: Res<crate::mapload::TableMap>,
     theme: Res<ActiveTheme>,
+    cfg: Res<crate::config::TableConfig>,
     table_cams: Res<TableCameras>,
     mut commands: Commands,
     mut pills: Query<(Entity, &ReadoutPill, &mut Node)>,
-    mut texts: Query<&mut Text, With<ReadoutText>>,
+    texts: Query<(), With<ReadoutText>>,
     pill_children: Query<&Children, With<ReadoutPill>>,
     // (window entity, label) last shown, per pill slot.
     mut shown: Local<HashMap<Entity, (String, Entity)>>,
@@ -147,7 +211,12 @@ pub fn readout_pill(
             ortho.scale,
         );
 
+        // Sections, not one flat string: the range readout turns
+        // `warning` amber when line of sight is broken (soft
+        // warning, never a lock — plan's UX invariant). The change
+        // key is the concatenated text plus the amber flag.
         let mut label = String::new();
+        let mut sections: Vec<(String, bool)> = Vec::new();
         if is_dm {
             label.push_str(&format!("{}, {}", cell.0, cell.1));
             if preview.path.len() > 1 {
@@ -158,13 +227,66 @@ pub fn readout_pill(
                     if over { "!" } else { "" }
                 ));
             }
-            if let Some(sel) = selection.token {
-                if let Some((view, _)) = tokens.iter().find(|(v, _)| v.id == sel) {
-                    label.push_str(&format!(
-                        " \u{b7} {} {}/{}",
-                        view.label, view.hp_current, view.hp_max
-                    ));
+            // Absolute straight-line distance from the selected
+            // token to the cursor (todo 2026-12-23: "absolute
+            // distance number for measuring spells"): the grid
+            // distance under the configured diagonal mode — the
+            // same counting rule the SRD uses for range. Terrain
+            // ignored: range is geometry, not movement.
+            //
+            // LoS gate (user 2026-12-23): the number turns amber
+            // when a wall breaks the straight line — the range is
+            // known but suspect. Soft warning only: no hard block,
+            // per the plan's "soft warnings, never hard locks".
+            if let Some(sel) = selection.token
+                && let Some((view, t)) =
+                    tokens.iter().find(|(v, _)| v.id == sel)
+            {
+                let from = crate::mirror::world_to_cell(t.translation);
+                let ft = blackletter_table::grid::grid_distance(
+                    cfg.diagonals,
+                    from,
+                    cell,
+                );
+                let blocked = !blackletter_table::grid::line_of_sight(
+                    // Walls block sight; cells outside the map are
+                    // transparent (same convention as the
+                    // pathfinder's missing-cell handling).
+                    |p| !map.cells.get(&p).is_some_and(|c| c.blocked),
+                    from,
+                    cell,
+                );
+                let txt = format!(" \u{b7} {} {} ft{}", view.label, ft, if blocked { " (no LoS)" } else { "" });
+                label.push_str(&txt);
+                if blocked {
+                    sections.push((txt, true));
                 }
+            }
+            // Turn travel: absolute distance from the turn-start
+            // anchor to the token's CURRENT cell (the pip on the
+            // board marks where it began).
+            if let Some((id, start)) = selection.turn_start
+                && selection.token == Some(id)
+                && let Some((_, t)) =
+                    tokens.iter().find(|(v, _)| v.id == id)
+            {
+                let now = crate::mirror::world_to_cell(t.translation);
+                if now != start {
+                    let ft = blackletter_table::grid::grid_distance(
+                        cfg.diagonals,
+                        start,
+                        now,
+                    );
+                    label.push_str(&format!(" \u{b7} turn {} ft", ft));
+                }
+            }
+            if let Some(sel) = selection.token
+                && let Some((view, _)) = tokens.iter().find(|(v, _)| v.id == sel)
+            {
+                label.push_str(&format!(
+                    " \u{b7} {} {}/{}",
+                    view.label, view.hp_current, view.hp_max
+                ));
             }
         } else {
             // Player infosec: coords only over explored cells; no
@@ -193,14 +315,25 @@ pub fn readout_pill(
                 commands.entity(e).despawn();
                 shown.remove(&win);
             } else if stale {
-                // The Text node is a CHILD of the pill root: walk
-                // the children to find it.
+                // Rebuild the pill's text runs: despawn the old
+                // Text children, spawn the new runs (0.20 colors
+                // per Text node, so an amber LoS warning is its own
+                // sibling run).
                 if let Ok(children) = pill_children.get(e) {
                     for child in children.iter() {
-                        if let Ok(mut t) = texts.get_mut(child) {
-                            *t = Text::new(label.clone());
+                        if texts.get(child).is_ok() {
+                            commands.entity(child).despawn();
                         }
                     }
+                }
+                for (txt, color) in pill_runs(&label, &sections, p) {
+                    commands.spawn((
+                        Text::new(txt),
+                        TextFont { font_size: FontSize::Px(12.0), ..default() },
+                        TextColor(color),
+                        ReadoutText,
+                        ChildOf(e),
+                    ));
                 }
                 shown.insert(win, (label, e));
             }
@@ -224,14 +357,17 @@ pub fn readout_pill(
                 UiTargetCamera(cam),
                 ReadoutPill { window: win },
                 bevy::picking::Pickable::IGNORE,
-                children![(
-                    Text::new(label.clone()),
-                    TextFont { font_size: FontSize::Px(12.0), ..default() },
-                    TextColor(col(p.text)),
-                    ReadoutText,
-                )],
             ))
             .id();
+        for (txt, color) in pill_runs(&label, &sections, p) {
+            commands.spawn((
+                Text::new(txt),
+                TextFont { font_size: FontSize::Px(12.0), ..default() },
+                TextColor(color),
+                ReadoutText,
+                ChildOf(e),
+            ));
+        }
         shown.insert(win, (label, e));
     }
 }

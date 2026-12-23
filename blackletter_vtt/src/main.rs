@@ -178,6 +178,7 @@ fn main() {
                 (
                     input::mode_keys,
                     input::mode_switch_cleanup,
+                    input::turn_anchor,
                     draft::draft_input,
                     draft::draw_draft_ghost,
                     draft::sync_draft_texture,
@@ -191,6 +192,7 @@ fn main() {
                     input::click_actions,
                     input::draw_preview,
                     overlay::draw_selection,
+                    overlay::draw_turn_anchor,
                     overlay::readout_pill,
                     fog::reveal_keys,
                     fog::sight_toggle_key,

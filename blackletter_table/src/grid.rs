@@ -108,9 +108,143 @@ pub fn step_cost(mode: DiagonalMode, from: Pos, to: Pos, from_cell: &Cell, cell:
     terrain + climb
 }
 
+/// Straight-line distance in feet between two cells under `mode` —
+/// the spell-range / "absolute distance" measure. Same per-step
+/// convention as `step_cost` (terrain and Δz excluded: range is
+/// geometry, not movement), counted along the cheapest step chain,
+/// which on an open grid is the closed form below. This is the
+/// DMG-2014 counting rule ("count each square as 5 feet...
+/// every other diagonal counts as 10 feet") generalized to the
+/// three configured modes.
+#[must_use]
+pub fn grid_distance(mode: DiagonalMode, a: Pos, b: Pos) -> u32 {
+    let dx = (a.0 - b.0).abs();
+    let dy = (a.1 - b.1).abs();
+    let (diag, straight) = ((dx.min(dy)) as u32, (dx.max(dy) - dx.min(dy)) as u32);
+    match mode {
+        DiagonalMode::FiveFiveFive => (diag + straight) * 5,
+        DiagonalMode::FiveTenFive => diag * 10 + straight * 5,
+        // Matches step_cost's per-diagonal charge (8 ft), so a
+        // range readout and the A* that reaches the same cell
+        // never disagree on an open field.
+        DiagonalMode::Euclidean => diag * 8 + straight * 5,
+    }
+}
+
+/// Cell-center line of sight over a transparency predicate
+/// (`transparent(Pos) -> bool`; the caller decides what blocks:
+/// walls, closed doors, out-of-bounds). A supercover line walk:
+/// every cell the a->b center segment touches is checked, INCLUDING
+/// the pair of orthogonals at each diagonal crossing — so sight
+/// cannot squeeze through wall diagonals, matching the pathfinder's
+/// no-corner-cutting policy. Endpoints are exempt (a token sees out
+/// of its own walled cell). Pure geometry: the plan's cover
+/// raycasts (Phase 1 spec) build on this same walk.
+#[must_use]
+pub fn line_of_sight(transparent: impl Fn(Pos) -> bool, a: Pos, b: Pos) -> bool {
+    if a == b {
+        return true;
+    }
+    let (x0, y0) = (a.0, a.1);
+    let (x1, y1) = (b.0, b.1);
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let sx = if dx < 0 { -1 } else { 1 };
+    let sy = if dy < 0 { -1 } else { 1 };
+    let (adx, ady) = (dx.abs(), dy.abs());
+    // Bresenham decision variable (supercover form: <= not < keeps
+    // exact diagonal hits on the diagonal step).
+    let mut err = adx - ady;
+    let mut x = x0;
+    let mut y = y0;
+    loop {
+        let e2 = 2 * err;
+        let mut step_x = false;
+        let mut step_y = false;
+        if e2 >= 0 {
+            err -= ady;
+            step_x = true;
+        }
+        if e2 <= 0 {
+            err += adx;
+            step_y = true;
+        }
+        if step_x && step_y {
+            // Diagonal crossing: supercover also checks the two
+            // orthogonals flanking the corner.
+            if !transparent(Pos(x + sx, y)) || !transparent(Pos(x, y + sy)) {
+                return false;
+            }
+        }
+        if step_x {
+            x += sx;
+        }
+        if step_y {
+            y += sy;
+        }
+        if (x, y) == (x1, y1) {
+            return true;
+        }
+        if !transparent(Pos(x, y)) {
+            return false;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_of_sight_open_field() {
+        let open = |_| true;
+        assert!(line_of_sight(open, Pos(0, 0), Pos(0, 0)));
+        assert!(line_of_sight(open, Pos(0, 0), Pos(7, -3)));
+        assert!(line_of_sight(open, Pos(-4, 4), Pos(4, -4)));
+    }
+
+    #[test]
+    fn line_of_sight_blocked_by_a_wall() {
+        let wall_at_x1 = |p: Pos| p.0 != 1;
+        assert!(!line_of_sight(wall_at_x1, Pos(0, 0), Pos(3, 0)));
+        // Diagonal across a single wall cell also clips x=1.
+        assert!(!line_of_sight(wall_at_x1, Pos(0, 0), Pos(3, 3)));
+        // A wall BEHIND the ray changes nothing.
+        assert!(line_of_sight(|p: Pos| p.0 != -1, Pos(0, 0), Pos(3, 0)));
+    }
+
+    #[test]
+    fn line_of_sight_endpoints_are_exempt() {
+        // A token inside a wall cell still sees out (endpoints are
+        // never self-blocked).
+        let wall_at_ends = |p: Pos| p != Pos(0, 0) && p != Pos(3, 0);
+        assert!(line_of_sight(wall_at_ends, Pos(0, 0), Pos(3, 0)));
+    }
+
+    #[test]
+    fn line_of_sight_no_corner_squeeze() {
+        // Diagonal between two diagonally-touching walls: the
+        // supercover corner check must block, matching the
+        // pathfinder's no-corner-cutting policy.
+        let walls = |p: Pos| !(p == Pos(1, 0) || p == Pos(0, 1));
+        assert!(!line_of_sight(walls, Pos(0, 0), Pos(1, 1)));
+    }
+
+    #[test]
+    fn grid_distance_matches_the_counting_rules() {
+        // 5-10-5 (DMG 2014): 3 diagonal + 2 straight = 3*10 + 2*5.
+        let d = grid_distance(DiagonalMode::FiveTenFive, Pos(0, 0), Pos(5, 3));
+        assert_eq!(d, 40);
+        // Pure orthogonal and pure diagonal sanity.
+        assert_eq!(grid_distance(DiagonalMode::FiveTenFive, Pos(0, 0), Pos(4, 0)), 20);
+        assert_eq!(grid_distance(DiagonalMode::FiveTenFive, Pos(0, 0), Pos(3, 3)), 30);
+        assert_eq!(grid_distance(DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(3, 3)), 15);
+        assert_eq!(grid_distance(DiagonalMode::Euclidean, Pos(0, 0), Pos(3, 3)), 24);
+        // Self-distance is zero in every mode.
+        for m in [DiagonalMode::FiveFiveFive, DiagonalMode::FiveTenFive, DiagonalMode::Euclidean] {
+            assert_eq!(grid_distance(m, Pos(7, -2), Pos(7, -2)), 0);
+        }
+    }
 
     #[test]
     fn difficult_terrain_doubles_and_never_stacks() {

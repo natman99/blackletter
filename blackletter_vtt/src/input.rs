@@ -36,6 +36,13 @@ pub enum InputMode {
 #[derive(Resource, Default)]
 pub struct Selection {
     pub token: Option<TokenId>,
+    /// Where the selected token stood when the selection was made:
+    /// the turn-start anchor. The overlay draws a ghost pip there
+    /// and the pill shows the absolute distance from it, so a DM
+    /// mid-turn can see (and undo) exactly how far the token has
+    /// traveled this turn. `turn_anchor` maintains it; selection
+    /// sites only set `token`.
+    pub turn_start: Option<(TokenId, Pos)>,
 }
 
 /// The live move preview: path cells + total cost, recomputed on
@@ -94,6 +101,7 @@ fn clear_selection(
     flag: &mut PreviewChanged,
 ) {
     selection.token = None;
+    selection.turn_start = None;
     preview.path.clear();
     preview.cost_ft = 0;
     preview.difficult.clear();
@@ -248,6 +256,30 @@ pub fn hover_preview(
     }
 }
 
+/// Record the turn-start anchor when the selection changes: the
+/// token's cell at the moment it becomes selected. Runs before
+/// hover_preview/draw_preview so the overlay and pill see the
+/// anchor the same frame the selection lands.
+pub fn turn_anchor(
+    mut selection: ResMut<Selection>,
+    mut last: Local<Option<TokenId>>,
+    tokens: Query<(&crate::mirror::TokenView, &Transform)>,
+) {
+    if *last == selection.token {
+        return;
+    }
+    *last = selection.token;
+    // ResMut + a Local change key (a Res AND a ResMut of the same
+    // resource in one system panics the scheduler).
+    let anchor = selection.token.and_then(|sel| {
+        tokens
+            .iter()
+            .find(|(v, _)| v.id == sel)
+            .map(|(_, t)| (sel, crate::mirror::world_to_cell(t.translation)))
+    });
+    selection.turn_start = anchor;
+}
+
 /// Click: on a token -> select it; on the ground with a selection ->
 /// commit the previewed move as a MoveToken command through the
 /// actor (which re-validates and broadcasts TokenMoved).
@@ -363,6 +395,7 @@ pub fn click_actions(
     // *changes*, so after a commit the old path quads sat on the
     // board until the cursor moved to a new cell.
     selection.token = None;
+    selection.turn_start = None;
     preview.path.clear();
     preview.cost_ft = 0;
     flag.0 = true;
