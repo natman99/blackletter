@@ -1557,15 +1557,26 @@ pub fn sync_inspector(
         .iter()
         .map(|v| format!("{}{}{:?}", v.label, v.hp_current, v.decoy_hp))
         .collect();
+    // The LAST ROLL row reads the newest card, so the card must be
+    // in the signature — a new roll changes nothing else (the bug:
+    // rolling left the row showing the previous roll). The card's
+    // spec_op is its identity, so a reroll of the same spec counts
+    // as a change too.
+    let roll_sig = mirror
+        .cards
+        .last()
+        .map(|c| format!("{:?}", c.spec_op))
+        .unwrap_or_default();
     let sig = format!(
-        "{}|{}|{}|{}|{:?}|{:?}|{}",
+        "{}|{}|{}|{}|{:?}|{:?}|{}|{}",
         map.cells_x,
         map.cells_y,
         map.format.unwrap_or("sketch"),
         fog.fogged.iter().filter(|f| !**f).count(),
         selection.token,
         *view_as,
-        token_sig.join(",")
+        token_sig.join(","),
+        roll_sig,
     );
     if sig == *last {
         return;

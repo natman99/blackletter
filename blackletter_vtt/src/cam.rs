@@ -72,6 +72,8 @@ pub fn camera_input(
     cams: Res<crate::chrome::TableCameras>,
     live: Query<(), With<Camera>>,
     player_windows: Query<&Window, With<crate::PlayerWindow>>,
+    dm_windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    log_open: Res<crate::log::LogOpen>,
     dm: ResMut<DmCamera>,
     table: ResMut<TableCamera>,
 ) {
@@ -88,10 +90,20 @@ pub fn camera_input(
     let table = table.into_inner();
     // Draft mode owns a/d (and c/r as brushes): WASD pan is off.
     let wasd = *mode != crate::input::InputMode::Draft;
+    // The table log floats over the table interior, so the chrome
+    // band guard does not cover it: wheel over the open panel
+    // belongs to the panel's ScrollArea, not the camera. The events
+    // are still read (a MessageReader left unread would replay the
+    // wheel into the camera on the next frame the cursor leaves).
+    let over_log = log_open.0
+        && dm_windows.single().ok().is_some_and(|w| {
+            w.cursor_position()
+                .is_some_and(|c| crate::log::cursor_in_panel(c, w.size()))
+        });
     if player_focused || !dm_alive {
-        drive_view(&mut table.center, &mut table.zoom, &keys, &mut wheels_ev, time.delta_secs(), wasd);
+        drive_view(&mut table.center, &mut table.zoom, &keys, &mut wheels_ev, time.delta_secs(), wasd, over_log);
     } else {
-        drive_view(&mut dm.center, &mut dm.zoom, &keys, &mut wheels_ev, time.delta_secs(), wasd);
+        drive_view(&mut dm.center, &mut dm.zoom, &keys, &mut wheels_ev, time.delta_secs(), wasd, over_log);
     }
 }
 
@@ -106,8 +118,14 @@ fn drive_view(
     wheels_ev: &mut MessageReader<MouseWheel>,
     dt: f32,
     wasd: bool,
+    over_log: bool,
 ) {
+    // over_log: the wheel belongs to the log's ScrollArea — read
+    // (and discard) the events so they cannot replay later.
     for ev in wheels_ev.read() {
+        if over_log {
+            continue;
+        }
         let factor = (-ev.y * 0.001).exp2();
         *zoom = (*zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
     }

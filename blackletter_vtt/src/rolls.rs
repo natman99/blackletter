@@ -71,11 +71,12 @@ pub struct ReactionMenu(pub bool);
 #[derive(Resource, Default)]
 pub struct ReactionTarget(pub Option<OpId>);
 
-/// `x` (Table mode, token selected): toggle the reaction menu.
+/// `x` (Table mode): toggle the reaction menu (answers the newest
+/// roll; the payer follows the card's roller, so no selection is
+/// required).
 pub fn reaction_menu_key(
     mode: Res<InputMode>,
     keys: Res<ButtonInput<KeyCode>>,
-    selection: Res<crate::input::Selection>,
     mut menu: ResMut<ReactionMenu>,
     mut target: ResMut<ReactionTarget>,
     // The ? cheat sheet owns Escape with top priority.
@@ -90,9 +91,10 @@ pub fn reaction_menu_key(
     if keys.just_pressed(KeyCode::Escape) && !cheat.0 {
         menu.0 = false;
     }
-    if keys.just_pressed(KeyCode::KeyX) && selection.token.is_some() {
+    if keys.just_pressed(KeyCode::KeyX) {
         // The `x` shortcut answers the NEWEST card; a log-row click
-        // sets a specific target instead.
+        // sets a specific target instead. No token selection is
+        // required: the payer follows the card's roller.
         target.0 = None;
         menu.0 = !menu.0;
     }
@@ -172,14 +174,15 @@ pub fn reaction_menu(
     for e in toasts.iter() {
         commands.entity(e).despawn();
     }
-    if !menu.0 || selection.token.is_none() {
+    if !menu.0 {
         slots.0 = Vec::new();
         return;
     }
     let p = &theme.palette;
-    let payer = selection
-        .token
-        .and_then(|id| tokens.iter().find(|v| v.id == id))
+    // The menu names its payer: whoever made the targeted roll.
+    let payer = card
+        .as_ref()
+        .and_then(|c| tokens.iter().find(|v| v.id == c.spec.token))
         .map(|v| v.instance_label.clone())
         .unwrap_or_else(|| "?".into());
     let reactions: Vec<_> = corpus
@@ -341,7 +344,6 @@ pub fn reaction_slot_keys(
     mut menu: ResMut<ReactionMenu>,
     target: Res<ReactionTarget>,
     slots: Res<ReactionSlots>,
-    selection: Res<crate::input::Selection>,
     mirror: Res<ZoneMirror>,
     tokens: Query<&crate::mirror::TokenView>,
     mut log: ResMut<crate::log::TableLog>,
@@ -369,19 +371,24 @@ pub fn reaction_slot_keys(
         return;
     };
     let Some(slug) = slots.0.get(slot).cloned() else { return };
-    let (Some(token), Some(card)) = (
-        selection.token,
-        target_card(&mirror, target.0),
-    ) else {
-        return;
-    };
+    let Some(card) = target_card(&mirror, target.0) else { return };
+    // The payer is the ROLLER of the targeted card, not the current
+    // selection (the user: "I don't want to react selected onto a
+    // token, I want to just target a roll"). A reaction answers a
+    // roll; who pays follows from whose roll it was.
+    let token = card.spec.token;
     let op_id = OpId::new_v4();
     // The log keeps the reaction→roll linkage the wire bodies don't
     // carry: register the intent, it confirms on the Applied ack.
     log.pending(
         crate::log::LogKind::Reaction,
-        tokens.iter().find(|v| v.id == token).map(|v| v.instance_label.clone()),
-        format!("reaction: {slug} \u{b7} vs {}", card.spec.label),
+        tokens.iter().find(|v| v.id == token)
+            .map(|v| crate::log::LogSegment::token(token, &v.instance_label)),
+        vec![
+            crate::log::LogSegment::text("reaction: "),
+            crate::log::LogSegment::spell(&slug, &slug),
+            crate::log::LogSegment::text(format!(" \u{b7} vs {}", card.spec.label)),
+        ],
         op_id,
         Some(card.spec_op),
     );
@@ -407,7 +414,6 @@ pub fn reaction_slot_keys(
 pub fn on_reaction_button(
     ev: On<bevy::ui_widgets::Activate>,
     buttons: Query<&ReactionButton>,
-    selection: Res<crate::input::Selection>,
     mirror: Res<ZoneMirror>,
     target: Res<ReactionTarget>,
     tokens: Query<&crate::mirror::TokenView>,
@@ -416,15 +422,20 @@ pub fn on_reaction_button(
     mut menu: ResMut<ReactionMenu>,
 ) {
     let Ok(rb) = buttons.get(ev.entity) else { return };
-    let (Some(token), Some(card)) = (selection.token, target_card(&mirror, target.0)) else {
-        return;
-    };
+    let Some(card) = target_card(&mirror, target.0) else { return };
+    // Payer = the roller of the targeted card (see the slot path).
+    let token = card.spec.token;
     info!("reaction {} against card {}", rb.0, card.spec_op);
     let op_id = OpId::new_v4();
     log.pending(
         crate::log::LogKind::Reaction,
-        tokens.iter().find(|v| v.id == token).map(|v| v.instance_label.clone()),
-        format!("reaction: {} \u{b7} vs {}", rb.0, card.spec.label),
+        tokens.iter().find(|v| v.id == token)
+            .map(|v| crate::log::LogSegment::token(token, &v.instance_label)),
+        vec![
+            crate::log::LogSegment::text("reaction: "),
+            crate::log::LogSegment::spell(&rb.0, &rb.0),
+            crate::log::LogSegment::text(format!(" \u{b7} vs {}", card.spec.label)),
+        ],
         op_id,
         Some(card.spec_op),
     );

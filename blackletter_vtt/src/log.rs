@@ -15,7 +15,14 @@
 //!   slug never crosses back). A pending row confirms on the
 //!   matching `Applied { op_id }` body.
 //!
-//! The entries are the substrate for the undo/redo path: every
+//! Entries are *segment lists*, not flat strings: every named
+//! entity (token, spell, later item/creature) is its own segment
+//! with an id. That is the substrate for the entity-click system
+//! (click a name to inspect it) and the future token-icon pass —
+//! the renderer colors entity segments and routes their clicks by
+//! kind, and an icon slot is just another segment kind.
+//!
+//! The entries are also the substrate for the undo/redo path: every
 //! entry carries the `op_id` that caused it (and `Undone` strikes
 //! the entry an undo reverted).
 
@@ -23,7 +30,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bevy::prelude::*;
 
-use blackletter_protocol::ids::OpId;
+use blackletter_protocol::ids::{OpId, TokenId};
 use blackletter_protocol::messages::MessageBody;
 
 use crate::session::SessionOut;
@@ -46,6 +53,55 @@ pub enum LogKind {
     Other,
 }
 
+/// The kind of a named entity inside a log segment. The click
+/// router dispatches on this; icons (later) key off it too.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code, reason = "Creature/Item are reserved for the item + creature click pass")]
+pub enum EntityKind {
+    Token,
+    Spell,
+    /// Reserved for the item/creature pass: corpus monster rows and
+    /// inventory items land here.
+    Creature,
+    Item,
+}
+
+/// One renderable piece of an entry's text. `Entity` segments are
+/// clickable (and later icon-bearing); `Text` is prose.
+#[derive(Clone, Debug)]
+pub enum LogSegment {
+    Text(String),
+    Entity {
+        kind: EntityKind,
+        /// Token id or corpus slug — whatever the kind names.
+        id: String,
+        label: String,
+    },
+}
+
+impl LogSegment {
+    #[must_use]
+    pub fn text(s: impl Into<String>) -> Self {
+        LogSegment::Text(s.into())
+    }
+    #[must_use]
+    pub fn token(id: TokenId, label: &str) -> Self {
+        LogSegment::Entity {
+            kind: EntityKind::Token,
+            id: id.to_string(),
+            label: label.to_string(),
+        }
+    }
+    #[must_use]
+    pub fn spell(slug: &str, label: &str) -> Self {
+        LogSegment::Entity {
+            kind: EntityKind::Spell,
+            id: slug.to_string(),
+            label: label.to_string(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct LogEntry {
     /// Stable id (row identity for click/highlight; not the WAL seq).
@@ -56,14 +112,15 @@ pub struct LogEntry {
     /// is a table record — real time, not the app's frame clock).
     pub at: u64,
     pub kind: LogKind,
-    /// Who acted (token instance label); `None` for table-level
-    /// entries (rounds, rejections).
-    pub actor: Option<String>,
-    pub text: String,
+    /// Who acted, as an entity segment (`None` for table-level
+    /// entries: rounds, rejections, pings).
+    pub actor: Option<LogSegment>,
+    pub segments: Vec<LogSegment>,
     /// The command that produced this entry (undo/redo correlation).
     pub op_id: Option<OpId>,
     /// For reactions: the roll card (`spec_op`) being reacted to —
-    /// the click-to-scroll linkage target.
+    /// the click-to-scroll linkage target. For rolls: the card's
+    /// own spec_op (the reaction targeting key).
     pub target_op: Option<OpId>,
     /// Struck by an `Undo`.
     pub undone: bool,
@@ -80,11 +137,9 @@ pub struct TableLog {
 }
 
 impl TableLog {
-    fn push(&mut self, e: LogEntry) {
+    fn push(&mut self, mut e: LogEntry) {
         self.next_id += 1;
-        let id = self.next_id;
-        let mut e = e;
-        e.id = id;
+        e.id = self.next_id;
         self.entries.push(e);
         if self.entries.len() > LOG_CAP {
             self.entries.remove(0);
@@ -96,8 +151,8 @@ impl TableLog {
     pub fn pending(
         &mut self,
         kind: LogKind,
-        actor: Option<String>,
-        text: String,
+        actor: Option<LogSegment>,
+        segments: Vec<LogSegment>,
         op_id: OpId,
         target_op: Option<OpId>,
     ) {
@@ -107,7 +162,7 @@ impl TableLog {
             at: now_epoch(),
             kind,
             actor,
-            text,
+            segments,
             op_id: Some(op_id),
             target_op,
             undone: false,
@@ -129,18 +184,20 @@ impl TableLog {
             .iter()
             .rev()
             .filter(|e| e.kind == LogKind::Roll && !e.undone)
-            .filter_map(|e| e.target_op.or(e.op_id))
+            .filter_map(|e| e.target_op)
             .take(n)
             .collect()
     }
 
-    /// Find the entry for a roll card (`spec_op`), for click-to-
-    /// highlight from a reaction row.
+    /// Find the newest roll entry for a card (`spec_op`). The
+    /// reroll reuses the target's spec_op, so a reacted roll has
+    /// two entries — the newest is the current truth.
     #[must_use]
     pub fn roll_entry_for(&self, spec_op: OpId) -> Option<&LogEntry> {
-        self.entries.iter().rev().find(|e| {
-            e.kind == LogKind::Roll && e.target_op == Some(spec_op)
-        })
+        self.entries
+            .iter()
+            .rev()
+            .find(|e| e.kind == LogKind::Roll && e.target_op == Some(spec_op))
     }
 }
 
@@ -158,11 +215,14 @@ fn now_epoch() -> u64 {
 pub fn record(
     log: &mut TableLog,
     out: &SessionOut,
-    names: &[(blackletter_protocol::ids::TokenId, String)],
+    names: &[(TokenId, String)],
     zone_labels: &[(blackletter_protocol::ids::ZoneId, String)],
 ) {
-    let name = |id: blackletter_protocol::ids::TokenId| -> Option<String> {
-        names.iter().find(|(t, _)| *t == id).map(|(_, l)| l.clone())
+    let actor = |id: TokenId| -> Option<LogSegment> {
+        names
+            .iter()
+            .find(|(t, _)| *t == id)
+            .map(|(_, l)| LogSegment::token(id, l))
     };
     // Confirm any pending intent this outcome acks.
     for body in &out.bodies {
@@ -175,13 +235,13 @@ pub fn record(
         }
     }
     for body in &out.bodies {
-        let entry = |kind, actor: Option<String>, text: String| LogEntry {
+        let entry = |kind, actor: Option<LogSegment>, segs: Vec<LogSegment>| LogEntry {
             id: 0,
             seq: out.seq,
             at: now_epoch(),
             kind,
             actor,
-            text,
+            segments: segs,
             op_id: None,
             target_op: None,
             undone: false,
@@ -190,8 +250,11 @@ pub fn record(
             MessageBody::TokenMoved { token, from, to } => {
                 log.push(entry(
                     LogKind::Move,
-                    name(*token),
-                    format!("moved ({}, {}) \u{2192} ({}, {})", from.0, from.1, to.0, to.1),
+                    actor(*token),
+                    vec![LogSegment::text(format!(
+                        "moved ({}, {}) \u{2192} ({}, {})",
+                        from.0, from.1, to.0, to.1
+                    ))],
                 ));
             }
             MessageBody::DecoySet { token, decoy } => {
@@ -199,21 +262,32 @@ pub fn record(
                     Some((c, m)) => format!("decoy set {c}/{m}"),
                     None => "decoy cleared".into(),
                 };
-                log.push(entry(LogKind::Decoy, name(*token), what));
+                log.push(entry(LogKind::Decoy, actor(*token), vec![LogSegment::text(what)]));
             }
             MessageBody::TokenLight { token, radii_ft } => {
                 let what = match radii_ft {
                     Some((b, d)) => format!("light {b} ft / {d} ft"),
                     None => "light extinguished".into(),
                 };
-                log.push(entry(LogKind::Light, name(*token), what));
+                log.push(entry(LogKind::Light, actor(*token), vec![LogSegment::text(what)]));
             }
             MessageBody::Pinged { cell } => {
-                log.push(entry(LogKind::Ping, None, format!("pinged ({}, {})", cell.0, cell.1)));
+                log.push(entry(
+                    LogKind::Ping,
+                    None,
+                    vec![LogSegment::text(format!("pinged ({}, {})", cell.0, cell.1))],
+                ));
             }
             MessageBody::ZonePlaced { zone, label, .. } => {
                 let _ = zone;
-                log.push(entry(LogKind::Zone, None, format!("zone placed: {label}")));
+                log.push(entry(
+                    LogKind::Zone,
+                    None,
+                    vec![
+                        LogSegment::text("zone placed: "),
+                        LogSegment::spell(label, label),
+                    ],
+                ));
             }
             MessageBody::ZoneEnded { zone } => {
                 let label = zone_labels
@@ -221,40 +295,51 @@ pub fn record(
                     .find(|(z, _)| *z == *zone)
                     .map(|(_, l)| l.clone())
                     .unwrap_or_else(|| "zone".into());
-                log.push(entry(LogKind::Zone, None, format!("zone ended: {label}")));
+                log.push(entry(
+                    LogKind::Zone,
+                    None,
+                    vec![
+                        LogSegment::text("zone ended: "),
+                        LogSegment::spell(&label, &label),
+                    ],
+                ));
             }
             MessageBody::ConcentrationPrompt { caster, dc } => {
                 log.push(entry(
                     LogKind::Conc,
-                    name(*caster),
-                    format!("concentration DC {dc}"),
+                    actor(*caster),
+                    vec![LogSegment::text(format!("concentration DC {dc}"))],
                 ));
             }
             MessageBody::ConcentrationBroken { caster, zones } => {
                 log.push(entry(
                     LogKind::Conc,
-                    name(*caster),
-                    format!("concentration broken ({} zone(s) down)", zones.len()),
+                    actor(*caster),
+                    vec![LogSegment::text(format!(
+                        "concentration broken ({} zone(s) down)",
+                        zones.len()
+                    ))],
                 ));
             }
             MessageBody::RoundAdvanced { round, expired, .. } => {
                 log.push(entry(
                     LogKind::Round,
                     None,
-                    format!(
+                    vec![LogSegment::text(format!(
                         "round {round}{}",
                         if expired.is_empty() {
                             String::new()
                         } else {
                             format!(" \u{b7} {} expired", expired.len())
                         }
-                    ),
+                    ))],
                 ));
             }
             MessageBody::Roll(card) => {
-                // The roll line: who, what, the total, crit marks.
+                // The roll line: what, the total, crit marks.
                 // `target_op` carries the card's spec_op so reaction
-                // rows can scroll/highlight to it.
+                // rows can scroll/highlight to it (and roll rows are
+                // the reaction entry point).
                 let total = card
                     .total
                     .map(|t| t.to_string())
@@ -269,8 +354,11 @@ pub fn record(
                     seq: out.seq,
                     at: now_epoch(),
                     kind: LogKind::Roll,
-                    actor: name(card.spec.token),
-                    text: format!("{} = {}{}", card.spec.label, total, marks),
+                    actor: actor(card.spec.token),
+                    segments: vec![LogSegment::text(format!(
+                        "{} = {}{}",
+                        card.spec.label, total, marks
+                    ))],
                     op_id: Some(card.spec_op),
                     target_op: Some(card.spec_op),
                     undone: false,
@@ -278,10 +366,14 @@ pub fn record(
             }
             MessageBody::Undone { op_id, token } => {
                 log.mark_undone(*op_id);
-                log.push(entry(LogKind::Undo, name(*token), "undone".into()));
+                log.push(entry(LogKind::Undo, actor(*token), vec![LogSegment::text("undone")]));
             }
             MessageBody::Rejected { kind, reason, .. } => {
-                log.push(entry(LogKind::Rejected, None, format!("rejected ({kind:?}): {reason}")));
+                log.push(entry(
+                    LogKind::Rejected,
+                    None,
+                    vec![LogSegment::text(format!("rejected ({kind:?}): {reason}"))],
+                ));
             }
             // Applied/Welcome/TokenHp/TokenSlots/projections: fold
             // into an Other entry so nothing the actor sends is
@@ -292,7 +384,7 @@ pub fn record(
                 at: now_epoch(),
                 kind: LogKind::Other,
                 actor: None,
-                text: format!("{other:?}"),
+                segments: vec![LogSegment::text(format!("{other:?}"))],
                 op_id: None,
                 target_op: None,
                 undone: false,
@@ -314,6 +406,14 @@ pub struct LogOpen(pub bool);
 #[derive(Resource, Default)]
 pub struct LogHighlight(pub Option<u64>);
 
+/// A jump request: the entry to scroll into view. Consumed by
+/// `sync_log_panel` AFTER the rebuild — the old row entities are
+/// gone by then, so triggering `ScrollIntoView` from the click
+/// handler (the first cut) raced the rebuild and scrolled to a
+/// despawned entity (the "scrolls to the wrong entry" bug).
+#[derive(Resource, Default)]
+pub struct LogJump(pub Option<u64>);
+
 /// `j` (any mode): toggle the log panel.
 pub fn log_key(keys: Res<ButtonInput<KeyCode>>, mut open: ResMut<LogOpen>) {
     if keys.just_pressed(KeyCode::KeyJ) {
@@ -321,26 +421,60 @@ pub fn log_key(keys: Res<ButtonInput<KeyCode>>, mut open: ResMut<LogOpen>) {
     }
 }
 
+/// The panel's rect in window px (bottom-right, above the tray),
+/// for the geometric guards: the camera's wheel zoom and the
+/// table's click handler both need to know the cursor belongs to
+/// the log (the chrome band guard does not cover it — the panel
+/// floats over the table interior).
+#[must_use]
+pub fn panel_rect(window: Vec2) -> (f32, f32, f32, f32) {
+    const W: f32 = 300.0;
+    const H: f32 = 240.0;
+    let right = window.x - 12.0;
+    let bottom = window.y - crate::chrome::TRAY_PX - 10.0;
+    (right - W, bottom - H, right, bottom)
+}
+
+#[must_use]
+pub fn cursor_in_panel(cursor: Vec2, window: Vec2) -> bool {
+    let (x0, y0, x1, y1) = panel_rect(window);
+    cursor.x >= x0 && cursor.x <= x1 && cursor.y >= y0 && cursor.y <= y1
+}
+
 #[derive(Component)]
 pub struct LogPanel;
 
-/// A log row; carries the entry id (click routing) and, for roll
-/// rows, the card's spec_op (reaction targeting).
+/// A log row; carries the entry id (click/highlight routing) and,
+/// for roll rows, the card's spec_op (reaction targeting).
 #[derive(Component)]
 pub struct LogRow {
     pub entry: u64,
     pub roll_op: Option<OpId>,
 }
 
+/// A clickable named-entity segment inside a row (the entity-click
+/// substrate: click a token name to select it, a spell name to
+/// inspect it — the router dispatches on kind).
+#[derive(Component)]
+pub struct LogEntityRef {
+    pub kind: EntityKind,
+    pub id: String,
+    /// The row this segment sits in (reserved: the spell/creature
+    /// inspector pass will want the source entry).
+    #[allow(dead_code, reason = "reserved for the entity-inspector pass")]
+    pub entry: u64,
+}
+
 /// Rebuild the panel when its content or visibility changes. The
-/// change key is (open, entry count, newest seq, highlight, the
-/// reaction window) — rows are static once built, so a rebuild is
-/// the whole list (bounded at LOG_CAP; cheap).
+/// change key is (open, entry count, newest id, newest seq,
+/// highlight, the reaction window) — rows are static once built, so
+/// a rebuild is the whole list (bounded at LOG_CAP; cheap).
 #[allow(clippy::too_many_arguments)]
 pub fn sync_log_panel(
     open: Res<LogOpen>,
     log: Res<TableLog>,
     highlight: Res<LogHighlight>,
+    mut jump: ResMut<LogJump>,
     theme: Res<crate::theme::ActiveTheme>,
     fonts: Res<crate::theme::UiFonts>,
     cams: Res<crate::chrome::TableCameras>,
@@ -385,7 +519,7 @@ pub fn sync_log_panel(
         ))
         .id();
 
-    // Header: caps mono label + count + the hide hint.
+    // Header: caps mono label + the hide hint.
     commands.entity(panel).with_child((
         Node {
             display: Display::Flex,
@@ -435,11 +569,13 @@ pub fn sync_log_panel(
         ))
         .id();
 
+    // entry id -> row entity, for the post-rebuild jump.
+    let mut row_of: std::collections::HashMap<u64, Entity> = default();
+
     for e in &log.entries {
         let pending = e.seq == u64::MAX;
         let is_roll = e.kind == LogKind::Roll;
-        let reactable_row = is_roll
-            && e.target_op.is_some_and(|op| reactable.contains(&op));
+        let reactable_row = is_roll && e.target_op.is_some_and(|op| reactable.contains(&op));
         let highlighted = highlight.0 == Some(e.id);
         let bg = if highlighted {
             p.accent_dim
@@ -448,127 +584,173 @@ pub fn sync_log_panel(
         } else {
             p.surface
         };
-        let body_color = if e.undone || pending {
-            p.text_faint
-        } else if e.kind == LogKind::Rejected {
-            p.danger
-        } else if is_roll {
-            p.text
-        } else {
-            p.text_dim
-        };
         let hh = (e.at / 3600) % 24;
         let mm = (e.at / 60) % 60;
         let ss = e.at % 60;
         let time = format!("{hh:02}:{mm:02}:{ss:02}");
-        let actor = e.actor.clone().unwrap_or_default();
         let react_hint = if reactable_row { " \u{b7} x" } else { "" };
         let strike = if e.undone { "\u{21a9} " } else { "" };
-        let row = commands
-            .spawn((
-                Node {
-                    display: Display::Flex,
-                    flex_direction: FlexDirection::Row,
-                    column_gap: Val::Px(6.0),
-                    padding: UiRect::axes(Val::Px(4.0), Val::Px(2.0)),
-                    ..default()
-                },
-                BackgroundColor(crate::chrome::col(bg)),
-                LogRow { entry: e.id, roll_op: if is_roll { e.target_op } else { None } },
-                // Every row is a button; the click handler decides
-                // what a click means (roll row = react, reaction
-                // row = jump to the roll, others = no-op).
-                bevy::ui_widgets::Button,
-                bevy::ui_widgets::ActivateOnPress,
-                children![
-                    (
-                        Text::new(time),
-                        TextFont {
-                            font: fonts.regular.clone().into(),
-                            font_size: FontSize::Px(10.0),
-                            ..default()
-                        },
-                        TextColor(crate::chrome::col(p.text_faint)),
-                    ),
-                    (
-                        Text::new(if actor.is_empty() { "-".into() } else { actor }),
-                        TextFont {
-                            font: fonts.bold.clone().into(),
-                            font_size: FontSize::Px(10.0),
-                            ..default()
-                        },
-                        TextColor(crate::chrome::col(p.text_dim)),
-                    ),
-                    (
-                        Text::new(format!("{strike}{}{}", e.text, react_hint)),
+
+        // Segment children: prose in the entry's body color, entity
+        // refs in accent (the clickable affordance) with their own
+        // click component. The actor name is an entity segment too.
+        let mut kids: Vec<LogSegment> = Vec::new();
+        if let Some(LogSegment::Entity { id, label, kind }) = e.actor.clone() {
+            kids.push(LogSegment::Entity { id, label, kind });
+            kids.push(LogSegment::text(" \u{b7} "));
+        } else {
+            kids.push(LogSegment::text("- \u{b7} "));
+        }
+        kids.extend(e.segments.clone());
+
+        let mut row = commands.spawn((
+            Node {
+                display: Display::Flex,
+                flex_direction: FlexDirection::Row,
+                column_gap: Val::Px(0.0),
+                align_items: AlignItems::Center,
+                padding: UiRect::axes(Val::Px(4.0), Val::Px(2.0)),
+                ..default()
+            },
+            BackgroundColor(crate::chrome::col(bg)),
+            LogRow { entry: e.id, roll_op: if is_roll { e.target_op } else { None } },
+            // Rows are buttons: roll rows open the reaction menu for
+            // their card, reaction rows jump to the roll they
+            // answered, others no-op (the entity segments inside
+            // handle their own clicks).
+            bevy::ui_widgets::Button,
+            bevy::ui_widgets::ActivateOnPress,
+        ));
+        row.with_child((
+            Text::new(time),
+            TextFont {
+                font: fonts.regular.clone().into(),
+                font_size: FontSize::Px(10.0),
+                ..default()
+            },
+            TextColor(crate::chrome::col(p.text_faint)),
+        ));
+        for seg in kids {
+            match seg {
+                LogSegment::Text(t) => {
+                    let color = if e.undone || pending {
+                        p.text_faint
+                    } else if e.kind == LogKind::Rejected {
+                        p.danger
+                    } else if is_roll {
+                        p.text
+                    } else {
+                        p.text_dim
+                    };
+                    row.with_child((
+                        Text::new(format!("{strike}{t}")),
                         TextFont {
                             font: fonts.regular.clone().into(),
                             font_size: FontSize::Px(11.0),
                             ..default()
                         },
-                        TextColor(crate::chrome::col(body_color)),
-                    ),
-                ],
-            ))
-            .id();
+                        TextColor(crate::chrome::col(color)),
+                    ));
+                }
+                LogSegment::Entity { kind, id, label } => {
+                    row.with_child((
+                        Text::new(label),
+                        TextFont {
+                            font: fonts.bold.clone().into(),
+                            font_size: FontSize::Px(11.0),
+                            ..default()
+                        },
+                        TextColor(crate::chrome::col(p.accent)),
+                        LogEntityRef { kind, id, entry: e.id },
+                    ));
+                }
+            }
+        }
+        if !react_hint.is_empty() {
+            row.with_child((
+                Text::new(react_hint),
+                TextFont {
+                    font: fonts.regular.clone().into(),
+                    font_size: FontSize::Px(11.0),
+                    ..default()
+                },
+                TextColor(crate::chrome::col(p.accent)),
+            ));
+        }
+        let row = row.id();
         commands.entity(body).add_child(row);
+        row_of.insert(e.id, row);
     }
-    // Follow the newest entry (the log reads bottom-up like a
-    // table: newest at the bottom edge).
-    if let Some(last_row) = log.entries.last() {
-        let _ = last_row;
+
+    // Post-rebuild jump: the click handler set LogJump; the fresh
+    // row entity exists now, so ScrollIntoView lands on it.
+    if let Some(entry_id) = jump.0.take() {
+        if let Some(&entity) = row_of.get(&entry_id) {
+            commands.trigger(bevy::ui_widgets::ScrollIntoView { entity });
+        }
     }
 }
 
-/// Click routing. Roll rows open the reaction menu targeted at
-/// that card (only the last 5 rolls are reactable); reaction rows
-/// scroll the log to — and highlight — the roll they answered.
+/// Click routing, two tiers:
+///
+/// * an entity segment (accent text) routes by kind — token names
+///   select the token, spell names are inert until the spell
+///   inspector lands (the dynamic-text system's first hook);
+/// * a row routes by kind — roll rows open the reaction menu
+///   targeted at THAT card (only the last 5 rolls are reactable);
+///   reaction rows request the jump to the roll they answered.
 #[allow(clippy::too_many_arguments)]
 pub fn on_log_row(
     ev: On<bevy::ui_widgets::Activate>,
     rows: Query<&LogRow>,
+    refs: Query<&LogEntityRef>,
     log: Res<TableLog>,
     mut highlight: ResMut<LogHighlight>,
+    mut jump: ResMut<LogJump>,
     mut menu: ResMut<crate::rolls::ReactionMenu>,
     mut target: ResMut<crate::rolls::ReactionTarget>,
-    selection: Res<crate::input::Selection>,
-    row_entities: Query<(Entity, &LogRow), With<bevy::ui_widgets::Button>>,
-    mut commands: Commands,
+    mut selection: ResMut<crate::input::Selection>,
 ) {
+    // Entity segment first: the click lands on the deepest picked
+    // entity, and the segment Text nodes carry LogEntityRef.
+    if let Ok(r) = refs.get(ev.entity) {
+        match r.kind {
+            EntityKind::Token => {
+                if let Ok(id) = r.id.parse::<TokenId>() {
+                    selection.token = Some(id);
+                }
+            }
+            // Spell/creature/item names: inert until their inspector
+            // surfaces land (the dynamic-text pass).
+            _ => {}
+        }
+        return;
+    }
     let Ok(row) = rows.get(ev.entity) else { return };
     if let Some(op) = row.roll_op {
-        // A roll row: open reactions against THIS card (the user's
-        // rule: reactions come from interacting with a roll).
+        // A roll row: open reactions against THIS card.
         if !log.recent_roll_ops(5).contains(&op) {
             return; // outside the reaction window
-        }
-        if selection.token.is_none() {
-            return; // a payer is required (the menu says so)
         }
         target.0 = Some(op);
         menu.0 = true;
         return;
     }
-    // A reaction row: jump to the roll it answered.
+    // A reaction row: jump to the roll it answered (the jump is
+    // consumed by sync_log_panel after the rebuild).
     let Some(entry) = log.entries.iter().find(|e| e.id == row.entry) else {
         return;
     };
     let Some(tgt) = entry.target_op else { return };
     let Some(roll) = log.roll_entry_for(tgt) else { return };
     highlight.0 = Some(roll.id);
-    // Scroll the highlighted row into view.
-    if let Some((entity, _)) = row_entities
-        .iter()
-        .find(|(_, r)| r.entry == roll.id)
-    {
-        commands.trigger(bevy::ui_widgets::ScrollIntoView { entity });
-    }
+    jump.0 = Some(roll.id);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blackletter_protocol::ids::{TokenId, ZoneId};
+    use blackletter_protocol::ids::ZoneId;
     use blackletter_protocol::rolls::{RollCard, RollMethod, RollSpec};
     use blackletter_server::actor::Outcome;
 
@@ -618,7 +800,13 @@ mod tests {
         let mut log = TableLog::default();
         let op = OpId::new_v4();
         let roll_op = OpId::new_v4();
-        log.pending(LogKind::Reaction, Some("P1".into()), "reaction".into(), op, Some(roll_op));
+        log.pending(
+            LogKind::Reaction,
+            None,
+            vec![LogSegment::text("reaction")],
+            op,
+            Some(roll_op),
+        );
         assert_eq!(log.entries[0].seq, u64::MAX, "pending until acked");
         record(
             &mut log,
@@ -634,15 +822,13 @@ mod tests {
         let mut log = TableLog::default();
         let tok = TokenId::new_v4();
         let mv_op = OpId::new_v4();
-        // A move recorded with its op_id (as the actor's bodies do
-        // not carry op ids, seed the entry directly).
         log.push(LogEntry {
             id: 0,
             seq: 1,
             at: 0,
             kind: LogKind::Move,
-            actor: Some("T".into()),
-            text: "moved".into(),
+            actor: None,
+            segments: vec![LogSegment::text("moved")],
             op_id: Some(mv_op),
             target_op: None,
             undone: false,
@@ -681,6 +867,42 @@ mod tests {
             &[],
             &[(z, "Spike Growth".into())],
         );
-        assert_eq!(log.entries[0].text, "zone ended: Spike Growth");
+        let segs = &log.entries[0].segments;
+        assert!(matches!(&segs[1], LogSegment::Entity { kind: EntityKind::Spell, label, .. }
+            if label == "Spike Growth"));
+    }
+
+    #[test]
+    fn rerolled_cards_resolve_to_the_newest_entry() {
+        // The reroll reuses the target's spec_op: two entries share
+        // it, and the jump must land on the newest (current truth).
+        let mut log = TableLog::default();
+        let tok = TokenId::new_v4();
+        let op = OpId::new_v4();
+        record(&mut log, &out(1, vec![roll_body(op, tok, "1d20")]), &[], &[]);
+        record(&mut log, &out(2, vec![roll_body(op, tok, "1d20")]), &[], &[]);
+        let e = log.roll_entry_for(op).unwrap();
+        assert_eq!(e.seq, 2, "the reroll entry wins");
+    }
+
+    #[test]
+    fn actor_names_are_token_entity_segments() {
+        let mut log = TableLog::default();
+        let tok = TokenId::new_v4();
+        let op = OpId::new_v4();
+        record(
+            &mut log,
+            &out(3, vec![roll_body(op, tok, "1d20")]),
+            &[(tok, "S1".into())],
+            &[],
+        );
+        match &log.entries[0].actor {
+            Some(LogSegment::Entity { kind, id, label }) => {
+                assert_eq!(*kind, EntityKind::Token);
+                assert_eq!(id, &tok.to_string());
+                assert_eq!(label, "S1");
+            }
+            other => panic!("expected a token entity segment, got {other:?}"),
+        }
     }
 }
