@@ -192,6 +192,11 @@ pub fn sync_tokens(
         commands.spawn((
             // The body disc is a child too (uniform treatment);
             // the TokenView entity is the stack's anchor.
+            // Visibility on the anchor: the disc/tag/text children
+            // require it (via Sprite/Mesh2d/Text2d), and Bevy's
+            // B0004 check warns per child when the PARENT lacks
+            // InheritedVisibility (log spam every spawn/rebuild).
+            Visibility::default(),
             Transform::from_translation(pos),
             TokenView {
                 id: t.id,
