@@ -13,6 +13,8 @@ matching one before doing that kind of work instead of re-deriving the commands.
 cross-tool convention find them. Scratch build output lives in `scratch/`
 (gitignored) — never commit sheets or probe dumps to the repo root.
 
+Commit after each step
+
 ## Bevy info
 Use https://taintedcoders.com/ as a reference for modern ergonomic bevy info. I have also cloned https://github.com/chrisgliddon/bevy-skills into blackletter_vtt/ for agent's reference, feel free to clone yourself if it is missing on your system
 
