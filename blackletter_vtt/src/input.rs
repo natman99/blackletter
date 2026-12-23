@@ -581,8 +581,14 @@ pub fn light_key(
     // The cycle order is client-side (a display preference); the
     // actor stores whatever radii arrive, clamped. The current
     // radii come from the mirror (the client's view of the token).
+    // SRD 2014 radii, (bright, dim-outer): "dim for an additional
+    // N feet" means the dim ring extends past the bright ring, so
+    // the outer radius is bright + N.
+    //   torch:          bright 20 + dim 20 more  -> (20, 40)
+    //   hooded lantern: bright 30 + dim 30 more  -> (30, 60)
+    //   light cantrip:  bright 20 + dim 20 more  -> (20, 40)
     const PRESETS: [Option<(u16, u16)>; 4] =
-        [None, Some((0, 20)), Some((30, 30)), Some((20, 20))];
+        [None, Some((20, 40)), Some((30, 60)), Some((20, 40))];
     let cur = tokens.iter().find(|v| v.id == token).and_then(|v| v.light);
     let next = PRESETS
         .iter()
