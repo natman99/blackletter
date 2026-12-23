@@ -78,6 +78,11 @@ pub enum Brush {
     Polygon,
     /// Single door cell: floor + portal marker (`d`).
     Door,
+    /// Paint elevation (`e`): drag raises the span one 5-ft level,
+    /// Alt-drag lowers. Levels fold into `Cell.z` (relative-Δz A*
+    /// cost, cliff/gap routing) and render as cardstock surface
+    /// steps with hairline drop-off hachures.
+    Elevate,
     /// Paint difficult-terrain zones (`z`): drag paints, Alt-drag
     /// erases. Zones fold into `Cell::difficult` (A* cost x2) and
     /// export in the uvtt extension block.
@@ -161,6 +166,12 @@ pub struct DraftState {
     /// into TableMap as Cell::difficult; exported in the uvtt
     /// extension block. Undo/redo snapshots cover these too.
     pub zones: Vec<Pos>,
+    /// Painted elevation levels (`e` brush): cell -> 5-ft levels
+    /// above the table plane. Only non-zero levels are stored;
+    /// Alt-drag lowers (a level below 0 is a pit — negative
+    /// `Cell.z`, and A* charges climbing out of it). Folded into
+    /// `TableMap.cells`.
+    pub elev: std::collections::HashMap<Pos, i16>,
     /// Current portal kind (`d` + `Tab` cycles).
     pub door_kind: DoorKind,
     /// Last eyedropper result (`i`), shown in the pill until the
@@ -170,17 +181,20 @@ pub struct DraftState {
     /// exported as uvtt door objects.
     pub portals: Vec<Portal>,
     pub hover: Option<Pos>,
-    /// Carver+zone+portal snapshots for `u` (draft-local undo; the
-    /// actor's `u` is Table-mode only).
-    undo: Vec<(FloorCarver, Vec<Pos>, Vec<Portal>)>,
+    /// Snapshots for `u` (draft-local undo; the actor's `u` is
+    /// Table-mode only).
+    undo: Vec<DraftSnapshot>,
     /// Snapshots for `y` (redo; cleared by any new commit).
-    redo: Vec<(FloorCarver, Vec<Pos>, Vec<Portal>)>,
+    redo: Vec<DraftSnapshot>,
     /// Bounds folded into `TableMap.cells` on the last commit — the
     /// next fold resets these first so undo removes its walls.
     last_bounds: Option<(i32, i32, i32, i32)>,
     /// Zone cells folded on the last commit (reset before re-fold,
     /// so undoing a zone paint clears the difficult flag).
     last_zones: Vec<Pos>,
+    /// Elevation cells folded on the last commit (reset before
+    /// re-fold, so undoing a raise clears the level).
+    last_elev: Vec<Pos>,
     /// Bounds baked into the SDF texture — the next bake dirties the
     /// union so undo re-bakes the area it removed.
     baked_bounds: Option<(i32, i32, i32, i32)>,
@@ -196,6 +210,7 @@ impl Default for DraftState {
             drag: None,
             poly: Vec::new(),
             zones: Vec::new(),
+            elev: std::collections::HashMap::new(),
             door_kind: DoorKind::default(),
             pick_note: None,
             portals: Vec::new(),
@@ -204,19 +219,38 @@ impl Default for DraftState {
             redo: Vec::new(),
             last_bounds: None,
             last_zones: Vec::new(),
+            last_elev: Vec::new(),
             baked_bounds: None,
             dirty: false,
         }
     }
 }
 
+/// One undo/redo snapshot of every mutable draft layer.
+#[derive(Clone)]
+struct DraftSnapshot {
+    carver: FloorCarver,
+    zones: Vec<Pos>,
+    elev: std::collections::HashMap<Pos, i16>,
+    portals: Vec<Portal>,
+}
+
 impl DraftState {
+    fn snapshot(&self) -> DraftSnapshot {
+        DraftSnapshot {
+            carver: self.carver.clone(),
+            zones: self.zones.clone(),
+            elev: self.elev.clone(),
+            portals: self.portals.clone(),
+        }
+    }
+
     /// Snapshot before a mutation, then run it. A new commit kills
     /// the redo branch (standard undo/redo semantics). Snapshots
-    /// cover the zone cells too (the `z` brush mutates only zones,
-    /// never the carver).
+    /// cover the zone and elevation cells too (the `z`/`e` brushes
+    /// mutate only those, never the carver).
     fn commit(&mut self, f: impl FnOnce(&mut FloorCarver)) {
-        self.undo.push((self.carver.clone(), self.zones.clone(), self.portals.clone()));
+        self.undo.push(self.snapshot());
         self.redo.clear();
         f(&mut self.carver);
         self.dirty = true;
@@ -225,16 +259,25 @@ impl DraftState {
     /// A zone-only mutation: same snapshot semantics, no carver
     /// touch (so the SDF bake stays clean).
     fn commit_zones(&mut self, f: impl FnOnce(&mut Vec<Pos>)) {
-        self.undo.push((self.carver.clone(), self.zones.clone(), self.portals.clone()));
+        self.undo.push(self.snapshot());
         self.redo.clear();
         f(&mut self.zones);
+        self.dirty = true;
+    }
+
+    /// An elevation-only mutation: same snapshot semantics, no
+    /// carver touch.
+    fn commit_elev(&mut self, f: impl FnOnce(&mut std::collections::HashMap<Pos, i16>)) {
+        self.undo.push(self.snapshot());
+        self.redo.clear();
+        f(&mut self.elev);
         self.dirty = true;
     }
 
     /// A portal commit: punch the cell AND record the kind (the
     /// marker + the uvtt door object ride the record).
     fn commit_portal(&mut self, p: Portal) {
-        self.undo.push((self.carver.clone(), self.zones.clone(), self.portals.clone()));
+        self.undo.push(self.snapshot());
         self.redo.clear();
         self.carver.union_rect(
             f64::from(p.cell.0),
@@ -251,21 +294,23 @@ impl DraftState {
     }
 
     fn undo_last(&mut self) {
-        if let Some((prev_carver, prev_zones, prev_portals)) = self.undo.pop() {
-            self.redo.push((self.carver.clone(), self.zones.clone(), self.portals.clone()));
-            self.carver = prev_carver;
-            self.zones = prev_zones;
-            self.portals = prev_portals;
+        if let Some(prev) = self.undo.pop() {
+            self.redo.push(self.snapshot());
+            self.carver = prev.carver;
+            self.zones = prev.zones;
+            self.elev = prev.elev;
+            self.portals = prev.portals;
             self.dirty = true;
         }
     }
 
     fn redo_last(&mut self) {
-        if let Some((next_carver, next_zones, next_portals)) = self.redo.pop() {
-            self.undo.push((self.carver.clone(), self.zones.clone(), self.portals.clone()));
-            self.carver = next_carver;
-            self.zones = next_zones;
-            self.portals = next_portals;
+        if let Some(next) = self.redo.pop() {
+            self.undo.push(self.snapshot());
+            self.carver = next.carver;
+            self.zones = next.zones;
+            self.elev = next.elev;
+            self.portals = next.portals;
             self.dirty = true;
         }
     }
@@ -539,6 +584,12 @@ pub fn draft_input(
         draft.pick_note = None;
         changed.0 = true;
     }
+    if keys.just_pressed(KeyCode::KeyE) {
+        draft.brush = Brush::Elevate;
+        draft.poly.clear();
+        draft.pick_note = None;
+        changed.0 = true;
+    }
     // `i` Eyedropper (plan §3.3): sample the hover cell and adopt
     // what's there as brush state (portal kind, zone, or room).
     // Walls/empty report only — no brush paints a wall directly
@@ -615,6 +666,30 @@ pub fn draft_input(
                             if !z.contains(&p) {
                                 z.push(p);
                             }
+                        }
+                    }
+                });
+                fold_into_table(&mut map, &mut draft);
+                changed.0 = true;
+            }
+        }
+        Brush::Elevate => {
+            if buttons.just_pressed(MouseButton::Left) {
+                draft.drag = Some(Drag { start: hover, subtract });
+            } else if draft.drag.is_some() && buttons.just_released(MouseButton::Left) {
+                let drag_state = draft.drag.take().expect("checked above");
+                let cells = rect_cells(drag_state.start, hover);
+                // Alt-drag lowers one level; plain drag raises. A
+                // level that returns to 0 is removed (the cell is
+                // back on the table plane, not stored at z=0).
+                let delta: i16 = if drag_state.subtract { -1 } else { 1 };
+                draft.commit_elev(move |e| {
+                    for p in cells {
+                        let nz = *e.get(&p).unwrap_or(&0) + delta;
+                        if nz == 0 {
+                            e.remove(&p);
+                        } else {
+                            e.insert(p, nz);
                         }
                     }
                 });
@@ -731,6 +806,23 @@ fn fold_into_table(map: &mut TableMap, draft: &mut DraftState) {
         }
     }
     draft.last_zones = draft.zones.clone();
+    // Elevation rides on top of the carved floor too: the level is
+    // a property of the cell, and the relative-Δz step cost makes
+    // raised spans plateaus and their edges cliffs (A* routes to
+    // gaps/stairs on its own). Reset the previously folded cells
+    // first so undoing a raise clears the level even outside the
+    // carver's scan box.
+    for p in draft.last_elev.drain(..) {
+        if let Some(c) = map.cells.get_mut(&p) {
+            c.z = 0;
+        }
+    }
+    for (&p, &z) in &draft.elev {
+        if let Some(c) = map.cells.get_mut(&p) {
+            c.z = z;
+        }
+    }
+    draft.last_elev = draft.elev.keys().copied().collect();
     // Portals: the punched cell is open floor for door/double/
     // secret/archway; window and portcullis block movement (they
     // pass light, not tokens — the fog mask keeps them open).
@@ -957,7 +1049,7 @@ pub fn ghost_cells(draft: &DraftState) -> Vec<Pos> {
             }
         }
         Brush::Door => vec![hover],
-        Brush::Zone => match draft.drag {
+        Brush::Zone | Brush::Elevate => match draft.drag {
             Some(d) => rect_cells(d.start, hover),
             None => vec![hover],
         },
@@ -1024,6 +1116,36 @@ pub fn draw_draft_ghost(
             crate::DM_LAYER,
         ));
     }
+    // Committed elevation levels: stacked cardstock steps (plan
+    // §2.2) — each level steps the quad up in z and lightens the
+    // surface fill one step, so plateaus read as raised cardstock
+    // over the floor. Drop-off edges get their hachures in the
+    // draft shader; here the level itself is the readable cue.
+    for (&cell, &z) in &draft.elev {
+        let step = z.unsigned_abs() as f32;
+        let raised = z > 0;
+        // One lightness step per level on the theme Rgb directly
+        // (raised plateaus step toward the lighter surface, pits
+        // toward bg) — no Bevy color-space API needed.
+        let base = if raised { p.surface } else { p.bg };
+        let shift = (0.10 * step * 255.0) as i16;
+        let mix = |v: u8| -> u8 {
+            if raised { (i16::from(v) + shift).min(255) as u8 }
+            else { (i16::from(v) - shift).max(0) as u8 }
+        };
+        let stepped = blackletter_theme::Rgb(mix(base.0), mix(base.1), mix(base.2));
+        commands.spawn((
+            crate::overlay::cased_quad(
+                Vec2::splat(CELL_PX * 0.92),
+                crate::chrome::col(stepped).with_alpha(0.55),
+                crate::chrome::col(p.border),
+            ),
+            // 1.5: under the zone quads (1.6) and ghost (2.0).
+            Transform::from_translation(crate::mirror::cell_to_world(cell) + Vec3::splat(1.5)),
+            DraftGhost,
+            crate::DM_LAYER,
+        ));
+    }
     // Committed portals: gold hairline squares (rubrication: gold
     // = interactive door) with the kind initial in mono.
     for q in &draft.portals {
@@ -1075,11 +1197,21 @@ pub fn draw_draft_ghost(
             format!(" \u{b7} {w} \u{d7} {h} ft \u{b7} {} sq ft", w * h)
         });
     let brush = match draft.brush {
-        Brush::Room => "room",
-        Brush::Corridor => "corridor",
-        Brush::Polygon => "polygon",
-        Brush::Door => draft.door_kind.label(),
-        Brush::Zone => "zone",
+        Brush::Room => "room".to_string(),
+        Brush::Corridor => "corridor".to_string(),
+        Brush::Polygon => "polygon".to_string(),
+        Brush::Door => draft.door_kind.label().to_string(),
+        Brush::Zone => "zone".to_string(),
+        Brush::Elevate => {
+            // Live level readout: the hover cell's resulting level
+            // (the drag's Alt state decides the verb).
+            let lvl = draft.hover.map_or(0, |h| {
+                let d = if draft.drag.is_some_and(|d| d.subtract) { -1 } else { 1 };
+                *draft.elev.get(&h).unwrap_or(&0) + if draft.drag.is_some() { d } else { 0 }
+            });
+            let verb = if draft.drag.is_some_and(|d| d.subtract) { "lower" } else { "raise" };
+            format!("{verb} \u{b7} lvl {lvl}")
+        }
     };
     // Eyedropper feedback: the pill reads `picked: <what>` next to
     // the brush until the next brush change or pick.
@@ -1143,6 +1275,51 @@ mod tests {
         assert_eq!(sample_cell(Pos(3, 3), &draft, &map), Pick::Wall);
         // Far outside everything.
         assert_eq!(sample_cell(Pos(10, 10), &draft, &map), Pick::Empty);
+    }
+
+    #[test]
+    fn elevation_brush_raises_folds_and_undoes() {
+        let mut d = DraftState::default();
+        let mut map = empty_map();
+        // Carve a 4x4 room first so the cells exist to fold onto.
+        d.commit(|c| c.union_rect(0.0, 0.0, 4.0, 4.0));
+        fold_into_table(&mut map, &mut d);
+        // Raise a 2x2 span one level.
+        d.commit_elev(|e| {
+            for p in rect_cells(Pos(1, 1), Pos(2, 2)) {
+                *e.entry(p).or_insert(0) += 1;
+            }
+        });
+        fold_into_table(&mut map, &mut d);
+        assert_eq!(map.cells[&Pos(1, 1)].z, 1);
+        assert_eq!(map.cells[&Pos(0, 0)].z, 0);
+        // Undo: the level is gone from the grid AND the state.
+        d.undo_last();
+        fold_into_table(&mut map, &mut d);
+        assert_eq!(map.cells[&Pos(1, 1)].z, 0);
+        assert!(d.elev.is_empty());
+        // Redo puts it back.
+        d.redo_last();
+        fold_into_table(&mut map, &mut d);
+        assert_eq!(map.cells[&Pos(2, 2)].z, 1);
+    }
+
+    #[test]
+    fn elevation_cliff_lands_in_the_grid_for_the_a_star() {
+        // The end-to-end contract: an elevation drag lands in
+        // TableMap.cells with z set, so the table's relative-Δz A*
+        // (tested in blackletter_table) sees the cliff.
+        let mut d = DraftState::default();
+        let mut map = empty_map();
+        d.commit(|c| c.union_rect(0.0, 0.0, 3.0, 3.0));
+        d.commit_elev(|e| {
+            for y in 0..3 {
+                e.insert(Pos(1, y), 4); // a 20-ft cliff wall at x=1
+            }
+        });
+        fold_into_table(&mut map, &mut d);
+        assert_eq!(map.cells[&Pos(1, 0)].z, 4);
+        assert_eq!(map.cells[&Pos(1, 1)].z, 4);
     }
 
     #[test]

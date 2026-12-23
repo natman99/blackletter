@@ -790,6 +790,7 @@ pub fn sync_tray(
                 crate::draft::Brush::Polygon,
                 crate::draft::Brush::Door,
                 crate::draft::Brush::Zone,
+                crate::draft::Brush::Elevate,
             ] {
                 let active = draft.brush == b;
                 let chip = commands.spawn(brush_button(p, &fonts, b, active)).id();
@@ -826,6 +827,7 @@ fn brush_button(
         Brush::Polygon => "p polygon",
         Brush::Door => "d portal",
         Brush::Zone => "z zone",
+        Brush::Elevate => "e elevate",
     };
     (
         Node {
