@@ -748,6 +748,7 @@ fn tray_keys(mode: InputMode) -> &'static [&'static str] {
             "Esc table",
             "[ ] width",
             "Tab kind",
+            "i pick",
             "Alt-drag subtract",
             "u undo",
             "y redo",
@@ -875,6 +876,7 @@ pub fn on_brush_button(
     }
     draft.brush = bb.0;
     draft.poly.clear();
+    draft.pick_note = None;
     changed.0 = true;
     // Re-tint every brush button (bg/border + its label text) for
     // the new active brush.

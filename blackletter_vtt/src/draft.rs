@@ -6,10 +6,13 @@
 //! Keymap (plan): `b` enters Draft from Table, `Esc` exits straight
 //! back; `r` Room, `c` Corridor (`[`/`]` width), `p` Polygon (click
 //! points, `Enter`/right-click closes, `Backspace` pops), `d` Portal
-//! Snap (single door cell); `Alt`-drag subtracts (pillars/alcoves);
-//! `u` undoes the last carve. 5-ft grid snap is the cell — every
-//! brush works in whole cells (freeform/2.5-ft snapping is plan
-//! polish and needs sub-cell pointer math).
+//! Snap (single door cell), `z` Zone paint, `i` Eyedropper (sample
+//! the hover cell: portal kind / zone / floor becomes the brush
+//! state; walls and empty cells report in the pill only); `Alt`-drag
+//! subtracts (pillars/alcoves); `u` undoes the last carve. 5-ft grid
+//! snap is the cell — every brush works in whole cells
+//! (freeform/2.5-ft snapping is plan polish and needs sub-cell
+//! pointer math).
 //!
 //! On every commit: the carver re-bakes the SDF over dirty bounds,
 //! and the carving folds into `TableMap.cells` — walls land in A*
@@ -160,6 +163,9 @@ pub struct DraftState {
     pub zones: Vec<Pos>,
     /// Current portal kind (`d` + `Tab` cycles).
     pub door_kind: DoorKind,
+    /// Last eyedropper result (`i`), shown in the pill until the
+    /// next brush change or pick.
+    pub pick_note: Option<&'static str>,
     /// Committed portals (cell + kind): gold markers on the canvas,
     /// exported as uvtt door objects.
     pub portals: Vec<Portal>,
@@ -191,6 +197,7 @@ impl Default for DraftState {
             poly: Vec::new(),
             zones: Vec::new(),
             door_kind: DoorKind::default(),
+            pick_note: None,
             portals: Vec::new(),
             hover: None,
             undo: Vec::new(),
@@ -301,6 +308,57 @@ pub fn corridor_cells(start: Pos, end: Pos, width: i32) -> Vec<Pos> {
         let x0 = start.0 - width / 2;
         (y0..=y1).flat_map(|y| (x0..x0 + width).map(move |x| Pos(x, y))).collect()
     }
+}
+
+/// What the eyedropper (`i`) reads at a cell. Pure (draft state +
+/// folded grid in, decision out) so the priority order is testable
+/// without a window. Priority: portal > zone > carved floor >
+/// imported wall > empty — a portal cell is also carved floor, and a
+/// zone may sit on floor, so the most specific reading wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    /// A committed portal of this kind: adopt Door + the kind.
+    Portal(DoorKind),
+    /// Painted difficult terrain: adopt Zone.
+    Zone,
+    /// Carved floor: adopt Room.
+    Floor,
+    /// Blocked cell (imported wall or the carving's wall ring):
+    /// no brush reproduces a wall directly (walls are the carve
+    /// perimeter) — keep the current brush, report only.
+    Wall,
+    /// Nothing there: keep the current brush, report only.
+    Empty,
+}
+
+impl Pick {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Pick::Portal(k) => k.label(),
+            Pick::Zone => "zone",
+            Pick::Floor => "floor",
+            Pick::Wall => "wall",
+            Pick::Empty => "empty",
+        }
+    }
+}
+
+#[must_use]
+pub fn sample_cell(cell: Pos, draft: &DraftState, map: &TableMap) -> Pick {
+    if let Some(p) = draft.portals.iter().find(|p| p.cell == cell) {
+        return Pick::Portal(p.kind);
+    }
+    if draft.zones.contains(&cell) {
+        return Pick::Zone;
+    }
+    if draft.carver.covers(f64::from(cell.0) + 0.5, f64::from(cell.1) + 0.5) {
+        return Pick::Floor;
+    }
+    if map.cells.get(&cell).is_some_and(|c| c.blocked) {
+        return Pick::Wall;
+    }
+    Pick::Empty
 }
 
 /// The provisional polygon (vertices + hover, closed) filled to
@@ -442,36 +500,67 @@ pub fn draft_input(
     // quads and the brush pill rebuild only when DraftChanged is
     // raised, so switching brushes with a stationary cursor used to
     // leave the pill reading the OLD brush (and the ghost the old
-    // shape) until the mouse moved.
+    // shape) until the mouse moved. An explicit brush key also
+    // clears the eyedropper note (it describes the last pick, not
+    // the current brush).
     if keys.just_pressed(KeyCode::KeyR) {
         draft.brush = Brush::Room;
         draft.poly.clear();
+        draft.pick_note = None;
         changed.0 = true;
     }
     if keys.just_pressed(KeyCode::KeyC) {
         draft.brush = Brush::Corridor;
         draft.poly.clear();
+        draft.pick_note = None;
         changed.0 = true;
     }
     if keys.just_pressed(KeyCode::KeyP) {
         draft.brush = Brush::Polygon;
+        draft.pick_note = None;
         changed.0 = true;
     }
     if keys.just_pressed(KeyCode::KeyD) {
         draft.brush = Brush::Door;
         draft.poly.clear();
+        draft.pick_note = None;
         changed.0 = true;
     }
     // Tab cycles the portal kind while the door brush is active
     // (the plan's Portal Snap set).
     if keys.just_pressed(KeyCode::Tab) && draft.brush == Brush::Door {
         draft.door_kind = draft.door_kind.next();
+        draft.pick_note = None;
         changed.0 = true;
     }
     if keys.just_pressed(KeyCode::KeyZ) {
         draft.brush = Brush::Zone;
         draft.poly.clear();
+        draft.pick_note = None;
         changed.0 = true;
+    }
+    // `i` Eyedropper (plan §3.3): sample the hover cell and adopt
+    // what's there as brush state (portal kind, zone, or room).
+    // Walls/empty report only — no brush paints a wall directly
+    // (walls are the carve perimeter). `i` is the Table-mode
+    // inspector toggle; Draft mode claims it here first (the mode
+    // gate above returns early outside Draft).
+    if keys.just_pressed(KeyCode::KeyI) {
+        if let Some(hover) = draft.hover {
+            let pick = sample_cell(hover, &draft, &map);
+            draft.pick_note = Some(pick.label());
+            match pick {
+                Pick::Portal(kind) => {
+                    draft.brush = Brush::Door;
+                    draft.door_kind = kind;
+                }
+                Pick::Zone => draft.brush = Brush::Zone,
+                Pick::Floor => draft.brush = Brush::Room,
+                Pick::Wall | Pick::Empty => {}
+            }
+            draft.poly.clear();
+            changed.0 = true;
+        }
     }
     if keys.just_pressed(KeyCode::BracketLeft) {
         draft.width_cells = (draft.width_cells - 1).max(1);
@@ -992,6 +1081,11 @@ pub fn draw_draft_ghost(
         Brush::Door => draft.door_kind.label(),
         Brush::Zone => "zone",
     };
+    // Eyedropper feedback: the pill reads `picked: <what>` next to
+    // the brush until the next brush change or pick.
+    let picked = draft
+        .pick_note
+        .map_or_else(String::new, |n| format!(" \u{b7} picked: {n}"));
     commands.despawn_all::<With<DraftPill>>();
     let Some(cursor) = windows.cursor_position() else { return };
     commands.spawn((
@@ -1009,7 +1103,7 @@ pub fn draw_draft_ghost(
         DraftPill,
         bevy::picking::Pickable::IGNORE,
         children![(
-            Text::new(format!("{brush}{dims}")),
+            Text::new(format!("{brush}{dims}{picked}")),
             TextFont { font_size: FontSize::Px(12.0), ..default() },
             TextColor(crate::chrome::col(p.text)),
         )],
@@ -1019,6 +1113,48 @@ pub fn draw_draft_ghost(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn empty_map() -> TableMap {
+        TableMap {
+            cells_x: 0,
+            cells_y: 0,
+            origin: Pos(0, 0),
+            cells: std::collections::HashMap::new(),
+            format: None,
+        }
+    }
+
+    #[test]
+    fn eyedropper_priority_is_portal_then_zone_then_floor() {
+        let mut draft = DraftState::default();
+        let mut map = empty_map();
+        // Carve a 3x3 floor at (0..3, 0..3), paint a zone at (1,1),
+        // portal at (2,2).
+        draft.carver.union_rect(0.0, 0.0, 3.0, 3.0);
+        draft.zones.push(Pos(1, 1));
+        draft.portals.push(Portal { cell: Pos(2, 2), kind: DoorKind::Secret });
+        fold_into_table(&mut map, &mut draft);
+
+        assert_eq!(sample_cell(Pos(2, 2), &draft, &map), Pick::Portal(DoorKind::Secret));
+        assert_eq!(sample_cell(Pos(1, 1), &draft, &map), Pick::Zone);
+        assert_eq!(sample_cell(Pos(0, 0), &draft, &map), Pick::Floor);
+        // The wall ring just outside the carve (to_cells grows the
+        // scan box one cell): blocked, so Wall.
+        assert_eq!(sample_cell(Pos(3, 3), &draft, &map), Pick::Wall);
+        // Far outside everything.
+        assert_eq!(sample_cell(Pos(10, 10), &draft, &map), Pick::Empty);
+    }
+
+    #[test]
+    fn eyedropper_reads_imported_walls_without_draft_state() {
+        let draft = DraftState::default();
+        let mut map = empty_map();
+        map.cells.insert(
+            Pos(4, 4),
+            blackletter_table::grid::Cell { blocked: true, ..default() },
+        );
+        assert_eq!(sample_cell(Pos(4, 4), &draft, &map), Pick::Wall);
+    }
 
     #[test]
     fn rect_cells_is_inclusive() {
