@@ -164,6 +164,8 @@ fn main() {
         .add_observer(chrome::on_panel_toggle)
         // Initiative-rail row clicks select their token.
         .add_observer(chrome::on_init_row_activate)
+        // Draft tray brush buttons -> brush selection.
+        .add_observer(chrome::on_brush_button)
         // load_map first: it resizes the fog before spawn_fog builds
         // the texture/quad from FogState.
         .add_systems(Startup, (mapload::load_map, fog::spawn_fog).chain())

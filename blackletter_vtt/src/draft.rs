@@ -422,6 +422,14 @@ pub fn draft_input(
         return;
     }
     let size = windows.size();
+    // Chrome bands (top bar, rails, tray) sit over the table: a
+    // click on a tray brush button must not also punch a brush at
+    // the cell under the tray. Same geometric guard as Table mode.
+    let over_chrome = windows.cursor_position().is_some_and(|c| {
+        c.y < crate::chrome::TOP_BAR_PX + crate::chrome::RAIL_PX
+            || c.y > size.y - crate::chrome::TRAY_PX
+            || c.x < crate::chrome::INIT_RAIL_PX + crate::chrome::LEFT_RAIL_PX
+    });
     let hover_now = windows.cursor_position().map(|c| {
         crate::input::window_px_to_cell(c.x, c.y, size.x, size.y, cam.center, cam.zoom)
     });
@@ -493,6 +501,12 @@ pub fn draft_input(
     }
 
     let Some(hover) = draft.hover else { return };
+    if over_chrome {
+        // A press that started over chrome never starts a brush
+        // drag; an in-flight drag ending over chrome commits at its
+        // last table cell (hover still tracks the grid).
+        return;
+    }
     let subtract = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
 
     match draft.brush {
