@@ -174,6 +174,7 @@ fn main() {
         .insert_resource(zones::ZoneState::default())
         .insert_resource(rolls::ReactionMenu::default())
         .insert_resource(rolls::ReactionSlots::default())
+        .insert_resource(chrome::CheatSheet::default())
         .insert_resource(viewas::ViewAs::default())
         .insert_resource(rolls::CorpusRes(corpus))
         .insert_resource(mirror::ZoneMirror::default())
@@ -259,6 +260,7 @@ fn main() {
                         zones::conc_banner,
                         rolls::reaction_menu,
                         viewas::view_as_banner,
+                        chrome::cheat_overlay,
                     )
                         .chain(),
                 )
@@ -271,6 +273,7 @@ fn main() {
                     chrome::retheme_chrome,
                     chrome::sync_tray,
                     chrome::inspector_key,
+                    chrome::cheat_key,
                     chrome::sync_init_rail,
                     chrome::sync_inspector,
                     cam::camera_input,

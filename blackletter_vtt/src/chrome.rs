@@ -56,7 +56,7 @@ pub const RAIL_PX: f32 = 22.0;
 /// Coordinate rail width (numbers column).
 pub const LEFT_RAIL_PX: f32 = 34.0;
 /// Initiative rail width (leftmost column).
-pub const INIT_RAIL_PX: f32 = 64.0;
+pub const INIT_RAIL_PX: f32 = 72.0;
 /// Top bar height in logical px.
 pub const TOP_BAR_PX: f32 = 44.0;
 /// Tray height in logical px.
@@ -737,6 +737,119 @@ fn inspector_row(
 #[derive(Component)]
 pub struct InspectorLine(pub &'static str);
 
+/// The `?` cheat-sheet overlay (reviewer: the tray keeps only
+/// contextual actions; the full map lives behind one key).
+#[derive(Resource, Default)]
+pub struct CheatSheet(pub bool);
+
+/// `?` (Shift+/) toggles the overlay; Escape closes it.
+pub fn cheat_key(
+    keys: Res<ButtonInput<KeyCode>>,
+    modifiers: Res<ButtonInput<KeyCode>>,
+    mut open: ResMut<CheatSheet>,
+) {
+    let shift = modifiers.pressed(KeyCode::ShiftLeft) || modifiers.pressed(KeyCode::ShiftRight);
+    let question = keys.just_pressed(KeyCode::Slash) && shift;
+    if question {
+        open.0 = !open.0;
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        open.0 = false;
+    }
+}
+
+#[derive(Component)]
+pub struct CheatOverlay;
+
+/// Centered modal: grouped key map, mono, bordered. Rebuilt only
+/// on open (static content).
+pub fn cheat_overlay(
+    open: Res<CheatSheet>,
+    theme: Res<ActiveTheme>,
+    fonts: Res<UiFonts>,
+    cams: Res<TableCameras>,
+    mut last: Local<bool>,
+    mut commands: Commands,
+    overlays: Query<Entity, With<CheatOverlay>>,
+) {
+    if *last == open.0 {
+        return;
+    }
+    *last = open.0;
+    for e in overlays.iter() {
+        commands.entity(e).despawn();
+    }
+    if !open.0 {
+        return;
+    }
+    let p = &theme.palette;
+    // Full-window scrim; the panel centers inside it.
+    let scrim = commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                right: Val::Px(0.0),
+                top: Val::Px(0.0),
+                bottom: Val::Px(0.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),
+            UiTargetCamera(cams.dm),
+            CheatOverlay,
+        ))
+        .id();
+    let panel = commands
+        .spawn((
+            Node {
+                display: Display::Flex,
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(12.0),
+                padding: UiRect::all(Val::Px(16.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                ..default()
+            },
+            surface(p),
+            ChildOf(scrim),
+        ))
+        .id();
+    let groups = commands
+        .spawn((
+            Node {
+                display: Display::Flex,
+                flex_direction: FlexDirection::Row,
+                column_gap: Val::Px(24.0),
+                align_items: AlignItems::FlexStart,
+                ..default()
+            },
+            ChildOf(panel),
+        ))
+        .id();
+    for (group, rows) in cheat_sheet() {
+        let col = commands
+            .spawn((
+                Node {
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(4.0),
+                    ..default()
+                },
+                ChildOf(groups),
+            ))
+            .id();
+        commands.entity(col).with_child(mono_bold(&fonts, *group, 11.0, p.accent));
+        for r in rows.iter() {
+            commands.entity(col).with_child(mono(&fonts, *r, 11.0, p.text));
+        }
+    }
+    commands.entity(panel).with_child((
+        Node { ..default() },
+        mono(&fonts, "\u{2014} ? or Esc to close", 10.0, p.text_faint),
+    ));
+}
+
 /// A tray entry: `key description` in `text_dim`.
 fn key_chip(p: &Palette, fonts: &UiFonts, key: &str) -> impl Bundle {
     (
@@ -773,30 +886,22 @@ fn mode_text(p: Palette, mode: InputMode) -> blackletter_theme::Rgb {
 }
 
 #[must_use]
+/// The tray shows only the *contextual* actions (reviewer: 19 chips
+/// was a wall). The full binding map lives behind `?` (the
+/// cheat-sheet overlay).
 fn tray_keys(mode: InputMode) -> &'static [&'static str] {
     match mode {
         InputMode::Table => &[
-            "Tab inspect",
             "click move",
-            "esc deselect",
-            "z zone",
-            "q end zone",
             "n round",
             "r roll",
             "x react",
-            "m view-as",
-            "h decoy",
             "f fog",
-            "v sight",
-            "p ping",
-            "u undo",
-            "c focus",
-            "g grade",
-            "t theme",
-            "i panel",
             "b draft",
+            "i panel",
+            "? all keys",
         ],
-        InputMode::Inspect => &["Tab table", "arrows pan", "wheel zoom"],
+        InputMode::Inspect => &["Tab table", "arrows pan", "wheel zoom", "? all keys"],
         // The brush keys live as clickable buttons (spawned by
         // sync_tray); the chips cover the rest.
         InputMode::Draft => &[
@@ -804,11 +909,51 @@ fn tray_keys(mode: InputMode) -> &'static [&'static str] {
             "[ ] width",
             "Tab kind",
             "i pick",
-            "Alt-drag subtract",
             "u undo",
             "y redo",
+            "? all keys",
         ],
     }
+}
+
+/// The full binding map for the `?` cheat sheet, grouped. Kept as
+/// data so the overlay and any later help surface stay in sync.
+#[must_use]
+pub fn cheat_sheet() -> &'static [(&'static str, &'static [&'static str])] {
+    &[
+        ("TABLE", &[
+            "Tab inspect mode",
+            "click select \u{b7} click cell move",
+            "esc deselect",
+            "z zone \u{b7} q end zone",
+            "n next round",
+            "r roll d20 \u{b7} x react menu",
+            "1-9 fire reaction slot",
+            "m view-as preview \u{b7} h set decoy",
+            "f toggle fog \u{b7} v toggle sight",
+            "p ping",
+            "c focus \u{b7} g grade \u{b7} t theme",
+            "i inspector panel",
+            "b draft mode",
+        ]),
+        ("MOVEMENT", &[
+            "WASD / arrows pan",
+            "wheel zoom",
+            "drag path preview \u{b7} release commits",
+        ]),
+        ("DRAFT", &[
+            "a room \u{b7} s corridor \u{b7} p polygon",
+            "d door \u{b7} z zone \u{b7} e elevate",
+            "[ ] brush width",
+            "Tab cycle kind \u{b7} i pick",
+            "Alt-drag subtract",
+            "u undo \u{b7} y redo",
+        ]),
+        ("INSPECT", &[
+            "Tab back to table",
+            "arrows pan \u{b7} wheel zoom",
+        ]),
+    ]
 }
 
 /// Rebuild the tray when the modal mode changes (the tray renders
@@ -972,6 +1117,7 @@ pub(crate) struct RailPlan {
 pub fn sync_rails(
     theme: Res<ActiveTheme>,
     fonts: Res<UiFonts>,
+    map: Res<crate::mapload::TableMap>,
     cams: Query<(&Transform, &Projection, &RenderTarget), With<Camera>>,
     windows: Query<&Window>,
     // Optional on purpose: the primary window is the DM cockpit,
@@ -1075,6 +1221,14 @@ pub fn sync_rails(
             } else {
                 String::new()
             };
+            // Out-of-map coordinates dim one step (reviewer: labels
+            // ran past the map edge at full weight). In-map labels
+            // ride `text_dim`; the void drops to `text_faint`.
+            let in_map = match bar.axis {
+                Axis::X => (0..map.cells_x).contains(&coord),
+                Axis::Y => (0..map.cells_y).contains(&coord),
+            };
+            let label_color = if in_map { p.text_dim } else { p.text_faint };
             // The first cell is partially scrolled past the rail's
             // leading edge: it shows only `first_size`, so every
             // later label lands over its true cell.
@@ -1099,7 +1253,7 @@ pub fn sync_rails(
                             font_size: FontSize::Px(11.0),
                             ..default()
                         },
-                        TextColor(col(p.text_faint)),
+                        TextColor(col(label_color)),
                     )],
                 ))
                 .id();
@@ -1138,6 +1292,26 @@ pub fn faction_ring(p: &Palette, f: Faction) -> blackletter_theme::Rgb {
         Faction::Hostile => p.danger,
         Faction::Neutral => p.text_dim,
     }
+}
+
+/// Character-level truncation with an ellipsis (the new Allo
+/// carries U+2026; the old subset did not). Rail labels get a hard
+/// character budget — Bevy UI has no text-overflow ellipsis, and a
+/// measured fit would need a glyph atlas query per rebuild.
+#[must_use]
+fn truncate_prose(
+    fonts: &UiFonts,
+    label: String,
+    max_chars: usize,
+    c: blackletter_theme::Rgb,
+) -> (Text, TextFont, TextColor) {
+    let text = if label.chars().count() > max_chars {
+        let cut: String = label.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{cut}\u{2026}")
+    } else {
+        label
+    };
+    prose(fonts, text, 10.0, c)
 }
 
 /// Rebuild the initiative rail when the token mirror's roster
@@ -1228,30 +1402,54 @@ pub fn sync_init_rail(
                         },
                         BackgroundColor(col(p.surface_alt)),
                         BorderColor::all(ring),
-                        children![(
-                            Text::new(view.instance_label.clone()),
-                            TextFont {
-                                font: fonts.bold.clone().into(),
-                                font_size: FontSize::Px(13.0),
-                                ..default()
-                            },
-                            TextColor(col(p.text)),
-                        )],
+                        children![
+                            (
+                                Text::new(view.instance_label.clone()),
+                                TextFont {
+                                    font: fonts.bold.clone().into(),
+                                    font_size: FontSize::Px(13.0),
+                                    ..default()
+                                },
+                                TextColor(col(p.text)),
+                            ),
+                            // Staged-order badge on the ring's
+                            // bottom-right corner (reviewer): the
+                            // number leaves the label line, the row
+                            // gets its name back.
+                            (
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    right: Val::Px(-3.0),
+                                    bottom: Val::Px(-3.0),
+                                    width: Val::Px(14.0),
+                                    height: Val::Px(14.0),
+                                    justify_content: JustifyContent::Center,
+                                    align_items: AlignItems::Center,
+                                    border_radius: BorderRadius::all(CornerRadius { x: Val::Px(7.0), y: Val::Px(7.0) }),
+                                    ..default()
+                                },
+                                BackgroundColor(col(p.bg)),
+                                children![(
+                                    Text::new(format!("{}", i + 1)),
+                                    TextFont {
+                                        font: fonts.bold.clone().into(),
+                                        font_size: FontSize::Px(9.0),
+                                        ..default()
+                                    },
+                                    TextColor(ring),
+                                )],
+                            ),
+                        ],
                     ),
-                    // Label (prose) + staged-order ordinal (mono):
-                    // the ecosystem split — names in Allo, numbers
-                    // in JetBrains.
+                    // Label (prose), truncated with an ellipsis to
+                    // fit the rail (reviewer: "Ashen Lord 2" clipped
+                    // the edge). The ordinal moved to the ring badge.
                     (
                         Node {
-                            display: Display::Flex,
-                            flex_direction: FlexDirection::Row,
-                            column_gap: Val::Px(4.0),
+                            max_width: Val::Px(64.0),
                             ..default()
                         },
-                        children![
-                            prose(&fonts, view.label.clone(), 10.0, p.text_dim),
-                            mono(&fonts, format!("{}", i + 1), 10.0, p.text_faint),
-                        ],
+                        truncate_prose(&fonts, view.label.clone(), 11, p.text_dim),
                     ),
                 ],
             ))
