@@ -618,6 +618,29 @@ pub struct LogRow {
     pub roll_op: Option<OpId>,
 }
 
+/// Pill clicks: tier pills switch the tier; the TOK pill toggles the
+/// selected-token narrowing (on while it matches the current
+/// selection, off otherwise).
+pub fn on_log_pill(
+    ev: On<bevy::ui_widgets::Activate>,
+    pills: Query<&LogPill>,
+    tok_pill: Query<&LogTokenPill>,
+    selection: Res<crate::input::Selection>,
+    mut filter: ResMut<LogFilter>,
+) {
+    if let Ok(p) = pills.get(ev.entity) {
+        filter.tier = p.0;
+        return;
+    }
+    if tok_pill.get(ev.entity).is_ok() {
+        filter.token = match (filter.token, selection.token) {
+            (Some(cur), Some(sel)) if cur == sel => None,
+            (_, Some(sel)) => Some(sel),
+            _ => None,
+        };
+    }
+}
+
 /// An inline-action button inside a row: which entry it acts on,
 /// which action, and the caster the command targets (baked at spawn
 /// from the entry's actor segment, so the click handler needs no
@@ -642,6 +665,76 @@ pub struct LogEntityRef {
     pub entry: u64,
 }
 
+/// The ledger's filter tier (plan §3b-4). Client-side only — the
+/// WAL keeps everything; the panel just shows less.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum LogTier {
+    #[default]
+    All,
+    /// Combat events: damage/heal, zones, rounds, concentration,
+    /// reactions (the exchange of force, not the paperwork).
+    Combat,
+    /// Rolls only (the dice window).
+    Rolls,
+    /// Cockpit events: decoys, light, pings, rejections, undos —
+    /// the DM's own machinery.
+    Dm,
+}
+
+/// The panel's filter state: a tier plus an optional selected-token
+/// narrowing (the plan's filter-by-selected-token: entries whose
+/// actor is the selected token, or which name it in a segment).
+#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct LogFilter {
+    pub tier: LogTier,
+    pub token: Option<TokenId>,
+}
+
+/// Does an entry pass the filter? Tier first (kind), then the token
+/// narrowing (actor or any entity segment naming the token).
+#[must_use]
+pub fn entry_passes(e: &LogEntry, tier: LogTier, token: Option<TokenId>) -> bool {
+    let tier_ok = match tier {
+        LogTier::All => true,
+        LogTier::Combat => matches!(
+            e.kind,
+            LogKind::Damage
+                | LogKind::Heal
+                | LogKind::Zone
+                | LogKind::Round
+                | LogKind::Conc
+                | LogKind::Reaction
+        ),
+        LogTier::Rolls => e.kind == LogKind::Roll,
+        LogTier::Dm => matches!(
+            e.kind,
+            LogKind::Decoy | LogKind::Light | LogKind::Ping | LogKind::Rejected | LogKind::Undo
+        ),
+    };
+    if !tier_ok {
+        return false;
+    }
+    if let Some(tok) = token {
+        let id = tok.to_string();
+        let named = e.actor.as_ref().is_some_and(|a| {
+            matches!(a, LogSegment::Entity { id: aid, .. } if *aid == id)
+        }) || e.segments.iter().any(|s| {
+            matches!(s, LogSegment::Entity { id: sid, .. } if *sid == id)
+        });
+        if !named {
+            return false;
+        }
+    }
+    true
+}
+
+/// A pill button in the header (tier switch or the token toggle).
+#[derive(Component)]
+pub struct LogPill(pub LogTier);
+
+#[derive(Component)]
+pub struct LogTokenPill;
+
 /// Rebuild the panel when its content or visibility changes. The
 /// change key is (open, entry count, newest id, newest seq,
 /// highlight, the reaction window) — rows are static once built, so
@@ -650,19 +743,21 @@ pub struct LogEntityRef {
 pub fn sync_log_panel(
     open: Res<LogOpen>,
     log: Res<TableLog>,
+    filter: Res<LogFilter>,
     highlight: Res<LogHighlight>,
     mut jump: ResMut<LogJump>,
     theme: Res<crate::theme::ActiveTheme>,
     fonts: Res<crate::theme::UiFonts>,
     cams: Res<crate::chrome::TableCameras>,
-    mut last: Local<(bool, u64, u64, Option<u64>, usize)>,
+    selection: Res<crate::input::Selection>,
+    mut last: Local<(bool, u64, u64, Option<u64>, usize, LogFilter)>,
     mut commands: Commands,
     panels: Query<Entity, With<LogPanel>>,
 ) {
     let newest = log.entries.last().map(|e| e.id).unwrap_or(0);
     let newest_seq = log.entries.last().map(|e| e.seq).unwrap_or(0);
     let window = log.recent_roll_ops(5).len();
-    let key = (open.0, newest, newest_seq, highlight.0, window);
+    let key = (open.0, newest, newest_seq, highlight.0, window, *filter);
     if *last == key {
         return;
     }
@@ -696,37 +791,93 @@ pub fn sync_log_panel(
         ))
         .id();
 
-    // Header: caps mono label + the hide hint.
-    commands.entity(panel).with_child((
-        Node {
-            display: Display::Flex,
-            flex_direction: FlexDirection::Row,
-            justify_content: JustifyContent::SpaceBetween,
-            align_items: AlignItems::Center,
-            padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
-            border: UiRect::bottom(Val::Px(1.0)),
+    // Header: caps mono label + the filter pills + the hide hint.
+    let header = commands
+        .spawn((
+            Node {
+                display: Display::Flex,
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(6.0),
+                padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                border: UiRect::bottom(Val::Px(1.0)),
+                ..default()
+            },
+            ChildOf(panel),
+        ))
+        .id();
+    commands.entity(header).with_child((
+        Text::new("TABLE LOG"),
+        TextFont {
+            font: fonts.bold.clone().into(),
+            font_size: FontSize::Px(11.0),
             ..default()
         },
-        children![
-            (
-                Text::new("TABLE LOG"),
-                TextFont {
-                    font: fonts.bold.clone().into(),
-                    font_size: FontSize::Px(11.0),
-                    ..default()
-                },
-                TextColor(crate::chrome::col(p.text_faint)),
-            ),
-            (
-                Text::new("[j] hide"),
-                TextFont {
-                    font: fonts.regular.clone().into(),
-                    font_size: FontSize::Px(10.0),
-                    ..default()
-                },
-                TextColor(crate::chrome::col(p.text_faint)),
-            ),
-        ],
+        TextColor(crate::chrome::col(p.text_faint)),
+    ));
+    // The tier pills (plan §3b-4): the active one reads accent,
+    // the rest faint. Clicking switches the tier (client-side only
+    // — the WAL keeps everything).
+    for tier in [LogTier::All, LogTier::Combat, LogTier::Rolls, LogTier::Dm] {
+        let active = filter.tier == tier;
+        commands.entity(header).with_child((
+            Node {
+                padding: UiRect::axes(Val::Px(5.0), Val::Px(1.0)),
+                ..default()
+            },
+            BackgroundColor(crate::chrome::col(if active { p.accent_dim } else { p.surface })),
+            Text::new(match tier {
+                LogTier::All => "ALL",
+                LogTier::Combat => "CMB",
+                LogTier::Rolls => "ROL",
+                LogTier::Dm => "DM",
+            }),
+            TextFont {
+                font: fonts.regular.clone().into(),
+                font_size: FontSize::Px(9.0),
+                ..default()
+            },
+            TextColor(crate::chrome::col(if active { p.accent } else { p.text_faint })),
+            bevy::ui_widgets::Button,
+            bevy::ui_widgets::ActivateOnPress,
+            LogPill(tier),
+        ));
+    }
+    // The selected-token pill: appears when a token is selected,
+    // toggles the narrowing (the plan's filter-by-selected-token).
+    if let Some(sel) = selection.token {
+        let on = filter.token == Some(sel);
+        commands.entity(header).with_child((
+            Node {
+                padding: UiRect::axes(Val::Px(5.0), Val::Px(1.0)),
+                ..default()
+            },
+            BackgroundColor(crate::chrome::col(if on { p.accent_dim } else { p.surface })),
+            Text::new("TOK"),
+            TextFont {
+                font: fonts.regular.clone().into(),
+                font_size: FontSize::Px(9.0),
+                ..default()
+            },
+            TextColor(crate::chrome::col(if on { p.accent } else { p.text_faint })),
+            bevy::ui_widgets::Button,
+            bevy::ui_widgets::ActivateOnPress,
+            LogTokenPill,
+        ));
+    }
+    commands.entity(header).with_child((
+        Node {
+            // The hide hint rides the header's right edge.
+            margin: UiRect::left(Val::Px(6.0)),
+            ..default()
+        },
+        Text::new("[j] hide"),
+        TextFont {
+            font: fonts.regular.clone().into(),
+            font_size: FontSize::Px(10.0),
+            ..default()
+        },
+        TextColor(crate::chrome::col(p.text_faint)),
     ));
 
     // Scrollable body (0.20-native: Overflow::scroll_y + the
@@ -755,6 +906,11 @@ pub fn sync_log_panel(
     let mut shown_round: Option<u32> = None;
 
     for e in &log.entries {
+        // The filter narrows what the panel shows (the WAL and the
+        // in-memory log keep everything).
+        if !entry_passes(e, filter.tier, filter.token) {
+            continue;
+        }
         if let Some(r) = e.round
             && shown_round != Some(r)
         {
@@ -1168,6 +1324,43 @@ mod tests {
             &[],
         );
         assert_eq!(log.entries[0].seq, 9, "the ack stamps the WAL seq");
+    }
+
+    #[test]
+    fn filter_tiers_and_token_narrowing() {
+        let tok = TokenId::new_v4();
+        let mk = |kind: LogKind, actor: Option<LogSegment>| LogEntry {
+            id: 0,
+            seq: 1,
+            at: 0,
+            kind,
+            round: None,
+            actor,
+            segments: vec![],
+            op_id: None,
+            target_op: None,
+            undone: false,
+            actions: Vec::new(),
+            action_taken: None,
+        };
+        let dmg = mk(LogKind::Damage, Some(LogSegment::token(tok, "Goblin")));
+        let roll = mk(LogKind::Roll, None);
+        let decoy = mk(LogKind::Decoy, Some(LogSegment::token(tok, "Goblin")));
+
+        assert!(entry_passes(&dmg, LogTier::All, None));
+        assert!(entry_passes(&dmg, LogTier::Combat, None));
+        assert!(!entry_passes(&dmg, LogTier::Rolls, None));
+        assert!(entry_passes(&roll, LogTier::Rolls, None));
+        assert!(!entry_passes(&roll, LogTier::Combat, None));
+        assert!(entry_passes(&decoy, LogTier::Dm, None));
+
+        // Token narrowing: entries naming the token pass (actor or
+        // segment), others drop.
+        assert!(entry_passes(&dmg, LogTier::All, Some(tok)));
+        assert!(!entry_passes(&roll, LogTier::All, Some(tok)));
+        // Tier and token compose.
+        assert!(entry_passes(&dmg, LogTier::Combat, Some(tok)));
+        assert!(!entry_passes(&decoy, LogTier::Combat, Some(tok)));
     }
 
     #[test]

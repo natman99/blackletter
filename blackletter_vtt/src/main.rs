@@ -179,6 +179,7 @@ fn main() {
         .insert_resource(log::TableLog::default())
         .insert_resource(log::LogOpen(false))
         .insert_resource(log::LogHighlight::default())
+        .insert_resource(log::LogFilter::default())
         .insert_resource(rolls::ReactionTarget::default())
         .insert_resource(viewas::ViewAs::default())
         .insert_resource(rolls::CorpusRes(corpus))
@@ -209,6 +210,7 @@ fn main() {
         // Reaction-menu buttons -> ResolveReaction against the newest card.
         .add_observer(rolls::on_reaction_button)
         .add_observer(log::on_log_row)
+        .add_observer(log::on_log_pill)
         // load_map first: it resizes the fog before spawn_fog builds
         // the texture/quad from FogState, and it fills TableMap's
         // blocked cells before spawn_draft_quad seeds the SDF from
