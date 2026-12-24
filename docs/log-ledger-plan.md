@@ -127,10 +127,25 @@ whole group; the MCP-free parts of the plan's ASCII mockup work.
    tooltip; spell spans → corpus summary popover (`popover.rs`).
 
 ### Phase 4 — secrecy, players, chat (with the transport)
-1. Per-viewer span projection at fan-out (decoy labels resolved into
-   spans for players — the `hp_policy` pattern extended to names).
-2. New bodies: `Whispered { sessions, spans }`, hidden-tick entries —
-   routed per session, absent-not-flagged.
+0. **DONE 2026-07-30.** The transport itself: `blackletter_transport`
+   crate (v2 workspace) — session hub owning the actor thread, session
+   registry, per-viewer fan-out; WS front-end (tokio-tungstenite 0.30);
+   `AuthHook` / `CustomHandler` / `CustomFilter` seams (bearer tokens,
+   iroh, and campaign custom content land behind them). Gates: 8
+   byte-identity zero-leak tests + 5 hub gates + 1 WS loopback.
+   Commit e42cf76.
+1. **Partly DONE 2026-07-30** (the HP/zone/whisper half): per-viewer
+   projection at fan-out re-renders HP through `hp_policy` (decoy bytes
+   ≡ exact bytes), hidden zones absent-not-flagged, whispers routed by
+   session, `DecoySet` DM-only (players get a plain `TokenHp`). Span
+   *names* (decoy labels resolved into ledger spans for players) still
+   ride the local ledger's projection — the fan-out bodies carry views,
+   not spans.
+2. **DONE 2026-07-30.** `Whispered { sessions, from, text }` is the
+   internal routing body (the actor's `Say` arm emits it pre-gate); the
+   fan-out converts it — recipients get `Chat { whisper: true }`,
+   everyone else NOTHING. Hidden-tick entries: not yet (needs the
+   per-turn tick model).
 3. **Partly DONE 2026-07-30** (the guardrail half, transport-free):
    `TableActor.dm_session` refuses `Undo`/`Redo`/`StarEntry` from any
    other session (`NotPermitted`). Player identity (`PlayerId` ↔
