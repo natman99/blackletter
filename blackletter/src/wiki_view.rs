@@ -6,8 +6,8 @@
 //! `find_entry` when a row is selected.
 
 use gpui::{
-    self, AbsoluteLength, App, Context, DefiniteLength, Div, Entity, FocusHandle, Focusable,
-    KeyBinding, Length, Render, ScrollStrategy, SharedString, SizeRefinement, Stateful,
+    self, AbsoluteLength, AnyElement, App, Context, DefiniteLength, Div, Entity, FocusHandle,
+    Focusable, KeyBinding, Length, Render, ScrollStrategy, SharedString, SizeRefinement, Stateful,
     StyleRefinement, UniformListScrollHandle, WeakEntity, Window, actions, div, prelude::*, px,
     uniform_list,
 };
@@ -51,7 +51,24 @@ actions!(
         WikiPrevKind,
         WikiNextKind,
         WikiInsert,
-        WikiFieldNext
+        /// `f`: toggle the facet drawer under the query strip.
+        WikiFilters,
+        /// `u`: jump to the nearest structural ancestor.
+        WikiParent,
+        /// `shift-h` / `shift-l`: step through the current tier's siblings.
+        WikiSiblingPrev,
+        WikiSiblingNext,
+        /// `v`: toggle comparison mode over the pinned entries.
+        WikiCompare,
+        /// `d`: in compare mode, dim (or show) identical rows.
+        WikiDiffOnly,
+        /// `b` / `shift-b`: chronological jump history.
+        WikiBack,
+        WikiForward,
+        /// `s`: save the current filter as a named smart query.
+        WikiSaveQuery,
+        /// esc in normal mode: close popover, then drawer.
+        WikiEscape,
     ]
 );
 
@@ -96,6 +113,56 @@ struct CampaignLink {
     target: SharedString,
 }
 
+/// Breadcrumb segment click (jump to that tier's entry).
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = wiki_view, no_json, no_register)]
+struct CrumbPick {
+    tier: usize,
+}
+
+/// Breadcrumb ▾ chevron click (open/close the sibling popover).
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = wiki_view, no_json, no_register)]
+struct CrumbChevron {
+    tier: usize,
+}
+
+/// Sibling-popover row click.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = wiki_view, no_json, no_register)]
+struct SiblingPick {
+    tier: usize,
+    kind: WikiKind,
+    index: SharedString,
+}
+
+/// Pin-strip tab click (focus a pinned entry).
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = wiki_view, no_json, no_register)]
+struct PinFocus {
+    slot: usize,
+}
+
+/// Inline filter-chip × click in the query strip.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = wiki_view, no_json, no_register)]
+struct ChipRemove {
+    group: Group,
+    value: SharedString,
+}
+
+/// Rail SAVED-section row click (apply a saved smart query).
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = wiki_view, no_json, no_register)]
+struct SavedPick {
+    slot: usize,
+}
+
+/// Rail section header click (collapse/expand SAVED).
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = wiki_view, no_json, no_register)]
+struct SavedToggle;
+
 /// Keys the wiki answers: the shared field table plus list navigation.
 /// Printable characters reach the field through the input handler, so
 /// `j`/`k` stay typeable in the search box.
@@ -104,7 +171,6 @@ pub fn wiki_keys() -> Vec<KeyBinding> {
     // Normal mode (WIKI_CTX): chords. Insert mode (WIKI_INSERT_CTX):
     // the shared field table. Which one is live follows focus in render.
     let mut kb = field_keys(WIKI_INSERT_CTX);
-    let ins = Some(WIKI_INSERT_CTX);
     let ctx = Some(WIKI_CTX);
     kb.push(KeyBinding::new("up", WikiUp, ctx));
     kb.push(KeyBinding::new("down", WikiDown, ctx));
@@ -116,8 +182,17 @@ pub fn wiki_keys() -> Vec<KeyBinding> {
     kb.push(KeyBinding::new("r", WikiRule, ctx));
     kb.push(KeyBinding::new("[", WikiPrevKind, ctx));
     kb.push(KeyBinding::new("]", WikiNextKind, ctx));
-    kb.push(KeyBinding::new("tab", WikiFieldNext, ctx));
-    kb.push(KeyBinding::new("tab", WikiFieldNext, ins));
+    // Redesign pass: drawer, lineage navigation, compare, history.
+    kb.push(KeyBinding::new("f", WikiFilters, ctx));
+    kb.push(KeyBinding::new("u", WikiParent, ctx));
+    kb.push(KeyBinding::new("shift-h", WikiSiblingPrev, ctx));
+    kb.push(KeyBinding::new("shift-l", WikiSiblingNext, ctx));
+    kb.push(KeyBinding::new("v", WikiCompare, ctx));
+    kb.push(KeyBinding::new("d", WikiDiffOnly, ctx));
+    kb.push(KeyBinding::new("b", WikiBack, ctx));
+    kb.push(KeyBinding::new("shift-b", WikiForward, ctx));
+    kb.push(KeyBinding::new("s", WikiSaveQuery, ctx));
+    kb.push(KeyBinding::new("escape", WikiEscape, ctx));
     kb
 }
 
@@ -146,6 +221,19 @@ const RAIL: &[WikiKind] = &[
     WikiKind::Event,
     WikiKind::Group,
     WikiKind::Monster,
+    WikiKind::Lore,
+    WikiKind::Dungeon,
+];
+
+/// The rail's VAULT section kinds: campaign-note kinds. Monster stays
+/// in CORPUS (the SRD owns that kind; campaign monsters ride the
+/// `Campaign` layer badge inside the same list).
+const VAULT_RAIL: &[WikiKind] = &[
+    WikiKind::Npc,
+    WikiKind::Character,
+    WikiKind::Location,
+    WikiKind::Event,
+    WikiKind::Group,
     WikiKind::Lore,
     WikiKind::Dungeon,
 ];
@@ -184,6 +272,9 @@ pub enum Group {
     CreatureTypes,
     /// Sheet-aware lenses: `owned` / `eligible` against the open sheet.
     Sheet,
+    /// The kind gate, as an inline strip chip (the rail owns kind
+    /// selection; this only lets the strip's × clear it).
+    Kinds,
 }
 
 impl Group {
@@ -215,6 +306,7 @@ impl Group {
             Group::ChallengeRating => "cr",
             Group::CreatureTypes => "type",
             Group::Sheet => "sheet",
+            Group::Kinds => "kind",
         }
     }
 
@@ -276,17 +368,17 @@ impl Group {
             | Group::Classes
             | Group::Properties
             | Group::ChallengeRating
-            | Group::CreatureTypes => return None,
+            | Group::CreatureTypes
+            | Group::Kinds => return None,
         })
     }
 }
 
 pub struct WikiView {
     focus_handle: FocusHandle,
-    /// Vim-ish: true = a field takes printable keys; false = chords only.
+    /// Vim-ish: true = the query strip takes printable keys; false =
+    /// chords only.
     insert: bool,
-    /// Which bar `i` returns to: true when the DSL bar was used last.
-    dsl_last: bool,
     /// Scrolls the hit list to follow the cursor (j/k, jumps).
     list_scroll: UniformListScrollHandle,
     corpus: Arc<Corpus>,
@@ -308,12 +400,10 @@ pub struct WikiView {
     sel: usize,
     field: Field,
     counts: Vec<(WikiKind, usize)>,
+    /// Vault-section counts (campaign-layer kinds with rows).
+    vault_counts: Vec<(WikiKind, usize)>,
     /// Dynamic chip vocabularies (Schools/Classes/Properties).
     dynamic_values: Vec<(Group, Vec<String>)>,
-    /// The DSL bar (text mirror of the chip state), built on first
-    /// render: it needs a handle to the wiki entity, which only exists
-    /// once `new` has returned.
-    dsl: Option<Entity<DslField>>,
     /// Route for f2/add: the root owns the sheet entity.
     root: Option<WeakEntity<RootView>>,
     /// The facet chip panel: its own entity so search keystrokes don't
@@ -329,14 +419,70 @@ pub struct WikiView {
     theme_gen: u64,
     has_sheet: bool,
     sheet_char: Option<blackletter_types::sheet::Character>,
-    /// Session-scoped pinned entries, shown as jump chips above the list.
+    /// Session-scoped pinned entries (max 3), shown as tabs in the pin
+    /// strip and compared side by side in `v` mode.
     pinned: Vec<WikiRef>,
     /// One-shot feedback line shown in place of the match-count line.
     status: Option<SharedString>,
+
+    // ----- redesign state (The Typeset Ledger wiki pass) -----
+    /// Facet drawer open (`f`): the chip grid docks under the query
+    /// strip; collapsed, the strip alone owns the top.
+    drawer: bool,
+    /// Comparison mode (`v`): the detail pane swaps to a schema-aligned
+    /// diff matrix across the pinned entries.
+    compare: bool,
+    /// `d` in compare mode: dim identical rows, gold-marker the divergent.
+    diff_only: bool,
+    /// Open sibling popover: the breadcrumb segment index whose ▾ menu
+    /// is showing (at most one at a time).
+    popover: Option<usize>,
+    /// Chronological jump history, separate from structural lineage:
+    /// `b`/`shift-b` walk it, jumps push onto it.
+    history: Vec<WikiRef>,
+    hist_pos: usize,
+    /// Saved smart queries (`~/.config/blackletter/queries.json`), the
+    /// rail's SAVED section; `s` saves the current filter.
+    saved: Vec<SavedQuery>,
+    saved_open: bool,
+    /// Rail cache invalidation for the SAVED section.
+    saved_sig: Vec<SavedQuery>,
+    /// Detail-panel cache invalidation for compare mode.
+    compare_sig: (bool, bool, Vec<Detail>),
+    /// Inline parse error from the query strip's last keystroke; the
+    /// last good filter stays live while this shows.
+    dsl_error: Option<String>,
+}
+
+/// One saved smart query: a name and the canonical DSL text it applies.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SavedQuery {
+    pub name: String,
+    pub dsl: String,
+}
+
+impl SavedQuery {
+    /// Load from `path`; a missing or unparseable file yields an empty
+    /// list (never a crash, never a clobber — the file stays as-is).
+    fn load_at(path: &std::path::Path) -> Vec<SavedQuery> {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_at(list: &[SavedQuery], path: &std::path::Path) -> Result<(), String> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
+        std::fs::write(path, json).map_err(|e| e.to_string())
+    }
 }
 
 /// Everything the detail pane renders, owned (so no borrow of the
 /// corpus or `self` has to outlive the element tree).
+#[derive(Clone, PartialEq)]
 pub(crate) struct Detail {
     addable: bool,
     /// Tri-state badge: None = no character to check against.
@@ -367,6 +513,18 @@ pub(crate) struct Detail {
     /// SRD/library rows: campaign notes that link this entry's name
     /// (`mentioned in: <note path>`, max 5; click jumps to the row).
     citations: Vec<(WikiKind, String)>,
+    /// Canonical breadcrumb tiers (Class > Sorcerer > Lv 2 > Font of
+    /// Magic), each with its sibling list for the ▾ popovers.
+    lineage: Vec<blackletter_types::wiki::lineage::LineageSeg>,
+    /// Tabular stat ledger: compact key/value pairs for the 4-column
+    /// mono strip (Level, Action, Range, Uses...), from the row's
+    /// facet bag — never a run-on metadata sentence.
+    stats: Vec<(String, String)>,
+    /// Prose rendered through the markdown block tree (SRD/pack desc
+    /// paragraphs and campaign-note bodies both flow through it).
+    blocks: Vec<blackletter_types::wiki::markdown::Block>,
+    /// The row's kind, for the context rail's lineage-tree rendering.
+    kind: WikiKind,
 }
 
 /// One run of body text: plain, or a clickable wikilink (the `link`
@@ -378,6 +536,7 @@ pub(crate) struct BodySpan {
 }
 
 /// One row of a class/subclass 1-20 progression table.
+#[derive(Clone, PartialEq)]
 struct ProgressRow {
     level: i32,
     prof: i32,
@@ -420,12 +579,27 @@ impl WikiView {
         );
         self.counts = RAIL
             .iter()
+            .filter(|k| !VAULT_RAIL.contains(k))
             .map(|k| {
                 (
                     *k,
                     self.index.rows().iter().filter(|r| r.id.kind == *k).count(),
                 )
             })
+            .collect();
+        self.vault_counts = VAULT_RAIL
+            .iter()
+            .map(|k| {
+                (
+                    *k,
+                    self.index
+                        .rows()
+                        .iter()
+                        .filter(|r| r.id.kind == *k && r.id.layer == SourceLayer::Campaign)
+                        .count(),
+                )
+            })
+            .filter(|(_, n)| *n > 0)
             .collect();
         self.refilter(cx);
         // The rail entity caches its count labels; push the new ones
@@ -448,13 +622,29 @@ impl WikiView {
         };
         let mut counts = Vec::new();
         for k in RAIL {
+            if VAULT_RAIL.contains(k) {
+                continue;
+            }
             let n = index.rows().iter().filter(|r| r.id.kind == *k).count();
             counts.push((*k, n));
         }
+        let vault_counts: Vec<(WikiKind, usize)> = VAULT_RAIL
+            .iter()
+            .map(|k| {
+                (
+                    *k,
+                    index
+                        .rows()
+                        .iter()
+                        .filter(|r| r.id.kind == *k && r.id.layer == SourceLayer::Campaign)
+                        .count(),
+                )
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect();
         let mut me = Self {
             focus_handle: cx.focus_handle(),
             insert: false,
-            dsl_last: false,
             list_scroll: UniformListScrollHandle::new(),
             corpus,
             library,
@@ -467,8 +657,8 @@ impl WikiView {
             sel: 0,
             field: Field::new(""),
             counts,
+            vault_counts,
             dynamic_values: Vec::new(),
-            dsl: None,
             chips: None,
             detail_panel: None,
             rail_panel: None,
@@ -480,6 +670,19 @@ impl WikiView {
             pinned: Vec::new(),
             root,
             status: None,
+            drawer: false,
+            compare: false,
+            diff_only: false,
+            popover: None,
+            history: Vec::new(),
+            hist_pos: 0,
+            saved: crate::session::wiki_queries_path()
+                .map(|p| SavedQuery::load_at(&p))
+                .unwrap_or_default(),
+            saved_open: false,
+            saved_sig: Vec::new(), // first render pushes the loaded list into the rail
+            compare_sig: (false, false, Vec::new()),
+            dsl_error: None,
         };
         // Dynamic vocabularies from the index (pack content extends them).
         let sorted = |mut collect: Vec<String>| {
@@ -608,11 +811,20 @@ impl WikiView {
         let Some(panel) = self.rail_panel.clone() else {
             return;
         };
+        let vault_label = self
+            .campaign_root
+            .as_ref()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_default();
         panel.update(cx, |p, cx| {
             p.selected = self.filter.kinds.clone();
             // Counts ride the same push: a library reload changes them
             // without moving the kind gate (2026-12-04 watcher).
             p.counts = self.counts.clone();
+            p.vault = self.vault_counts.clone();
+            p.saved = self.saved.clone();
+            p.saved_open = self.saved_open;
+            p.vault_label = vault_label.into();
             cx.notify();
         });
     }
@@ -656,32 +868,7 @@ impl WikiView {
     /// `i`: focus the bar used last (the search bar to start).
     fn on_wiki_insert(&mut self, _: &WikiInsert, window: &mut Window, cx: &mut Context<Self>) {
         self.insert = true;
-        if self.dsl_last {
-            if let Some(dsl) = self.dsl.clone() {
-                let fh = dsl.read(cx).focus_handle.clone();
-                window.focus(&fh, cx);
-            }
-        } else {
-            window.focus(&self.focus_handle, cx);
-        }
-        cx.notify();
-    }
-
-    /// `tab`: hop between the search and DSL bars, either way.
-    fn on_field_next(&mut self, _: &WikiFieldNext, window: &mut Window, cx: &mut Context<Self>) {
-        self.insert = true;
-        let dsl_at_focus = self
-            .dsl
-            .as_ref()
-            .is_some_and(|d| d.read(cx).focus_handle.is_focused(window));
-        self.dsl_last = !dsl_at_focus;
-        if dsl_at_focus {
-            let fh = self.focus_handle.clone();
-            window.focus(&fh, cx);
-        } else if let Some(dsl) = self.dsl.clone() {
-            let fh = dsl.read(cx).focus_handle.clone();
-            window.focus(&fh, cx);
-        }
+        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
@@ -827,6 +1014,7 @@ impl WikiView {
     fn active(&self, group: Group, value: &str) -> bool {
         let q = &self.filter.facets;
         match group {
+            Group::Kinds => self.filter.kinds.iter().any(|k| k.label() == value),
             Group::Levels => q.levels.iter().any(|l| l.to_string() == value),
             Group::Schools => q.schools.iter().any(|v| v == value),
             Group::Classes => q.classes.iter().any(|v| v == value),
@@ -946,6 +1134,13 @@ impl WikiView {
                     Some(want)
                 };
             }
+            Group::Kinds => {
+                // The strip's kind chip: × clears the gate (the rail
+                // sets it).
+                if self.filter.kinds.iter().any(|k| k.label() == value) {
+                    self.filter.kinds.clear();
+                }
+            }
         }
         self.sel = 0;
         self.refilter(cx);
@@ -953,13 +1148,21 @@ impl WikiView {
         cx.notify();
     }
 
-    /// Reprint the DSL bar from the AST (chips are the source of truth;
-    /// the bar shows users the syntax their clicks are producing).
-    fn sync_bar(&self, cx: &mut Context<Self>) {
-        if let Some(dsl) = &self.dsl {
-            let text = print_filter(&self.filter);
-            dsl.update(cx, |d, cx| d.set_text(&text, cx));
+    /// Reprint the query strip from the AST (chips are the source of
+    /// truth; the strip shows users the syntax their clicks produce).
+    /// The unified strip IS the DSL mirror, so this writes the wiki's
+    /// own field — unless the user is mid-edit in it, where reprinting
+    /// would fight the caret.
+    fn sync_bar(&mut self, cx: &mut Context<Self>) {
+        if self.insert {
+            return;
         }
+        let text = print_filter(&self.filter);
+        if self.field.text() != text {
+            self.field = Field::new(&text);
+            self.field.caret_to_end();
+        }
+        let _ = cx;
     }
 
     fn chip(group: Group, value: SharedString, active: bool, slot: usize) -> Stateful<Div> {
@@ -1028,8 +1231,11 @@ impl WikiView {
     /// The rail's (kind, count) badges — read by the root's campaign-
     /// layer tests to prove the merged rows reach the rail.
     #[cfg(test)]
-    pub fn rail_counts(&self) -> &[(WikiKind, usize)] {
-        &self.counts
+    /// Rail-visible counts: the CORPUS section plus the VAULT section
+    /// (campaign-layer kinds). Tests assert campaign rows reach the
+    /// rail; the rail renders them under `VAULT: <CAMPAIGN>`.
+    pub fn rail_counts(&self) -> Vec<(WikiKind, usize)> {
+        self.counts.iter().chain(self.vault_counts.iter()).copied().collect()
     }
 
     pub fn open_by_name(
@@ -1107,26 +1313,6 @@ impl WikiView {
         self.open_by_name(None, target, cx);
     }
 
-    fn jump(&mut self, target: &WikiRef, cx: &mut Context<Self>) {
-        let Some(row) = self.index.find(target.0, &target.1) else {
-            return;
-        };
-        if !self.hits.contains(&row) {
-            self.filter.text.clear();
-            if !self.filter.kinds.contains(&target.0) {
-                self.filter.kinds.clear();
-            }
-            self.refilter(cx);
-        }
-        if let Some(pos) = self.hits.iter().position(|&i| i == row) {
-            self.sel = pos;
-            self.reveal();
-        }
-        self.sync_detail(cx);
-        self.sync_bar(cx);
-        cx.notify();
-    }
-
     /// Pin button: toggles the selected entry's pin.
     fn pin_selected(&mut self, cx: &mut Context<Self>) {
         let Some(&i) = self.hits.get(self.sel) else {
@@ -1150,6 +1336,379 @@ impl WikiView {
             self.sync_detail(cx);
             cx.notify();
         }
+    }
+
+    // ----- redesign navigation -----
+
+    /// The selected row's index position (None when the list is empty).
+    fn sel_row(&self) -> Option<usize> {
+        self.hits.get(self.sel).copied()
+    }
+
+    /// The current tier's sibling list: the deepest (innermost)
+    /// lineage segment that carries one — the tier the cursor's entry
+    /// actually lives in (the subclass kit, not the class list).
+    fn current_siblings(&self) -> Option<(usize, Vec<WikiRef>)> {
+        let row = self.sel_row()?;
+        let segs = &self.index.row(row).lineage;
+        segs.iter().enumerate().rev().find(|(_, s)| !s.siblings.is_empty()).map(
+            |(tier, s)| {
+                let sibs = s.siblings.clone();
+                (tier, sibs)
+            },
+        )
+    }
+
+    /// `shift-h`/`shift-l`: step to the previous/next sibling in the
+    /// current tier (level order for feature kits), staying in the
+    /// detail pane. Wraps.
+    fn step_sibling(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some((_, sibs)) = self.current_siblings() else {
+            self.status = Some("no siblings at this tier".into());
+            cx.notify();
+            return;
+        };
+        let Some(row) = self.sel_row() else { return };
+        let me = (self.index.row(row).id.kind, self.index.row(row).id.index.clone());
+        let cur = sibs.iter().position(|s| *s == me).unwrap_or(0);
+        let next = (cur as isize + delta).rem_euclid(sibs.len() as isize) as usize;
+        self.jump(&sibs[next], cx);
+    }
+
+    /// `u`: jump to the nearest structural ancestor (the innermost
+    /// lineage segment that names a real row: Restore Balance ->
+    /// Clockwork Soul -> Sorcerer).
+    fn jump_parent(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.sel_row() else { return };
+        let segs = &self.index.row(row).lineage;
+        if let Some(anc) = segs.iter().rev().find_map(|s| s.entry.clone()) {
+            self.jump(&anc, cx);
+        } else {
+            self.status = Some("top of this entry's lineage".into());
+            cx.notify();
+        }
+    }
+
+    /// `f`: toggle the facet drawer.
+    fn on_wiki_filters(&mut self, _: &WikiFilters, _window: &mut Window, cx: &mut Context<Self>) {
+        self.drawer = !self.drawer;
+        self.popover = None;
+        cx.notify();
+    }
+
+    /// `v`: toggle comparison mode (needs at least two pins).
+    fn on_wiki_compare(&mut self, _: &WikiCompare, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.compare && self.pinned.len() < 2 {
+            self.status = Some("compare needs two pins (p on two entries first)".into());
+            cx.notify();
+            return;
+        }
+        self.compare = !self.compare;
+        self.popover = None;
+        cx.notify();
+    }
+
+    /// `d`: in compare mode, dim identical rows.
+    fn on_wiki_diff_only(&mut self, _: &WikiDiffOnly, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.compare {
+            return;
+        }
+        self.diff_only = !self.diff_only;
+        cx.notify();
+    }
+
+    /// `b`/`shift-b`: chronological jump history, kept separate from
+    /// structural lineage so a w-jump from the sheet still steps back.
+    fn history_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.history.is_empty() {
+            return;
+        }
+        let next = self.hist_pos as isize + delta;
+        if next < 0 || next as usize >= self.history.len() {
+            return;
+        }
+        self.hist_pos = next as usize;
+        let target = self.history[self.hist_pos].clone();
+        // jump() pushes history; suppress that for history steps.
+        self.jump_inner(&target, true, cx);
+    }
+
+    /// `s`: save the current filter as a named smart query. The name
+    /// comes from the ruling-form pattern: a one-field Form.
+    fn on_save_query(&mut self, _: &WikiSaveQuery, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ruling.is_some() {
+            return;
+        }
+        let dsl = print_filter(&self.filter);
+        let wiki = cx.entity().downgrade();
+        let form = cx.new(|cx| {
+            Form::new(
+                "Save smart query".to_string(),
+                &[("name", String::new())],
+                move |outcome, window, cx| {
+                    wiki.update(cx, |v, cx| {
+                        v.on_save_form(outcome, &dsl, window, cx)
+                    })
+                    .ok();
+                },
+                cx,
+            )
+        });
+        self.ruling = Some(form.clone());
+        window.focus(&form.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn on_save_form(
+        &mut self,
+        outcome: FormOutcome,
+        dsl: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ruling = None;
+        window.focus(&self.focus_handle, cx);
+        match outcome {
+            FormOutcome::Cancelled => {
+                self.status = Some("query not saved".into());
+                cx.notify();
+            }
+            FormOutcome::Saved(pairs) => {
+                let name = pairs
+                    .iter()
+                    .find(|(l, _)| l == "name")
+                    .map(|(_, v)| v.trim().to_string())
+                    .unwrap_or_default();
+                if name.is_empty() {
+                    self.status = Some("query needs a name".into());
+                    cx.notify();
+                    return;
+                }
+                self.saved.retain(|q| q.name != name);
+                self.saved.push(SavedQuery {
+                    name: name.clone(),
+                    dsl: dsl.to_string(),
+                });
+                match crate::session::wiki_queries_path() {
+                    Some(p) => match SavedQuery::save_at(&self.saved, &p) {
+                        Ok(()) => self.status = Some(format!("saved query: {name}").into()),
+                        Err(e) => self.status = Some(format!("query not saved: {e}").into()),
+                    },
+                    None => self.status = Some("no config dir — query not saved".into()),
+                }
+                self.saved_open = true;
+                self.sync_rail(cx);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Apply a saved query by index (rail SAVED section click).
+    fn apply_saved(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(q) = self.saved.get(i).cloned() else {
+            return;
+        };
+        match parse_dsl(&q.dsl) {
+            Ok(f) => {
+                self.filter = f;
+                self.sel = 0;
+                self.refilter(cx);
+                self.sync_bar(cx);
+                self.status = Some(format!("query: {}", q.name).into());
+                cx.notify();
+            }
+            Err(e) => {
+                self.status = Some(format!("saved query {name} won't parse: {e}", name = q.name).into());
+                cx.notify();
+            }
+        }
+    }
+
+    /// esc in normal mode: close the popover, then the drawer, then
+    /// (with both closed) nothing — esc never leaves the tab.
+    fn on_escape(&mut self, _: &WikiEscape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ruling.is_some() {
+            return; // the form owns esc while open
+        }
+        if self.popover.take().is_some() || self.drawer {
+            self.drawer = false;
+            cx.notify();
+            return;
+        }
+        if self.compare {
+            self.compare = false;
+            cx.notify();
+            return;
+        }
+        let _ = window;
+    }
+
+    /// Breadcrumb segment click: jump to that tier's entry (bucket
+    /// segments are not jumpable).
+    fn pick_breadcrumb(&mut self, tier: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.sel_row() else { return };
+        let segs = &self.index.row(row).lineage;
+        if let Some(Some(entry)) = segs.get(tier).map(|s| s.entry.clone()) {
+            self.jump(&entry, cx);
+        }
+    }
+
+    /// ▾ chevron click: open/close the sibling popover for that tier.
+    fn toggle_popover(&mut self, tier: usize, cx: &mut Context<Self>) {
+        self.popover = if self.popover == Some(tier) {
+            None
+        } else if self.index.row(self.sel_row().unwrap_or(0)).lineage.get(tier).is_some_and(|s| !s.siblings.is_empty()) {
+            Some(tier)
+        } else {
+            None
+        };
+        cx.notify();
+    }
+
+    /// Popover row click: jump to that sibling and close the menu.
+    fn pick_sibling(&mut self, tier: usize, sib: WikiRef, cx: &mut Context<Self>) {
+        self.popover = None;
+        let _ = tier;
+        self.jump(&sib, cx);
+    }
+
+    /// Pin-strip tab click: focus a pinned entry without losing the
+    /// list's own selection (the tab bar is the compare queue).
+    fn focus_pin(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(p) = self.pinned.get(i).cloned() else {
+            return;
+        };
+        self.jump(&p, cx);
+    }
+
+    /// The filter AST rendered as removable chips for the query strip:
+    /// every active facet/kind/lens becomes `value ×`. Clicking × runs
+    /// the same `toggle` the drawer chips run, so the strip and the
+    /// drawer mutate one AST.
+    fn strip_chips(&self) -> Vec<(Group, SharedString)> {
+        let mut out: Vec<(Group, SharedString)> = Vec::new();
+        for k in &self.filter.kinds {
+            out.push((Group::Kinds, k.label().into()));
+        }
+        if let Some(lens) = self.filter.lens {
+            let label = match lens {
+                Lens::Owned => "owned",
+                Lens::Eligible => "eligible",
+            };
+            out.push((Group::Sheet, label.into()));
+        }
+        let q = &self.filter.facets;
+        for l in &q.levels {
+            out.push((Group::Levels, l.to_string().into()));
+        }
+        for s in &q.schools {
+            out.push((Group::Schools, s.clone().into()));
+        }
+        for c in &q.classes {
+            out.push((Group::Classes, c.clone().into()));
+        }
+        for (g, tri) in [
+            (Group::Concentration, q.concentration),
+            (Group::Ritual, q.ritual),
+            (Group::Attunement, q.attunement),
+        ] {
+            if tri != Tri::Any {
+                out.push((g, if tri == Tri::Yes { "yes" } else { "no" }.into()));
+            }
+        }
+        if q.casting != CastingBucket::Any {
+            out.push((Group::Casting, format!("{:?}", q.casting).to_lowercase().into()));
+        }
+        for c in &q.components {
+            out.push((Group::Components, c.clone().into()));
+        }
+        for d in &q.damage_types {
+            out.push((Group::Damage, d.clone().into()));
+        }
+        for s in &q.saves {
+            out.push((Group::Saves, s.clone().into()));
+        }
+        if q.attack != AttackFilter::Any {
+            out.push((Group::Attack, format!("{:?}", q.attack).to_lowercase().into()));
+        }
+        if q.range != RangeBucket::Any {
+            out.push((Group::Range, format!("{:?}", q.range).to_lowercase().into()));
+        }
+        if q.duration != DurationBucket::Any {
+            out.push((Group::Duration, format!("{:?}", q.duration).to_lowercase().into()));
+        }
+        for (a, m) in &q.prereq_abilities {
+            out.push((Group::Prereqs, if *m > 0 { format!("{a}{m}") } else { a.clone() }.into()));
+        }
+        for c in &q.categories {
+            out.push((Group::Categories, c.clone().into()));
+        }
+        for c in &q.weapon_categories {
+            out.push((Group::WeaponCategories, c.clone().into()));
+        }
+        for r in &q.weapon_ranges {
+            out.push((Group::WeaponRanges, r.clone().into()));
+        }
+        for a in &q.armor_categories {
+            out.push((Group::ArmorCategories, a.clone().into()));
+        }
+        for p in &q.properties {
+            out.push((Group::Properties, p.clone().into()));
+        }
+        for r in &q.rarities {
+            out.push((Group::Rarities, r.clone().into()));
+        }
+        for s in &q.sizes {
+            out.push((Group::Sizes, s.clone().into()));
+        }
+        for t in &q.creature_types {
+            out.push((Group::CreatureTypes, t.clone().into()));
+        }
+        out
+    }
+
+    /// Remove one inline chip (the strip's ×): runs the same toggle the
+    /// drawer chip would, so both mutate the AST identically.
+    fn remove_chip(&mut self, group: Group, value: &str, cx: &mut Context<Self>) {
+        self.toggle(group, value, cx);
+    }
+
+    /// Count of active filters, for the collapsed drawer's badge.
+    fn filter_count(&self) -> usize {
+        self.strip_chips().len()
+    }
+
+    fn jump(&mut self, target: &WikiRef, cx: &mut Context<Self>) {
+        self.jump_inner(target, false, cx);
+    }
+
+    fn jump_inner(&mut self, target: &WikiRef, from_history: bool, cx: &mut Context<Self>) {
+        let Some(row) = self.index.find(target.0, &target.1) else {
+            return;
+        };
+        if !self.hits.contains(&row) {
+            self.filter.text.clear();
+            if !self.filter.kinds.contains(&target.0) {
+                self.filter.kinds.clear();
+            }
+            self.refilter(cx);
+        }
+        if let Some(pos) = self.hits.iter().position(|&i| i == row) {
+            self.sel = pos;
+            self.reveal();
+        }
+        if !from_history {
+            // Truncate any forward branch, then push.
+            self.history.truncate(self.hist_pos + 1);
+            if self.history.last() != Some(target) {
+                self.history.push(target.clone());
+            }
+            self.hist_pos = self.history.len().saturating_sub(1);
+        }
+        self.popover = None;
+        self.sync_detail(cx);
+        self.sync_bar(cx);
+        cx.notify();
     }
 
     /// f2 / detail button: import the selected entry into the loaded
@@ -1415,6 +1974,12 @@ impl WikiView {
 
     pub(crate) fn selected_detail(&self, cx: &App) -> Option<Detail> {
         let &row_i = self.hits.get(self.sel)?;
+        self.detail_for_row(row_i, cx)
+    }
+
+    /// The detail record for one index row (the selection, or a pinned
+    /// entry in compare mode).
+    pub(crate) fn detail_for_row(&self, row_i: usize, cx: &App) -> Option<Detail> {
         let row = self.index.row(row_i);
         let lib = self.library.read(cx);
         let entry = find_entry(&self.corpus, lib, row.id.kind, &row.id.index);
@@ -1440,6 +2005,19 @@ impl WikiView {
             _ => (None, false),
         });
         let paragraphs = entry.map_or_else(Vec::new, |e| e.detail());
+        // Tabular stat ledger: compact key/value pairs from the row's
+        // facet bag, for the 4-column mono strip. Keys stay short and
+        // uppercase-ish; values are pre-formatted strings.
+        let stats = stat_strip(&row.facets);
+        // Prose through the markdown block tree: SRD/pack desc
+        // paragraphs join as blank-line-separated markdown; campaign
+        // bodies render through the same tree (their wikilink spans
+        // keep the click path via campaign_body).
+        let blocks = if row.id.layer == SourceLayer::Campaign {
+            Vec::new()
+        } else {
+            blackletter_types::wiki::markdown::render(&paragraphs.join("\n\n"))
+        };
         let resolve = |refs: &[WikiRef]| -> Vec<(WikiKind, String, String)> {
             refs.iter()
                 .filter_map(|t| {
@@ -1590,6 +2168,10 @@ impl WikiView {
             house_rules,
             campaign_body,
             citations,
+            lineage: row.lineage.clone(),
+            stats,
+            blocks,
+            kind: row.id.kind,
         })
     }
 
@@ -1809,6 +2391,118 @@ fn cap_save(s: &str) -> String {
     out
 }
 
+/// The detail pane's tabular stat ledger: short key/value pairs from
+/// the facet bag. Four columns max per row in the GUI; order is the
+/// reading order (what you check first).
+fn stat_strip(f: &blackletter_types::wiki::FacetBag) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    if let Some(s) = &f.spell {
+        out.push(("Level".into(), format!("{}", s.level)));
+        out.push(("School".into(), cap_save(&s.school)));
+        out.push(("Casting".into(), format!("{:?}", s.casting).to_lowercase()));
+        out.push(("Range".into(), format!("{:?}", s.range).to_lowercase()));
+        out.push(("Duration".into(), format!("{:?}", s.duration).to_lowercase()));
+        if s.concentration {
+            out.push(("Conc".into(), "yes".into()));
+        }
+        if s.ritual {
+            out.push(("Ritual".into(), "yes".into()));
+        }
+        if !s.components.is_empty() {
+            out.push(("Comp".into(), s.components.join("/")));
+        }
+        if let Some(a) = &s.aoe {
+            out.push(("AoE".into(), a.clone()));
+        }
+        if !s.damage_types.is_empty() {
+            out.push(("Damage".into(), s.damage_types.join(", ")));
+        }
+        if !s.saves.is_empty() {
+            out.push(("Save".into(), s.saves.iter().map(|s| cap_save(s)).collect::<Vec<_>>().join(", ")));
+        }
+    }
+    if let Some(x) = &f.feature {
+        out.push(("Level".into(), format!("{}", x.level)));
+        if let Some(c) = &x.class {
+            out.push(("Class".into(), c.clone()));
+        }
+        if let Some(sc) = &x.subclass {
+            out.push(("Subclass".into(), sc.clone()));
+        }
+        if x.has_prereqs {
+            out.push(("Prereq".into(), "yes".into()));
+        }
+    }
+    if let Some(x) = &f.feat
+        && !x.prereqs.is_empty()
+    {
+        let p: Vec<String> = x
+            .prereqs
+            .iter()
+            .map(|(k, v)| if *v > 0 { format!("{k} {v}") } else { k.clone() })
+            .collect();
+        out.push(("Prereq".into(), p.join(", ")));
+    }
+    if let Some(x) = &f.item {
+        out.push(("Category".into(), x.category.clone()));
+        if let Some(wc) = &x.weapon_category {
+            out.push(("Type".into(), wc.clone()));
+        }
+        if let Some(ac) = &x.armor_category {
+            out.push(("Type".into(), ac.clone()));
+        }
+        if let Some(c) = x.cost_gp {
+            out.push(("Cost".into(), format!("{c} gp")));
+        }
+        if let Some(w) = x.weight_lb {
+            out.push(("Weight".into(), format!("{w} lb")));
+        }
+        if let Some(ac) = x.ac {
+            out.push(("AC".into(), ac.to_string()));
+        }
+        if let Some(d) = &x.damage_type {
+            out.push(("Damage".into(), d.clone()));
+        }
+        if !x.properties.is_empty() {
+            out.push(("Props".into(), x.properties.join(", ")));
+        }
+    }
+    if let Some(x) = &f.magic_item {
+        out.push(("Rarity".into(), cap_save(&x.rarity)));
+        out.push(("Category".into(), x.category.clone()));
+        out.push(("Attune".into(), if x.attunement { "required" } else { "no" }.into()));
+    }
+    if let Some(x) = &f.race {
+        out.push(("Size".into(), x.size.clone()));
+        out.push(("Speed".into(), format!("{}", x.speed)));
+        if !x.ability_bonuses.is_empty() {
+            out.push(("ASB".into(), x.ability_bonuses.join(", ")));
+        }
+    }
+    if let Some(x) = &f.class {
+        out.push(("Hit Die".into(), format!("d{}", x.hit_die)));
+        if !x.saves.is_empty() {
+            out.push(("Saves".into(), x.saves.iter().map(|s| cap_save(s)).collect::<Vec<_>>().join(", ")));
+        }
+        out.push(("Casting".into(), if x.caster { "yes" } else { "no" }.into()));
+    }
+    if let Some(x) = &f.monster {
+        out.push(("CR".into(), cr_label(x.cr)));
+        if !x.r#type.is_empty() {
+            let t = match (x.r#type.as_str(), x.subtype.as_str()) {
+                (t, "") => t.to_string(),
+                (t, s) => format!("{t} ({s})"),
+            };
+            out.push(("Type".into(), t));
+        }
+        out.push(("Size".into(), x.size.clone()));
+        if let Some(w) = x.walk_speed {
+            out.push(("Speed".into(), format!("{w} ft")));
+        }
+    }
+    out
+}
+
 fn toggle_str(v: &mut Vec<String>, s: &str) {
     match v.iter().position(|x| x == s) {
         Some(i) => {
@@ -1877,13 +2571,25 @@ fn duration_of(value: &str) -> DurationBucket {
     }
 }
 
-/// `$after` hook for `field_key_actions!`: every text change re-filters.
+/// `$after` hook for `field_key_actions!`: every text change parses the
+/// strip as DSL (bare words stay free-text terms, so the old search
+/// recipe survives inside the new grammar). A parse error keeps the
+/// last good filter and shows the message inline — the text path can
+/// never wedge the view.
 pub fn after_wiki_change(v: &mut WikiView, cx: &mut Context<WikiView>) {
-    let q = v.field.text().trim().to_lowercase();
-    v.filter.text = q.split_whitespace().map(str::to_string).collect();
-    v.sel = 0;
-    v.refilter(cx);
-    v.sync_bar(cx);
+    let text = v.field.text().to_string();
+    match parse_dsl(&text) {
+        Ok(f) => {
+            v.dsl_error = None;
+            v.filter = f;
+            v.sel = 0;
+            v.refilter(cx);
+        }
+        Err(e) => {
+            v.dsl_error = Some(e.to_string());
+            cx.notify();
+        }
+    }
 }
 
 impl FieldOwner for WikiView {
@@ -1997,27 +2703,29 @@ impl Focusable for WikiView {
     }
 }
 
+
 impl Render for WikiView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Elements that need `cx.listener` are built in loops, not
         // iterator closures: their concrete `Stateful<Div>` type is fine
         // but a closure would still fight the `&mut Context` borrow.
-        // Pin chips are built up front too: the loop borrows `self` and
-        // the RPIT return type can't capture it (same reason as the rail).
-        let mut pin_chips: Vec<_> = Vec::new();
+        // Pin-strip tabs build up front for the same reason.
+        let mut pin_tabs: Vec<_> = Vec::new();
         for (i, (k, idx)) in self.pinned.iter().enumerate() {
             let (k, idx) = (*k, idx.clone());
             let name = self
                 .index
                 .find(k, &idx)
                 .map_or_else(|| idx.clone(), |j| self.index.row(j).name.clone());
-            let bubble = div()
+            let tab = div()
                 .id(("wiki-pin", i))
                 .cursor_pointer()
                 .px_2()
-                .py_1()
+                .h(px(20.))
                 .rounded_md()
                 .bg(theme::surface())
+                .border_1()
+                .border_color(theme::border())
                 .text_xs()
                 .text_color(theme::text())
                 .flex()
@@ -2029,30 +2737,116 @@ impl Render for WikiView {
                         .id(("wiki-pin-x", i))
                         .cursor_pointer()
                         .text_color(theme::faint())
-                        .child("x")
+                        .child("×")
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             this.unpin(i, cx);
-                            // The bubble's own click would also jump.
+                            // The tab's own click would also jump.
                             cx.stop_propagation();
                         })),
                 )
                 .on_click(cx.listener(move |this, _, _window, cx| {
-                    this.jump(&(k, idx.clone()), cx);
+                    this.focus_pin(i, cx);
                 }));
-            pin_chips.push(bubble.into_any_element());
+            pin_tabs.push(tab.into_any_element());
         }
 
-        // The kind rail lives in its own cached entity: 13 buttons that
-        // repaint only when the kind gate moves.
+        // Inline filter chips for the query strip (the AST rendered as
+        // removable chips). Built up front: the loop borrows self.
+        let mut strip_chips: Vec<_> = Vec::new();
+        for (gi, (g, v)) in self.strip_chips().iter().enumerate() {
+            let (g, v) = (*g, v.clone());
+            strip_chips.push(
+                div()
+                    .id(("wiki-strip-chip", gi))
+                    .cursor_pointer()
+                    .px_1p5()
+                    .h(px(20.))
+                    .rounded_full()
+                    .bg(theme::tint(theme::accent(), 0.14))
+                    .border_1()
+                    .border_color(theme::border_strong())
+                    .text_xs()
+                    .text_color(theme::text())
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(v.clone())
+                    .child(div().text_color(theme::muted()).child("×"))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.remove_chip(g, &v, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+
+        // Breadcrumb bar: the selected row's canonical lineage, each
+        // segment jumpable (entry segments) with a ▾ sibling popover.
+        let mut crumbs: Vec<_> = Vec::new();
+        let sel_lineage: Vec<blackletter_types::wiki::lineage::LineageSeg> = self
+            .sel_row()
+            .map(|row| self.index.row(row).lineage.clone())
+            .unwrap_or_default();
+        for (tier, seg) in sel_lineage.iter().enumerate() {
+            let jumpable = seg.entry.is_some();
+            let has_sibs = !seg.siblings.is_empty();
+            let open = self.popover == Some(tier);
+            let seg_el = div()
+                .id(("wiki-crumb", tier))
+                .when(jumpable, |d| {
+                    d.cursor_pointer().on_click(cx.listener(move |this, _, _window, cx| {
+                        this.pick_breadcrumb(tier, cx);
+                    }))
+                })
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_xs()
+                .text_color(if jumpable {
+                    theme::subtext()
+                } else {
+                    theme::muted()
+                })
+                .child(seg.label.clone())
+                .when(has_sibs, |d| {
+                    d.child(
+                        div()
+                            .id(("wiki-crumb-chev", tier))
+                            .cursor_pointer()
+                            .text_color(if open { theme::accent() } else { theme::faint() })
+                            .child(if open { "▴" } else { "▾" })
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                this.toggle_popover(tier, cx);
+                                cx.stop_propagation();
+                            })),
+                    )
+                });
+            crumbs.push(seg_el.into_any_element());
+        }
+
+        // The kind rail lives in its own cached entity.
         if self.rail_panel.is_none() {
             let panel = cx.new(|_app| RailPanel {
                 counts: self.counts.clone(),
+                vault: self.vault_counts.clone(),
                 selected: self.filter.kinds.clone(),
                 scroll: gpui::ScrollHandle::new(),
                 last_selected: Vec::new(),
+                saved: self.saved.clone(),
+                saved_open: self.saved_open,
+                vault_label: self
+                    .campaign_root
+                    .as_ref()
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .unwrap_or_default()
+                    .into(),
             });
             self.rail_panel = Some(panel);
             self.rail_sig = self.filter.kinds.clone();
+        }
+        // Saved queries ride the same push (s changes them).
+        if self.saved_sig != self.saved {
+            self.saved_sig = self.saved.clone();
+            self.sync_rail(cx);
         }
         let rail_panel = self
             .rail_panel
@@ -2061,32 +2855,23 @@ impl Render for WikiView {
             .cached(StyleRefinement {
                 size: SizeRefinement {
                     width: Some(Length::Definite(DefiniteLength::Absolute(
-                        AbsoluteLength::Pixels(px(170.)),
+                        AbsoluteLength::Pixels(px(design::WIKI_RAIL)),
                     ))),
-                    // Fill the pane, do not grow with the buttons: an
-                    // Auto height would size the rail to its content and
-                    // the scroll viewport would never engage.
                     height: Length::Definite(DefiniteLength::Fraction(1.0)).into(),
                 },
                 ..Default::default()
             });
-        // Facet chips live in their own entity (ChipPanel); see refilter
-        // for the signature that decides when it repaints.
+        // Facet chips live in their own entity (ChipPanel); the drawer
+        // shows or hides the panel, the entity stays warm either way.
         if self.chips.is_none() {
             let panel = cx.new(|_app| ChipPanel::new());
             self.chips = Some(panel);
             self.sync_chips(cx);
         }
         let chip_panel = self.chips.clone().expect("just built");
-        // `cached` lays the panel out at this fixed style and freezes its
-        // subtree (render + taffy + paint) until the panel itself is
-        // notified — i.e. until `sync_chips` pushes a filter change.
-        // Without it, ~50 chips re-layout every frame the wiki repaints.
         let chip_panel = chip_panel.cached(StyleRefinement {
             size: SizeRefinement {
                 width: Some(Length::Definite(DefiniteLength::Fraction(1.0))),
-                // ~8 chip rows: enough that the spell group order
-                // (compact groups first) keeps `save` above the fold.
                 height: Some(Length::Definite(DefiniteLength::Absolute(
                     AbsoluteLength::Pixels(px(190.)),
                 ))),
@@ -2098,9 +2883,30 @@ impl Render for WikiView {
             self.detail_panel = Some(panel);
             self.sync_detail(cx);
         }
-        // Cached at flex-1 with zero minimums: the pane's subtree (long
-        // text, tables, chips) skips render/layout/paint until
-        // `sync_detail` notifies it.
+        // Compare mode pushes the pinned entries' details into the
+        // panel too (the matrix renders across them).
+        let compare_details: Vec<Detail> = if self.compare {
+            self.pinned
+                .iter()
+                .filter_map(|(k, idx)| {
+                    let row = self.index.find(*k, idx)?;
+                    self.detail_for_row(row, cx)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if self.compare_sig != (self.compare, self.diff_only, compare_details.clone()) {
+            self.compare_sig = (self.compare, self.diff_only, compare_details.clone());
+            if let Some(panel) = self.detail_panel.clone() {
+                panel.update(cx, |p, cx| {
+                    p.compare = self.compare;
+                    p.diff_only = self.diff_only;
+                    p.compare_details = compare_details.clone();
+                    cx.notify();
+                });
+            }
+        }
         let detail_panel = self
             .detail_panel
             .clone()
@@ -2118,12 +2924,14 @@ impl Render for WikiView {
                 },
                 ..Default::default()
             });
-        let weak = cx.entity().downgrade();
-        let dsl = self
-            .dsl
-            .get_or_insert_with(|| cx.new(|cx| DslField::new(weak.clone(), cx)));
-        let dsl_error = dsl.read(cx).error.clone();
         let total = self.hits.len();
+        let filter_count = self.filter_count();
+        let drawer_open = self.drawer;
+        let compare_on = self.compare;
+        let pins_n = self.pinned.len();
+        let has_sheet = self.has_sheet;
+        let owned_on = self.filter.lens == Some(Lens::Owned);
+        let eligible_on = self.filter.lens == Some(Lens::Eligible);
         let base = div()
             .track_focus(&self.focus_handle)
             // While the ruling form is open its context replaces both wiki
@@ -2138,6 +2946,7 @@ impl Render for WikiView {
                 WIKI_CTX
             })
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .on_action(cx.listener(|this, _: &WikiUp, _window, cx| {
@@ -2157,8 +2966,27 @@ impl Render for WikiView {
                 this.cycle_kind(1, cx);
             }))
             .on_action(cx.listener(Self::on_wiki_insert))
-            .on_action(cx.listener(Self::on_field_next))
             .on_action(cx.listener(Self::on_wiki_pin))
+            .on_action(cx.listener(Self::on_wiki_filters))
+            .on_action(cx.listener(Self::on_wiki_compare))
+            .on_action(cx.listener(Self::on_wiki_diff_only))
+            .on_action(cx.listener(|this, _: &WikiParent, _window, cx| {
+                this.jump_parent(cx);
+            }))
+            .on_action(cx.listener(|this, _: &WikiSiblingPrev, _window, cx| {
+                this.step_sibling(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &WikiSiblingNext, _window, cx| {
+                this.step_sibling(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &WikiBack, _window, cx| {
+                this.history_step(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &WikiForward, _window, cx| {
+                this.history_step(1, cx);
+            }))
+            .on_action(cx.listener(Self::on_save_query))
+            .on_action(cx.listener(Self::on_escape))
             .on_action(cx.listener(|this, ev: &RowSelected, _window, cx| {
                 this.sel = ev.ix.min(this.hits.len().saturating_sub(1));
                 this.sync_detail(cx);
@@ -2176,13 +3004,36 @@ impl Render for WikiView {
             .on_action(cx.listener(|this, ev: &RailPick, _window, cx| {
                 this.select_kind(ev.kind, cx);
             }))
+            .on_action(cx.listener(|this, ev: &CrumbPick, _window, cx| {
+                this.pick_breadcrumb(ev.tier, cx);
+            }))
+            .on_action(cx.listener(|this, ev: &CrumbChevron, _window, cx| {
+                this.toggle_popover(ev.tier, cx);
+            }))
+            .on_action(cx.listener(|this, ev: &SiblingPick, _window, cx| {
+                this.pick_sibling(ev.tier, (ev.kind, ev.index.to_string()), cx);
+            }))
+            .on_action(cx.listener(|this, ev: &PinFocus, _window, cx| {
+                this.focus_pin(ev.slot, cx);
+            }))
+            .on_action(cx.listener(|this, ev: &ChipRemove, _window, cx| {
+                this.remove_chip(ev.group, &ev.value, cx);
+            }))
+            .on_action(cx.listener(|this, ev: &SavedPick, _window, cx| {
+                this.apply_saved(ev.slot, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SavedToggle, _window, cx| {
+                this.saved_open = !this.saved_open;
+                this.sync_rail(cx);
+                cx.notify();
+            }))
             // The field_key_actions! macro deliberately omits the
             // destructive/caret keys (the sheet needs custom backspace);
-            // the wiki and DSL bar register them like the picker does.
-            // All of them bail while the ruling form owns the keyboard:
-            // FORM_CTX rebinds the same actions, and handlers bubble to
+            // the wiki registers them like the picker does. All of them
+            // bail while the ruling form owns the keyboard: FORM_CTX
+            // rebinds the same actions, and handlers bubble to
             // ancestors — unguarded, form keystrokes would edit the
-            // wiki's own search field.
+            // wiki's own query strip.
             .on_action(
                 cx.listener(|this, _: &crate::field::FieldBackspace, _window, cx| {
                     if this.ruling.is_some() {
@@ -2248,91 +3099,190 @@ impl Render for WikiView {
                     this.leave_insert(window, cx);
                 }),
             )
-            // Top rows (search, DSL, chips, pins) keep padded margins;
-            // the pane row below docks edge-to-edge (§2 docked panes).
+            // ---- unified query strip (36px): one field, inline chips,
+            // fixed controls. The old stacked search + DSL pair is gone:
+            // the strip IS the DSL mirror, and bare words still parse as
+            // free-text terms. ----
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_1()
+                    .items_center()
+                    .gap_2()
                     .px_2()
-                    .pt_2()
-                    .pb_1()
-                    // Top: search field + match count.
+                    .h(px(design::WIKI_STRIP))
                     .child(
                         div()
-                            .flex()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                div()
-                                    .id("wiki-search-box")
-                                    .w(px(360.))
-                                    .on_click(cx.listener(|this, _, window, _cx| {
-                                        this.insert = true;
-                                        this.dsl_last = false;
-                                        let fh = this.focus_handle.clone();
-                                        window.focus(&fh, _cx);
-                                    }))
-                                    .child(FieldElement::new(cx.entity())),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(if self.insert {
-                                        theme::good()
-                                    } else {
-                                        theme::faint()
-                                    })
-                                    .child(self.status.clone().unwrap_or_else(|| {
-                                        // Key hints live in the root hotkey tray
-                                        // (design-language.md §2); this line is
-                                        // count + transient status only.
-                                        if self.insert {
-                                            SharedString::default()
-                                        } else {
-                                            format!("{total} matches").into()
-                                        }
-                                    })),
-                            ),
+                            .id("wiki-search-box")
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(24.))
+                            .on_click(cx.listener(|this, _, window, _cx| {
+                                this.insert = true;
+                                let fh = this.focus_handle.clone();
+                                window.focus(&fh, _cx);
+                            }))
+                            .child(FieldElement::new(cx.entity())),
                     )
-                    // DSL bar: the text mirror. Optional — every filter it can
-                    // express, the chips set too; errors never clobber the
-                    // last good filter.
+                    .children(strip_chips)
+                    .when_some(self.dsl_error.clone(), |d, e| {
+                        d.child(div().text_xs().text_color(theme::danger()).child(e))
+                    })
                     .child(
                         div()
-                            .flex()
-                            .gap_2()
-                            .items_center()
-                            // Same left edge + width as the search box above; the
-                            // label sits right of the field to mirror the hint line.
-                            .child(div().w(px(360.)).child(dsl.clone()))
-                            .child(div().text_xs().text_color(theme::dim()).child("filter"))
-                            .when_some(dsl_error, |d, e| {
-                                d.child(div().text_xs().text_color(theme::danger()).child(e))
-                            }),
+                            .text_xs()
+                            .text_color(if self.insert {
+                                theme::good()
+                            } else {
+                                theme::faint()
+                            })
+                            .child(self.status.clone().unwrap_or_else(|| {
+                                if self.insert {
+                                    SharedString::default()
+                                } else {
+                                    format!("{total} matches").into()
+                                }
+                            })),
                     )
-                    // Facet chips: the primary filter surface.
-                    .child(chip_panel.into_any_element())
-                    // Pinned entries: jump chips with a sibling x to drop them.
-                    .when(!pin_chips.is_empty(), |d| {
+                    // Filters [f] toggle: the badge counts active
+                    // filters when the drawer is collapsed.
+                    .child(
+                        div()
+                            .id("wiki-filters-toggle")
+                            .cursor_pointer()
+                            .px_2()
+                            .h(px(24.))
+                            .rounded_md()
+                            .when(drawer_open, |d| d.bg(theme::active()))
+                            .border_1()
+                            .border_color(theme::border_strong())
+                            .text_xs()
+                            .text_color(theme::subtext())
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child("Filters [f]")
+                            .when(!drawer_open && filter_count > 0, |d| {
+                                d.child(pill(filter_count.to_string(), theme::accent()))
+                            })
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.drawer = !this.drawer;
+                                this.popover = None;
+                                cx.notify();
+                            })),
+                    )
+                    // Sheet-lens pills: only with a sheet in hand.
+                    .when(has_sheet, |d| {
                         d.child(
                             div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_1()
-                                .items_center()
-                                .child(div().text_xs().text_color(theme::dim()).child("pinned:"))
-                                .children(pin_chips),
+                                .id("wiki-lens-owned")
+                                .cursor_pointer()
+                                .px_2()
+                                .h(px(24.))
+                                .rounded_full()
+                                .when(owned_on, |dd| dd.bg(theme::good()))
+                                .text_xs()
+                                .text_color(if owned_on {
+                                    theme::accent_text()
+                                } else {
+                                    theme::muted()
+                                })
+                                .child("Owned")
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.toggle(Group::Sheet, "owned", cx);
+                                })),
                         )
-                    }),
+                        .child(
+                            div()
+                                .id("wiki-lens-eligible")
+                                .cursor_pointer()
+                                .px_2()
+                                .h(px(24.))
+                                .rounded_full()
+                                .when(eligible_on, |dd| dd.bg(theme::arcane()))
+                                .text_xs()
+                                .text_color(if eligible_on {
+                                    theme::accent_text()
+                                } else {
+                                    theme::muted()
+                                })
+                                .child("Eligible")
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.toggle(Group::Sheet, "eligible", cx);
+                                })),
+                        )
+                    })
+                    // Compare (N) [v].
+                    .child(
+                        div()
+                            .id("wiki-compare-toggle")
+                            .cursor_pointer()
+                            .px_2()
+                            .h(px(24.))
+                            .rounded_md()
+                            .when(compare_on, |d| d.bg(theme::active()))
+                            .border_1()
+                            .border_color(theme::border_strong())
+                            .text_xs()
+                            .text_color(theme::subtext())
+                            .child(format!("Compare ({pins_n}) [v]"))
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                if !this.compare && this.pinned.len() < 2 {
+                                    this.status =
+                                        Some("compare needs two pins (p first)".into());
+                                    cx.notify();
+                                    return;
+                                }
+                                this.compare = !this.compare;
+                                this.popover = None;
+                                cx.notify();
+                            })),
+                    ),
             )
+            // ---- pin strip (28px): pinned entries as tabs; above the
+            // breadcrumb bar. Hidden when nothing is pinned. ----
+            .when(!pin_tabs.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .h(px(design::WIKI_PIN))
+                        .child(div().text_xs().text_color(theme::dim()).child("pinned"))
+                        .children(pin_tabs),
+                )
+            })
+            // ---- breadcrumb bar (28px): structural lineage of the
+            // selected entry; u steps up, ▾ opens the sibling menu. ----
+            .when(!crumbs.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .h(px(design::WIKI_CRUMB))
+                        .child(div().text_xs().text_color(theme::dim()).child("›"))
+                        .children(crumbs),
+                )
+            })
+            // ---- collapsible facet drawer: the full chip grid docks
+            // under the strip; f or esc folds it away. ----
+            .when(drawer_open, |d| {
+                d.child(
+                    div()
+                        .border_t_1()
+                        .border_color(theme::border())
+                        .child(chip_panel.into_any_element()),
+                )
+            })
+            // ---- the pane row: rail | results | detail + context rail.
+            // Docked edge-to-edge with 1px hairlines (§2). ----
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    // Rail | hairline | hit list | hairline | detail.
                     .child(div().bg(theme::surface()).p_1().min_h_0().child(rail_panel))
                     .child(div().w(px(1.)).bg(theme::border()))
                     // Hit list: virtualized — only visible rows are
@@ -2341,7 +3291,7 @@ impl Render for WikiView {
                         div()
                             .flex()
                             .flex_col()
-                            .w(px(430.))
+                            .w(px(design::WIKI_LIST))
                             .min_h_0()
                             .bg(theme::surface())
                             .p_1()
@@ -2380,22 +3330,92 @@ impl Render for WikiView {
                             ),
                     )
                     .child(div().w(px(1.)).bg(theme::border()))
-                    // Detail pane: its own cached entity (see ChipPanel
-                    // for the reasoning); repaints only when `sync_detail`
-                    // pushes. The elevated fill separates it from the list.
+                    // Detail pane (main column + context sub-rail live
+                    // inside DetailPanel): its own cached entity;
+                    // repaints only when `sync_detail`/compare push.
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .bg(theme::surface_alt())
-                            .p_2()
                             .child(detail_panel),
                     ),
             );
+        // The sibling popover rides an absolute overlay: surface_alt
+        // fill + 1px border_strong (§2), listing the tier's siblings in
+        // canonical order with the current entry marked.
+        let popover = self.popover.map(|tier| {
+            let sibs: Vec<(WikiKind, String, String, bool)> = self
+                .sel_row()
+                .and_then(|row| self.index.row(row).lineage.get(tier))
+                .map(|seg| {
+                    let cur = self
+                        .hits
+                        .get(self.sel)
+                        .map(|&r| (self.index.row(r).id.kind, self.index.row(r).id.index.clone()));
+                    seg.siblings
+                        .iter()
+                        .map(|s| {
+                            let name = self
+                                .index
+                                .find(s.0, &s.1)
+                                .map_or_else(|| s.1.clone(), |j| self.index.row(j).name.clone());
+                            let current = cur == Some((s.0, s.1.clone()));
+                            (s.0, s.1.clone(), name, current)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let rows: Vec<_> = sibs
+                .into_iter()
+                .enumerate()
+                .map(|(slot, (kind, index, name, current))| {
+                    let index = index.clone();
+                    div()
+                        .id(("wiki-sib", slot))
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .when(current, |d| d.bg(theme::active()))
+                        .text_color(if current {
+                            theme::text()
+                        } else {
+                            theme::subtext()
+                        })
+                        .child(name)
+                        .on_click(move |_, window, cx| {
+                            window.dispatch_action(
+                                Box::new(SiblingPick {
+                                    tier,
+                                    kind,
+                                    index: index.clone().into(),
+                                }),
+                                cx,
+                            );
+                        })
+                })
+                .collect();
+            div()
+                .absolute()
+                .top(px(92.))
+                .left(px(180.))
+                .w(px(280.))
+                .max_h(px(360.))
+                .id("wiki-ctx-rail")
+                .overflow_y_scroll()
+                .bg(theme::surface_alt())
+                .border_1()
+                .border_color(theme::border_strong())
+                .rounded_md()
+                .py_1()
+                .child(div().px_2().pb_1().text_xs().text_color(theme::dim()).child("siblings"))
+                .children(rows)
+        });
         // The ruling form rides the sheet's scrim treatment. While it is
         // open the selection/clipboard macro is NOT attached: its
-        // handlers mutate the wiki's own search field, and FORM_CTX
+        // handlers mutate the wiki's own query strip, and FORM_CTX
         // rebinds those same actions for the form's field.
         if let Some(form) = self.ruling.clone() {
             base.child(
@@ -2410,17 +3430,24 @@ impl Render for WikiView {
                     .child(form),
             )
         } else {
-            crate::field_key_actions!(base, cx, after_wiki_change)
+            let base = crate::field_key_actions!(base, cx, after_wiki_change);
+            match popover {
+                Some(p) => base.child(p),
+                None => base,
+            }
         }
     }
 }
-
 /// The kind rail, its own cached entity: 13 buttons that repaint only
 /// when the kind gate moves — search keystrokes and cursor moves leave
 /// it frozen. Counts are static per corpus; the gate is pushed in by
 /// `sync_rail`; clicks dispatch `RailPick` back to the wiki.
 struct RailPanel {
     counts: Vec<(WikiKind, usize)>,
+    /// Vault (campaign-layer) kinds with at least one note, in RAIL
+    /// order — the VAULT section, so campaign notes never blur into
+    /// the rules corpus.
+    vault: Vec<(WikiKind, usize)>,
     selected: Vec<WikiKind>,
     /// Scroll viewport: 22 kinds no longer fit the pane. The handle
     /// lives here (the entity is cached) so the offset survives syncs.
@@ -2429,6 +3456,11 @@ struct RailPanel {
     /// scroll-to-active — a plain re-render must not fight the user's
     /// own wheeling.
     last_selected: Vec<WikiKind>,
+    /// SAVED section: smart queries from queries.json.
+    saved: Vec<SavedQuery>,
+    saved_open: bool,
+    /// Campaign name for the `VAULT: <CAMPAIGN>` header.
+    vault_label: SharedString,
 }
 
 impl RailPanel {
@@ -2438,17 +3470,74 @@ impl RailPanel {
     }
 }
 
+/// 11px/600 uppercase section header (design-language §3 type scale).
+fn rail_header(label: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(11.))
+        .font_weight(gpui::FontWeight(600.0))
+        .text_color(theme::dim())
+        .pt_1()
+        .child(label.into())
+}
+
 impl Render for RailPanel {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The gate moved: put the active kind on screen.
         if self.selected != self.last_selected {
             self.last_selected = self.selected.clone();
-            if let [kind] = self.selected.as_slice()
-                && let Some(slot) = self.counts.iter().position(|(k, _)| *k == *kind)
-            {
-                self.scroll.scroll_to_item(slot);
+            if let [kind] = self.selected.as_slice() {
+                // The flat child list is: SAVED header, saved rows (when
+                // open), CORPUS header, corpus buttons, [VAULT header,
+                // vault buttons]. Walk that layout to find the active
+                // kind's slot.
+                let saved_n = usize::from(self.saved_open) * self.saved.len();
+                if let Some(pos) = self.counts.iter().position(|(k, _)| *k == *kind) {
+                    self.scroll.scroll_to_item(2 + saved_n + pos);
+                } else if let Some(pos) = self.vault.iter().position(|(k, _)| *k == *kind) {
+                    self.scroll.scroll_to_item(3 + saved_n + self.counts.len() + pos);
+                }
             }
         }
+        // SAVED: smart queries (collapsible).
+        let mut saved_rows: Vec<_> = Vec::new();
+        if self.saved_open {
+            for (slot, q) in self.saved.iter().enumerate() {
+                let name = q.name.clone();
+                saved_rows.push(
+                    div()
+                        .id(("wiki-saved", slot))
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .text_xs()
+                        .text_color(theme::subtext())
+                        .truncate()
+                        .on_click(move |_, window, cx| {
+                            window.dispatch_action(Box::new(SavedPick { slot }), cx);
+                        })
+                        .child(name)
+                        .into_any_element(),
+                );
+            }
+        }
+        let saved_header = div()
+            .id("wiki-saved-header")
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap_1()
+            .on_click(cx.listener(|this, _, _window, cx| {
+                this.saved_open = !this.saved_open;
+                cx.notify();
+            }))
+            .child(rail_header(format!(
+                "SAVED {} {}",
+                if self.saved_open { "▾" } else { "▸" },
+                self.saved.len()
+            )))
+            .when(!self.saved.is_empty(), |d| d.children(saved_rows));
+        // CORPUS: rules kinds (SRD + packs).
         let buttons: Vec<_> = self
             .counts
             .iter()
@@ -2474,6 +3563,32 @@ impl Render for RailPanel {
                     .child(format!("{} ({n})", k.label()))
             })
             .collect();
+        // VAULT: campaign-note kinds, only when the campaign has any.
+        let vault_rows: Vec<_> = self
+            .vault
+            .iter()
+            .enumerate()
+            .map(|(slot, (k, n))| {
+                let kind = *k;
+                let active = self.selected.as_slice() == [kind];
+                div()
+                    .id(("wiki-vault-kind", slot))
+                    .cursor_pointer()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .when(active, |d| d.bg(theme::active()))
+                    .text_color(if active {
+                        theme::text()
+                    } else {
+                        theme::muted()
+                    })
+                    .on_click(move |_, window, cx| {
+                        window.dispatch_action(Box::new(RailPick { kind }), cx);
+                    })
+                    .child(format!("{} ({n})", k.label()))
+            })
+            .collect();
         div()
             .id("wiki-rail")
             .size_full()
@@ -2483,7 +3598,16 @@ impl Render for RailPanel {
             .gap_1()
             .track_scroll(&self.scroll)
             .overflow_y_scroll()
+            .child(saved_header)
+            .child(rail_header("CORPUS"))
             .children(buttons)
+            .when(!vault_rows.is_empty(), |d| {
+                d.child(rail_header(format!(
+                    "VAULT: {}",
+                    self.vault_label.to_uppercase()
+                )))
+                .children(vault_rows)
+            })
             .into_any()
     }
 }
@@ -2563,6 +3687,11 @@ impl Render for ChipPanel {
 /// frozen through search keystrokes and list scrolling.
 struct DetailPanel {
     detail: Option<Detail>,
+    /// Compare mode (`v`): the pane swaps to a schema-aligned diff
+    /// matrix across the pinned entries.
+    compare: bool,
+    diff_only: bool,
+    compare_details: Vec<Detail>,
 }
 
 impl DetailPanel {
@@ -2571,7 +3700,12 @@ impl DetailPanel {
     }
 
     fn new() -> Self {
-        Self { detail: None }
+        Self {
+            detail: None,
+            compare: false,
+            diff_only: false,
+            compare_details: Vec::new(),
+        }
     }
 
     fn link_chip(kind: WikiKind, index: String, name: String, slot: usize) -> Stateful<Div> {
@@ -2582,7 +3716,7 @@ impl DetailPanel {
             .px_2()
             .py_0p5()
             .rounded_md()
-            .bg(theme::surface_alt())
+            .bg(theme::surface())
             .text_color(theme::arcane())
             .on_click(move |_, window, cx| {
                 window.dispatch_action(
@@ -2595,473 +3729,698 @@ impl DetailPanel {
             })
             .child(format!("{} · {}", kind.label(), name))
     }
-}
 
-impl Render for DetailPanel {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let base = div()
-            .id("wiki-detail")
-            .size_full()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap_1();
-        let Some(d) = self.detail.as_ref() else {
-            return base
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme::muted())
-                        .child("Pick a row to see the entry"),
-                )
-                .into_any();
-        };
-        let links_n = !d.links.is_empty();
-        let back_n = !d.back.is_empty();
-        let chips: Vec<_> = d
-            .links
-            .iter()
-            .enumerate()
-            .map(|(slot, (k, idx, name))| Self::link_chip(*k, idx.clone(), name.clone(), slot))
-            .collect();
-        let back_chips: Vec<_> = d
-            .back
-            .iter()
-            .enumerate()
-            .map(|(slot, (k, idx, name))| {
-                Self::link_chip(*k, idx.clone(), name.clone(), 1_000 + slot)
-            })
-            .collect();
-        base.child(
-            div()
-                .flex()
-                .gap_2()
-                .items_baseline()
-                .child(div().text_lg().child(d.name.clone()))
-                .when_some(d.save.clone(), |dd, s| {
-                    dd.child(Self::badge(format!("{s} save"), theme::arcane()))
-                })
-                .when(d.conc, |dd| dd.child(Self::badge("conc", theme::warn())))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::faint())
-                        .child(format!("{} · {}", d.kind_label, d.layer)),
-                ),
-        )
-        .child(
-            div()
-                .text_sm()
-                .text_color(theme::muted())
-                .child(d.summary.clone()),
-        )
-        // Campaign-note body (campaign plan C3): lines of spans; a
-        // resolved [[wikilink]] dispatches CampaignLink, everything
-        // else (markdown, unresolved links) is plain text.
-        .children(d.campaign_body.iter().enumerate().map(|(li, spans)| {
-            div()
-                .flex()
-                .flex_wrap()
-                .text_sm()
-                .children(spans.iter().enumerate().map(|(si, s)| {
-                    match &s.link {
-                        Some(target) => {
-                            let target = target.clone();
-                            div()
-                                .id(("wiki-body-link", li * 1_000 + si))
-                                .cursor_pointer()
-                                .text_color(theme::arcane())
-                                .child(s.text.clone())
-                                .on_click(move |_, window, cx| {
-                                    window.dispatch_action(
-                                        Box::new(CampaignLink {
-                                            target: target.clone().into(),
-                                        }),
-                                        cx,
-                                    );
-                                })
-                                .into_any_element()
-                        }
-                        None => div()
-                            .text_color(theme::text())
-                            .child(s.text.clone())
-                            .into_any_element(),
-                    }
-                }))
-        }))
-        // Campaign citations on SRD/library rows: notes in the vault
-        // that link this entry's name (max 5; click jumps to the row).
-        .when(!d.citations.is_empty(), |dd| {
-            dd.children(d.citations.iter().enumerate().map(|(slot, (k, path))| {
-                let (kind, path) = (*k, path.clone());
-                div()
-                    .id(("wiki-cite", slot))
+    /// One inline run rendered with theme tokens (markdown tree).
+    fn inline_span(run: &blackletter_types::wiki::markdown::Inline, slot: usize) -> AnyElement {
+        let mut d = div().text_color(theme::text()).child(run.text.clone());
+        if run.bold {
+            d = d.font_weight(gpui::FontWeight(600.0));
+        }
+        if run.italic {
+            d = d.italic();
+        }
+        if run.code {
+            d = d
+                .font_family(crate::design::MONO)
+                .text_xs()
+                .bg(theme::tint(theme::border(), 0.35))
+                .px_1()
+                .rounded(gpui::px(4.));
+        }
+        match &run.wikilink {
+            Some(target) => {
+                let target = target.clone();
+                d.id(("wiki-md-link", slot))
                     .cursor_pointer()
-                    .text_xs()
                     .text_color(theme::arcane())
-                    .child(format!("mentioned in: {path}"))
                     .on_click(move |_, window, cx| {
                         window.dispatch_action(
-                            Box::new(OpenLink {
-                                kind,
-                                index: path.clone().into(),
+                            Box::new(CampaignLink {
+                                target: target.clone().into(),
                             }),
                             cx,
                         );
                     })
-            }))
-        })
-        .when(!d.house_rules.is_empty(), |dd| {
-            // The house-rule join: ruled fields above the SRD prose,
-            // each with its citation (roadmap item 3).
-            dd.child(Self::badge("HOUSE RULE", theme::warn()))
-                .children(d.house_rules.iter().map(|(field, value, source)| {
+                    .into_any_element()
+            }
+            None => d.into_any_element(),
+        }
+    }
+
+    /// The markdown block tree for the prose column.
+    fn md_blocks(blocks: &[blackletter_types::wiki::markdown::Block]) -> Vec<AnyElement> {
+        use blackletter_types::wiki::markdown::Block;
+        let mut out: Vec<AnyElement> = Vec::new();
+        for (bi, b) in blocks.iter().enumerate() {
+            let el = match b {
+                Block::Heading { level, runs } => {
+                    let size = match level {
+                        1 => px(16.),
+                        2 => px(14.),
+                        _ => px(13.),
+                    };
                     div()
-                        .text_xs()
-                        .text_color(theme::subtext())
-                        .child(format!("{field} = {value}  —  {source}"))
-                }))
-        })
-        .when(d.addable, |dd| {
-            // flex row: a bare div in the detail column would stretch to
-            // full width and read as a gold bar, not a button.
-            dd.child(
-                div().flex().child(
-                    div()
-                        .id("wiki-add")
-                        .cursor_pointer()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(theme::accent())
-                        .text_xs()
-                        .text_color(theme::accent_text())
-                        .child("add to sheet (f2)")
-                        .on_click(|_, window, cx| window.dispatch_action(Box::new(WikiAdd), cx)),
-                ),
-            )
-        })
-        // flex row (like the add button): a bare div in the detail
-        // column stretches full-width, and a surface_alt fill on the
-        // surface_alt pane reads as no button at all (user report).
-        .child(
-            div().flex().child(
-                div()
-                    .id("wiki-pin-add")
-                    .cursor_pointer()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .border_1()
+                        .flex()
+                        .flex_wrap()
+                        .pt_1()
+                        .text_size(size)
+                        .font_weight(gpui::FontWeight(600.0))
+                        .text_color(theme::text())
+                        .children(runs.iter().enumerate().map(|(si, r)| {
+                            Self::inline_span(r, bi * 100 + si)
+                        }))
+                        .into_any_element()
+                }
+                Block::Paragraph { runs } => div()
+                    .flex()
+                    .flex_wrap()
+                    .text_size(px(13.))
+                    .line_height(px(13. * 1.45))
+                    .children(
+                        runs.iter()
+                            .enumerate()
+                            .map(|(si, r)| Self::inline_span(r, bi * 100 + si)),
+                    )
+                    .into_any_element(),
+                Block::ListItem { ordered, runs } => div()
+                    .flex()
+                    .flex_wrap()
+                    .pl_3()
+                    .text_size(px(13.))
+                    .child(
+                        div()
+                            .text_color(theme::muted())
+                            .child(match ordered {
+                                Some(n) => format!("{n}."),
+                                None => "•".to_string(),
+                            }),
+                    )
+                    .children(
+                        runs.iter()
+                            .enumerate()
+                            .map(|(si, r)| Self::inline_span(r, bi * 100 + si)),
+                    )
+                    .into_any_element(),
+                Block::Quote { runs } => div()
+                    .flex()
+                    .flex_wrap()
+                    .pl_2()
+                    .border_l_2()
                     .border_color(theme::border_strong())
+                    .text_size(px(13.))
+                    .text_color(theme::subtext())
+                    .children(
+                        runs.iter()
+                            .enumerate()
+                            .map(|(si, r)| Self::inline_span(r, bi * 100 + si)),
+                    )
+                    .into_any_element(),
+                Block::Code { lines } => div()
+                    .font_family(crate::design::MONO)
                     .text_xs()
                     .text_color(theme::subtext())
-                    .child(if d.pinned { "unpin" } else { "pin" })
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(WikiPin), cx)),
-            ),
-        )
-        .map(|dd| match d.on_sheet {
-            Some(true) => dd.child(Self::badge("owned", theme::good())),
-            Some(false) => dd.child(Self::badge("not owned", theme::muted())),
-            None => dd,
-        })
-        .when(!d.delta.is_empty(), |dd| {
-            dd.child(
-                div()
-                    .text_xs()
-                    .text_color(theme::dim())
-                    .child("if added (preview, nothing changes)"),
-            )
-            .children(d.delta.iter().map(|l| {
-                div()
-                    .text_xs()
-                    .text_color(if l.starts_with('+') {
-                        theme::good()
-                    } else if l.starts_with('-') {
-                        theme::danger()
-                    } else {
-                        theme::subtext()
-                    })
-                    .child(l.clone())
-            }))
-        })
-        .children(
-            d.paragraphs
-                .iter()
-                .map(|p| div().text_sm().child(p.clone())),
-        )
-        .when(!d.progression.is_empty(), |dd| {
-            dd.child(
-                div()
-                    .text_xs()
-                    .text_color(theme::dim())
-                    .child("progression (pb = prof bonus)"),
-            )
-            .children(d.progression.iter().map(|p| {
-                let mut line = format!("{}   PB +{}", p.level, p.prof);
-                if !p.slots.is_empty() {
-                    line.push_str(&format!("   [{}]", p.slots));
+                    .bg(theme::surface())
+                    .border_1()
+                    .border_color(theme::border())
+                    .rounded_md()
+                    .p_2()
+                    .children(lines.iter().map(|l| div().child(l.clone())))
+                    .into_any_element(),
+            };
+            out.push(el);
+        }
+        out
+    }
+
+    /// The schema-aligned diff matrix (compare mode): one row per
+    /// field, one column per pinned entry. Rows where every column
+    /// agrees dim under `d`; divergent rows carry a 2px gold marker.
+    fn matrix(&self) -> AnyElement {
+        let ds = &self.compare_details;
+        // Field order: identity first, then the schema-aligned stats
+        // (union across columns, first-seen order), then sheet delta.
+        let mut stat_keys: Vec<String> = Vec::new();
+        for d in ds {
+            for (k, _) in &d.stats {
+                if !stat_keys.contains(k) {
+                    stat_keys.push(k.clone());
                 }
-                if !p.features.is_empty() {
-                    line.push_str(&format!("   {}", p.features));
-                }
-                div().text_xs().child(line)
-            }))
-        })
-        .when(links_n, |dd| {
-            dd.child(div().text_xs().text_color(theme::dim()).child("links to"))
-                .child(div().flex().flex_wrap().gap_1().children(chips))
-        })
-        .when(back_n, |dd| {
-            dd.child(
+            }
+        }
+        let cols = ds.len();
+        let col_w = px(220.);
+        let header = div()
+            .flex()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(theme::border())
+            .child(div().w(px(110.)).text_xs().text_color(theme::dim()).child("field"))
+            .children(ds.iter().map(|d| {
                 div()
+                    .w(col_w)
                     .text_xs()
-                    .text_color(theme::dim())
-                    .child("linked from"),
-            )
-            .child(div().flex().flex_wrap().gap_1().children(back_chips))
-        })
-        .into_any()
-    }
-}
-
-/// The DSL bar: a second field entity (one `Field` per `FieldOwner`),
-/// pushing parsed filters into the wiki and pulling printed filters back
-/// out of it. A parse error keeps the last good filter and shows the
-/// message inline — the text path can never wedge the view.
-pub struct DslField {
-    focus_handle: FocusHandle,
-    field: Field,
-    error: Option<String>,
-    wiki: WeakEntity<WikiView>,
-}
-
-impl DslField {
-    fn new(wiki: WeakEntity<WikiView>, cx: &mut App) -> Self {
-        Self {
-            focus_handle: cx.focus_handle(),
-            field: Field::new(""),
-            error: None,
-            wiki,
-        }
-    }
-
-    fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        if self.field.text() == text {
-            return;
-        }
-        self.field = Field::new(text);
-        self.field.caret_to_end();
-        self.error = None;
-        cx.notify();
-    }
-}
-
-/// `$after` hook: parse the bar and push the AST into the wiki.
-pub fn after_dsl_change(d: &mut DslField, cx: &mut Context<DslField>) {
-    let text = d.field.text().to_string();
-    match parse_dsl(&text) {
-        Ok(f) => {
-            d.error = None;
-            let _ = d.wiki.update(cx, |v, cx| {
-                v.filter = f;
-                v.sel = 0;
-                v.refilter(cx);
-                cx.notify();
-            });
-        }
-        Err(e) => {
-            d.error = Some(e.to_string());
-        }
-    }
-    cx.notify();
-}
-
-impl FieldOwner for DslField {
-    fn field(&self) -> &Field {
-        &self.field
-    }
-
-    fn field_active(&self, cx: &App) -> bool {
-        self.wiki.upgrade().is_some_and(|w| w.read(cx).insert)
-    }
-
-    fn field_mut(&mut self) -> &mut Field {
-        &mut self.field
-    }
-
-    fn family(&self) -> SharedString {
-        crate::design::MONO.into()
-    }
-
-    fn size(&self) -> f32 {
-        12.0
-    }
-
-    fn focus(&self) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl gpui::EntityInputHandler for DslField {
-    fn text_for_range(
-        &mut self,
-        range_utf16: std::ops::Range<usize>,
-        actual_range: &mut Option<std::ops::Range<usize>>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<String> {
-        let (text, used) = self.field.text_in_utf16(range_utf16);
-        actual_range.replace(used);
-        Some(text)
-    }
-
-    fn selected_text_range(
-        &mut self,
-        _ignore_disabled_input: bool,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<gpui::UTF16Selection> {
-        Some(self.field.caret_selection())
-    }
-
-    fn marked_text_range(
-        &self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<std::ops::Range<usize>> {
-        None
-    }
-
-    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
-
-    fn character_index_for_point(
-        &mut self,
-        _point: gpui::Point<gpui::Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        None
-    }
-
-    fn replace_text_in_range(
-        &mut self,
-        range_utf16: Option<std::ops::Range<usize>>,
-        new_text: &str,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.field.replace_utf16(range_utf16, new_text);
-        after_dsl_change(self, cx);
-    }
-
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        range_utf16: Option<std::ops::Range<usize>>,
-        new_text: &str,
-        _new_selected_range: Option<std::ops::Range<usize>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.replace_text_in_range(range_utf16, new_text, window, cx);
-    }
-
-    fn bounds_for_range(
-        &mut self,
-        _range_utf16: std::ops::Range<usize>,
-        _bounds: gpui::Bounds<gpui::Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<gpui::Bounds<gpui::Pixels>> {
-        None
-    }
-}
-
-impl Focusable for DslField {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl Render for DslField {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let base = div()
-            .id("dsl-bar")
-            .w(px(420.))
-            .track_focus(&self.focus_handle)
-            .on_click(cx.listener(|this, _, window, cx| {
-                let fh = this.focus_handle.clone();
-                window.focus(&fh, cx);
-                if let Some(wiki) = this.wiki.upgrade() {
-                    wiki.update(cx, |v, cx| {
-                        v.insert = true;
-                        v.dsl_last = true;
-                        cx.notify();
-                    });
-                }
-            }))
-            .child(FieldElement::new(cx.entity()))
-            .on_action(
-                cx.listener(|this, _: &crate::field::FieldBackspace, _window, cx| {
-                    this.field_mut().backspace();
-                    after_dsl_change(this, cx);
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &crate::field::FieldDelete, _window, cx| {
-                    this.field_mut().delete_forward();
-                    after_dsl_change(this, cx);
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &crate::field::FieldDeleteWordBack, _window, cx| {
-                    this.field_mut().delete_word_back();
-                    after_dsl_change(this, cx);
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &crate::field::FieldLeft, _window, cx| {
-                    this.field_mut().step_caret(-1);
-                    cx.notify();
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &crate::field::FieldRight, _window, cx| {
-                    this.field_mut().step_caret(1);
-                    cx.notify();
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &crate::field::FieldSubmit, window, cx| {
-                    // enter commits like esc leaves: the bar keeps its
-                    // text, the wiki drops back to normal mode.
-                    if let Some(wiki) = this.wiki.upgrade() {
-                        let fh = wiki.update(cx, |v, _cx| {
-                            v.insert = false;
-                            v.focus_handle.clone()
-                        });
-                        window.focus(&fh, cx);
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &crate::field::FieldCancel, window, cx| {
-                    // esc leaves insert mode; the bar keeps its text.
-                    if let Some(wiki) = this.wiki.upgrade() {
-                        let fh = wiki.update(cx, |v, _cx| {
-                            v.insert = false;
-                            v.focus_handle.clone()
-                        });
-                        window.focus(&fh, cx);
-                    }
-                    cx.notify();
-                }),
+                    .font_weight(gpui::FontWeight(600.0))
+                    .truncate()
+                    .child(d.name.clone())
+            }));
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let row = |label: &str, vals: Vec<String>, slot: usize, rows: &mut Vec<AnyElement>| {
+            let all_same = vals.iter().all(|v| *v == vals[0]) && !vals.iter().any(|v| v.is_empty());
+            let diverged = !all_same;
+            let dim = self.diff_only && !diverged;
+            let any_val = vals.iter().any(|v| !v.is_empty());
+            if self.diff_only && !any_val {
+                return;
+            }
+            rows.push(
+                div()
+                    .id(("wiki-mx", slot))
+                    .flex()
+                    .gap_2()
+                    .px_2()
+                    .py_0p5()
+                    .border_b_1()
+                    .border_color(theme::border())
+                    .when(diverged, |d| d.border_l_2().border_color(theme::accent()))
+                    .when(dim, |d| d.opacity(0.45))
+                    .child(
+                        div()
+                            .w(px(110.))
+                            .text_xs()
+                            .text_color(theme::dim())
+                            .child(label.to_string()),
+                    )
+                    .children(vals.into_iter().map(|v| {
+                        div()
+                            .w(col_w)
+                            .text_xs()
+                            .font_family(crate::design::MONO)
+                            .text_color(theme::text())
+                            .truncate()
+                            .child(v)
+                    }))
+                    .into_any_element(),
             );
-        crate::field_key_actions!(base, cx, after_dsl_change)
+        };
+        row("kind", ds.iter().map(|d| d.kind_label.to_string()).collect(), 0, &mut rows);
+        row("layer", ds.iter().map(|d| d.layer.to_string()).collect(), 1, &mut rows);
+        for (ki, key) in stat_keys.iter().enumerate() {
+            let vals: Vec<String> = ds
+                .iter()
+                .map(|d| {
+                    d.stats
+                        .iter()
+                        .find(|(k, _)| k == key)
+                        .map_or_else(|| "-".to_string(), |(_, v)| v.clone())
+                })
+                .collect();
+            row(key, vals, 10 + ki, &mut rows);
+        }
+        row(
+            "summary",
+            ds.iter().map(|d| d.summary.clone()).collect(),
+            900,
+            &mut rows,
+        );
+        div()
+            .size_full()
+            .id("wiki-popover")
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .pt_2()
+                    .pb_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight(600.0))
+                            .child(format!("compare · {cols} entries")),
+                    )
+                    .child(
+                        div()
+                            .id("wiki-diff-only")
+                            .cursor_pointer()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
+                            .when(self.diff_only, |d| d.bg(theme::active()))
+                            .border_1()
+                            .border_color(theme::border_strong())
+                            .text_xs()
+                            .text_color(theme::subtext())
+                            .child("Diff only [d]")
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(WikiDiffOnly), cx)),
+                    ),
+            )
+            .child(header)
+            .children(rows)
+            .into_any_element()
     }
 }
 
+impl Render for DetailPanel {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        // Compare mode swaps the whole pane into the matrix.
+        if self.compare && self.compare_details.len() >= 2 {
+            return div().id("wiki-detail").size_full().child(self.matrix()).into_any();
+        }
+        div()
+            .id("wiki-detail")
+            .size_full()
+            .flex()
+            .child(
+                // ---- main reading column ----
+                {
+                    let mut col = div()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .id("wiki-md-col")
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_2();
+                    if let Some(d) = self.detail.as_ref() {
+                    let links_n = !d.links.is_empty();
+                    let back_n = !d.back.is_empty();
+                    let chips: Vec<_> = d
+                        .links
+                        .iter()
+                        .enumerate()
+                        .map(|(slot, (k, idx, name))| {
+                            Self::link_chip(*k, idx.clone(), name.clone(), slot)
+                        })
+                        .collect();
+                    let back_chips: Vec<_> = d
+                        .back
+                        .iter()
+                        .enumerate()
+                        .map(|(slot, (k, idx, name))| {
+                            Self::link_chip(*k, idx.clone(), name.clone(), 1_000 + slot)
+                        })
+                        .collect();
+                    col = col
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .items_baseline()
+                                .child(
+                                    div()
+                                        .text_size(px(18.))
+                                        .font_weight(gpui::FontWeight(600.0))
+                                        .child(d.name.clone()),
+                                )
+                                .child(Self::badge(
+                                    match d.layer {
+                                        "SRD" => "SRD 2014",
+                                        other => other,
+                                    },
+                                    match d.layer {
+                                        "SRD" => theme::arcane(),
+                                        "pack" => theme::good(),
+                                        _ => theme::warn(),
+                                    },
+                                ))
+                                .when_some(d.on_sheet, |dd, owned| {
+                                    dd.child(Self::badge(
+                                        if owned { "owned" } else { "not owned" },
+                                        if owned { theme::good() } else { theme::muted() },
+                                    ))
+                                })
+                                .when_some(d.save.clone(), |dd, s| {
+                                    dd.child(Self::badge(format!("{s} save"), theme::arcane()))
+                                })
+                                .when(d.conc, |dd| dd.child(Self::badge("conc", theme::warn())))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::faint())
+                                        .child(d.kind_label.to_string()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(theme::muted())
+                                .child(d.summary.clone()),
+                        );
+                    // Tabular stat ledger: 4-column key/value strip with
+                    // hairline dividers, mono values (never a run-on
+                    // metadata sentence).
+                    if !d.stats.is_empty() {
+                        let cells: Vec<_> = d
+                            .stats
+                            .chunks(4)
+                            .map(|chunk| {
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .py_0p5()
+                                    .border_b_1()
+                                    .border_color(theme::border())
+                                    .children(chunk.iter().map(|(k, v)| {
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme::dim())
+                                                    .child(k.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_family(crate::design::MONO)
+                                                    .text_color(theme::text())
+                                                    .truncate()
+                                                    .child(v.clone()),
+                                            )
+                                    }))
+                            })
+                            .collect();
+                        col = col.child(div().flex().flex_col().children(cells));
+                    }
+                    // House-rule inset box: 2px left bar, citation stays
+                    // clickable through OpenLink (campaign note rows).
+                    if !d.house_rules.is_empty() {
+                        col = col.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .pl_2()
+                                .py_1()
+                                .border_l_2()
+                                .border_color(theme::warn())
+                                .bg(theme::tint(theme::warn(), 0.06))
+                                .child(Self::badge("HOUSE RULE", theme::warn()))
+                                .children(d.house_rules.iter().map(|(field, value, source)| {
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::subtext())
+                                        .child(format!("{field} = {value}  —  {source}"))
+                                })),
+                        );
+                    }
+                    // Prose & rulings: campaign notes render their span
+                    // lines (clickable wikilinks); SRD/pack prose flows
+                    // through the markdown block tree.
+                    if !d.campaign_body.is_empty() {
+                        col = col.children(d.campaign_body.iter().enumerate().map(|(li, spans)| {
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .text_size(px(13.))
+                                .line_height(px(13. * 1.45))
+                                .children(spans.iter().enumerate().map(|(si, s)| {
+                                    match &s.link {
+                                        Some(target) => {
+                                            let target = target.clone();
+                                            div()
+                                                .id(("wiki-body-link", li * 1_000 + si))
+                                                .cursor_pointer()
+                                                .text_color(theme::arcane())
+                                                .child(s.text.clone())
+                                                .on_click(move |_, window, cx| {
+                                                    window.dispatch_action(
+                                                        Box::new(CampaignLink {
+                                                            target: target.clone().into(),
+                                                        }),
+                                                        cx,
+                                                    );
+                                                })
+                                                .into_any_element()
+                                        }
+                                        None => div()
+                                            .text_color(theme::text())
+                                            .child(s.text.clone())
+                                            .into_any_element(),
+                                    }
+                                }))
+                        }));
+                    } else {
+                        col = col.children(Self::md_blocks(&d.blocks));
+                    }
+                    // Class/subclass 1-20 progression ledger.
+                    if !d.progression.is_empty() {
+                        col = col
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::dim())
+                                    .child("progression (pb = prof bonus)"),
+                            )
+                            .children(d.progression.iter().map(|p| {
+                                let mut line = format!("{:>2}   PB +{}", p.level, p.prof);
+                                if !p.slots.is_empty() {
+                                    line.push_str(&format!("   [{}]", p.slots));
+                                }
+                                if !p.features.is_empty() {
+                                    line.push_str(&format!("   {}", p.features));
+                                }
+                                div()
+                                    .text_xs()
+                                    .font_family(crate::design::MONO)
+                                    .child(line)
+                            }));
+                    }
+                    // Links & backlinks stay at the bottom of the main
+                    // column too (the context rail repeats them numbered).
+                    col = col
+                        .when(links_n, |dd| {
+                            dd.child(div().text_xs().text_color(theme::dim()).child("links to"))
+                                .child(div().flex().flex_wrap().gap_1().children(chips))
+                        })
+                        .when(back_n, |dd| {
+                            dd.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::dim())
+                                    .child("linked from"),
+                            )
+                            .child(div().flex().flex_wrap().gap_1().children(back_chips))
+                        });
+                    } else {
+                        col = col.child(
+                            div()
+                                .text_sm()
+                                .text_color(theme::muted())
+                                .child("Pick a row to see the entry"),
+                        );
+                    }
+                    col
+                },
+            )
+            .child(div().w(px(1.)).bg(theme::border()))
+            // ---- context sub-rail (240px): lineage tree, sheet delta +
+            // primary/secondary buttons, numbered links. ----
+            .child({
+                let mut rail = div()
+                    .w(px(design::WIKI_CTX_RAIL))
+                    .min_h_0()
+                    .id("wiki-matrix")
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_2()
+                    .bg(theme::surface());
+                if let Some(d) = self.detail.as_ref() {
+                    // Lineage & siblings tree: the innermost tier's
+                    // siblings as an indented outline, current entry
+                    // gold-barred. One click bounces across a kit.
+                    if let Some(seg) = d.lineage.iter().rev().find(|s| !s.siblings.is_empty()) {
+                        let mut tree = div().flex().flex_col().gap_0p5().child(
+                            div()
+                                .text_xs()
+                                .text_color(theme::dim())
+                                .child(seg.label.clone()),
+                        );
+                        for (slot, sib) in seg.siblings.iter().enumerate() {
+                            let (kind, index) = (sib.0, sib.1.clone());
+                            let name = d
+                                .lineage
+                                .iter()
+                                .find(|s| s.entry.as_ref().is_some_and(|e| e == sib))
+                                .map(|s| s.label.clone())
+                                .unwrap_or_else(|| sib.1.rsplit('/').next().unwrap_or(&sib.1).to_string());
+                            tree = tree.child(
+                                div()
+                                    .id(("wiki-tree", slot))
+                                    .cursor_pointer()
+                                    .pl_2()
+                                    .py_0p5()
+                                    .text_xs()
+                                    .text_color(theme::subtext())
+                                    .truncate()
+                                    .on_click(move |_, window, cx| {
+                                        window.dispatch_action(
+                                            Box::new(OpenLink {
+                                                kind,
+                                                index: index.clone().into(),
+                                            }),
+                                            cx,
+                                        );
+                                    })
+                                    .child(name),
+                            );
+                        }
+                        rail = rail
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight(600.0))
+                                    .text_color(theme::dim())
+                                    .child("LINEAGE"),
+                            )
+                            .child(tree);
+                    }
+                    // Sheet delta preview + the pane's two buttons.
+                    rail = rail
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight(600.0))
+                                .text_color(theme::dim())
+                                .child("SHEET"),
+                        )
+                        .when(!d.delta.is_empty(), |dd| {
+                            dd.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::dim())
+                                    .child("if added (preview, nothing changes)"),
+                            )
+                            .children(d.delta.iter().map(|l| {
+                                div()
+                                    .text_xs()
+                                    .font_family(crate::design::MONO)
+                                    .text_color(if l.starts_with('+') {
+                                        theme::good()
+                                    } else if l.starts_with('-') {
+                                        theme::danger()
+                                    } else {
+                                        theme::subtext()
+                                    })
+                                    .child(l.clone())
+                            }))
+                        })
+                        .when(d.addable, |dd| {
+                            dd.child(
+                                div()
+                                    .id("wiki-add")
+                                    .cursor_pointer()
+                                    .w_full()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(theme::accent())
+                                    .text_xs()
+                                    .text_color(theme::accent_text())
+                                    .child("Add to Sheet [F2]")
+                                    .on_click(|_, window, cx| {
+                                        window.dispatch_action(Box::new(WikiAdd), cx)
+                                    }),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("wiki-pin-add")
+                                .cursor_pointer()
+                                .w_full()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(theme::border_strong())
+                                .text_xs()
+                                .text_color(theme::subtext())
+                                .child(if d.pinned { "Unpin [p]" } else { "Pin [p]" })
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(WikiPin), cx)
+                                }),
+                        );
+                    // Links & backlinks, numbered 1-9 (shift-1..9 follows
+                    // them; the tray says so).
+                    let numbered: Vec<_> = d
+                        .links
+                        .iter()
+                        .take(9)
+                        .enumerate()
+                        .map(|(slot, (k, idx, name))| {
+                            let (kind, index) = (*k, idx.clone());
+                            div()
+                                .id(("wiki-rail-link", slot))
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(theme::arcane())
+                                .truncate()
+                                .on_click(move |_, window, cx| {
+                                    window.dispatch_action(
+                                        Box::new(OpenLink {
+                                            kind,
+                                            index: index.clone().into(),
+                                        }),
+                                        cx,
+                                    );
+                                })
+                                .child(format!("{} · {}", slot + 1, name))
+                        })
+                        .collect();
+                    let cites: Vec<_> = d
+                        .citations
+                        .iter()
+                        .enumerate()
+                        .map(|(slot, (k, path))| {
+                            let (kind, path) = (*k, path.clone());
+                            let label = format!("mentioned in: {path}");
+                            div()
+                                .id(("wiki-rail-cite", slot))
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(theme::arcane())
+                                .truncate()
+                                .on_click(move |_, window, cx| {
+                                    window.dispatch_action(
+                                        Box::new(OpenLink {
+                                            kind,
+                                            index: path.clone().into(),
+                                        }),
+                                        cx,
+                                    );
+                                })
+                                .child(label)
+                        })
+                        .collect();
+                    rail = rail
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight(600.0))
+                                .text_color(theme::dim())
+                                .child("LINKS"),
+                        )
+                        .children(numbered)
+                        .children(cites);
+                }
+                rail
+            })
+            .into_any()
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3218,11 +4577,11 @@ mod tests {
                     .all(|&h| v.index.row(h).id.kind == WikiKind::Class)
             );
             assert!(!v.hits.is_empty());
-            // The DSL bar must re-print too: a jump synced it once, and a
-            // stale bar would silently clobber the filter on next edit.
-            let dsl = v.dsl.clone().expect("dsl built by first render");
-            let bar = dsl.read(cx).field.text().to_string();
-            assert!(bar.contains("class"), "rail click re-prints the bar: {bar}");
+            // The query strip must re-print too: a jump synced it once,
+            // and a stale strip would silently clobber the filter on
+            // next edit. (The strip IS the DSL mirror now.)
+            let bar = v.field.text().to_string();
+            assert!(bar.contains("class"), "rail click re-prints the strip: {bar}");
             v.select_kind(WikiKind::Class, cx);
             assert!(v.hits.len() > 300, "gate cleared back to all spells");
         });
@@ -3363,17 +4722,15 @@ mod tests {
             // have fired the normal-mode chord.
             assert_eq!(v.sel, 0, "typing refilters, it does not chord");
         });
-        // tab toggles both ways: to the DSL bar, then back.
-        cx.simulate_keystrokes(view.into(), "tab");
+        // The unified strip: typing goes to the one field; esc leaves
+        // insert mode with the text intact, and i returns to the strip.
+        cx.simulate_keystrokes(view.into(), "escape i");
         cx.run_until_parked();
-        let _ = view.update(cx, |v, window, cx| {
-            let dsl = v.dsl.clone().expect("dsl built by first render");
-            assert!(dsl.read(cx).focus_handle.is_focused(window));
-        });
-        cx.simulate_keystrokes(view.into(), "tab");
+        cx.simulate_keystrokes(view.into(), "space b a l l");
         cx.run_until_parked();
         let _ = view.update(cx, |v, window, _cx| {
-            assert!(v.focus_handle.is_focused(window))
+            assert_eq!(v.field.text(), "fire ball", "the strip keeps its text");
+            assert!(v.focus_handle.is_focused(window), "i finds the strip");
         });
         // esc: back to normal — j scrolls again, text survives.
         cx.simulate_keystrokes(view.into(), "escape");
@@ -3381,19 +4738,9 @@ mod tests {
         cx.simulate_keystrokes(view.into(), "j");
         cx.run_until_parked();
         let _ = view.update(cx, |v, _window, _cx| {
-            assert_eq!(v.field.text(), "fire", "esc preserves the text");
+            assert_eq!(v.field.text(), "fire ball", "esc preserves the text");
             assert!(!v.insert);
-            assert_eq!(v.sel, 1, "j scrolls the fire-hits");
-        });
-        // i returns to the bar used last: tab to DSL, esc, i -> DSL again.
-        cx.simulate_keystrokes(view.into(), "tab escape i");
-        cx.run_until_parked();
-        let _ = view.update(cx, |v, window, cx| {
-            let dsl = v.dsl.clone().expect("dsl built by first render");
-            assert!(
-                dsl.read(cx).focus_handle.is_focused(window),
-                "i finds last bar"
-            );
+            assert!(v.sel >= 1, "j scrolls the fire-ball hits");
         });
         // esc out, p pins the selected entry.
         cx.simulate_keystrokes(view.into(), "escape p");
@@ -3418,8 +4765,7 @@ mod tests {
             v.toggle(Group::Sheet, "owned", cx);
             assert_eq!(v.filter.lens, Some(Lens::Owned));
             assert!(v.hits.is_empty(), "lens with no sheet matches nothing");
-            let dsl = v.dsl.clone().expect("dsl built on first render");
-            assert!(dsl.read(cx).field.text().contains("owned:yes"));
+            assert!(v.field.text().contains("owned:yes"), "the strip mirrors the lens");
             v.toggle(Group::Sheet, "owned", cx);
             assert_eq!(v.filter.lens, None);
             v.toggle(Group::Sheet, "eligible", cx);
@@ -3564,12 +4910,12 @@ mod tests {
         view.update(cx, |v, window, cx| window.focus(&v.focus_handle, cx))
             .unwrap();
         // WikiView::new gates on Spell; the first RailPick clears the
-        // gate, the second sets Character.
+        // gate, the second sets Monster (deep in the CORPUS section).
         for _ in 0..2 {
             view.update(cx, |_v, window, cx| {
                 window.dispatch_action(
                     Box::new(RailPick {
-                        kind: WikiKind::Character,
+                        kind: WikiKind::Monster,
                     }),
                     cx,
                 );
@@ -3742,18 +5088,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn dsl_bar_pushes_into_the_same_ast(cx: &mut TestAppContext) {
+    fn the_strip_parses_dsl_into_the_same_ast(cx: &mut TestAppContext) {
         let library = cx.new(|_| Library::default());
         let wiki =
             cx.add_window(|_window, cx| WikiView::new(corpus(), library, None, None, None, cx));
-        let weak = wiki.entity(cx).unwrap().downgrade();
-        let bar = cx.add_window(|_window, cx| DslField::new(weak.clone(), cx));
-        let _ = bar.update(cx, |d, _window, cx| {
-            d.field.insert("kind:spell level:3 school:evocation");
-            after_dsl_change(d, cx);
-            assert!(d.error.is_none());
-        });
-        let _ = wiki.update(cx, |v, _window, _cx| {
+        let _ = wiki.update(cx, |v, _window, cx| {
+            v.field.insert("kind:spell level:3 school:evocation");
+            after_wiki_change(v, cx);
+            assert!(v.dsl_error.is_none());
             assert_eq!(v.filter.kinds, vec![WikiKind::Spell]);
             assert!(v.hits.iter().all(|&i| {
                 let s = v.index.row(i).facets.spell.as_ref().unwrap();
@@ -3762,12 +5104,10 @@ mod tests {
             assert!(v.hits.iter().any(|&i| v.index.row(i).name == "Fireball"));
         });
         // Bad syntax: inline error, last good filter untouched.
-        let _ = bar.update(cx, |d, _window, cx| {
-            d.field = Field::new("colour:red");
-            after_dsl_change(d, cx);
-            assert!(d.error.is_some());
-        });
-        let _ = wiki.update(cx, |v, _window, _cx| {
+        let _ = wiki.update(cx, |v, _window, cx| {
+            v.field = Field::new("colour:red");
+            after_wiki_change(v, cx);
+            assert!(v.dsl_error.is_some());
             assert_eq!(v.filter.kinds, vec![WikiKind::Spell]);
         });
     }
@@ -4113,7 +5453,13 @@ mod tests {
         assert_eq!(ov.entries[0].source, "Endara/Wash.md");
         view.update(cx, |v, _window, _cx| {
             assert!(v.ruling.is_none(), "form dismisses after saving");
-            assert!(v.field.text().is_empty(), "the search field stayed clean");
+            // The strip mirrors the kind gate the test set; what must
+            // stay out of it is the form's own keystrokes.
+            let text = v.field.text();
+            assert!(
+                !text.contains("level") && !text.contains('4'),
+                "form keystrokes never reached the strip: {text:?}"
+            );
         })
         .ok();
         let _ = std::fs::remove_dir_all(campaign.parent().unwrap());

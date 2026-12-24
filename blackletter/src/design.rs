@@ -26,6 +26,16 @@ pub const GUTTER: f32 = 28.; // one left rail for every sheet list row
 pub const LABEL_COL: f32 = 88.; // wiki facet labels, right-aligned
 pub const FIELD_W: f32 = 360.; // search + DSL boxes share this width
 
+/// Wiki redesign (The Typeset Ledger pass): the unified query strip
+/// rides the top-bar height; the pin strip and breadcrumb bar are
+/// one-line rows; the three panes and the context sub-rail are fixed.
+pub const WIKI_STRIP: f32 = 36.; // unified query strip
+pub const WIKI_PIN: f32 = 28.; // pin strip (pinned-entry tabs)
+pub const WIKI_CRUMB: f32 = 28.; // structural breadcrumb bar
+pub const WIKI_RAIL: f32 = 160.; // left kind rail
+pub const WIKI_LIST: f32 = 260.; // middle results list
+pub const WIKI_CTX_RAIL: f32 = 240.; // right context sub-rail
+
 /// Fonts (docs/design-language.md fonts section, revised 2026-12-02):
 /// body text is Allo (the variable face — its registered family name is
 /// "Allo Variable"), every mono surface is JetBrains Mono. A missing

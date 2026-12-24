@@ -77,13 +77,20 @@ const DUNGEON_KEYS: &[(&str, &str)] = &[
     ("ctrl-,/.", "prev/next dungeon"),
 ];
 const WIKI_KEYS: &[(&str, &str)] = &[
-    ("i", "search"),
+    ("i", "query (type DSL or words)"),
     ("j/k", "move"),
+    ("f", "facet drawer"),
+    ("u", "parent (up one tier)"),
+    ("shift-h/l", "sibling step"),
+    ("b/shift-b", "jump history"),
+    ("v", "compare pins"),
+    ("d", "diff only (in compare)"),
     ("p", "pin"),
+    ("s", "save smart query"),
     ("f2", "add to sheet"),
+    ("r", "rule"),
     ("[ ]", "cycle kind"),
-    ("tab", "switch bars"),
-    ("esc", "leave insert"),
+    ("esc", "close popover/drawer, leave insert"),
 ];
 
 /// The app-wide keymap. Context-scoped contexts arrive with the modes; these
@@ -516,12 +523,18 @@ impl RootView {
             Mode::Wiki => {
                 let insert = self.wiki.as_ref().is_some_and(|w| w.read(cx).insert_mode());
                 if insert {
-                    vec![("esc", "done"), ("tab", "switch bars")]
+                    vec![("esc", "done"), ("enter", "commit")]
                 } else {
                     vec![
-                        ("i", "search"),
+                        ("i", "query"),
                         ("j/k", "move"),
+                        ("f", "filters"),
+                        ("u", "parent"),
+                        ("shift-h/l", "sibling"),
+                        ("b/shift-b", "history"),
+                        ("v", "compare"),
                         ("p", "pin"),
+                        ("s", "save query"),
                         ("f2", "add"),
                         ("r", "rule"),
                         ("[ ]", "kind"),

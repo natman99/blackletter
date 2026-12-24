@@ -18,3 +18,13 @@ Expand blackletter corpus system to have vtt assets all in one pack?
 Vtt: fix hotkeys on player window - remove buttons that shouldn't work, and also many buttons just affect the DM window from the player window
 
 Vtt: Phase 3a live zones — ~~zone_tags seam on DatabaseSpell (pack rows author them, kebab-case FromStr grammar)~~ 61ab2bb 2026-12-23; ~~PlaceZone/EndZone actor handlers (tags resolved server-side from the corpus slug, client-minted ZoneId survives WAL replay, shape clamp, duration->rounds cap)~~ 7171b65 2026-12-23; ~~z/[ ]/q zone brushes + ghost preview + mirror ZoneView stacks (aoe_fill/aoe_stroke shared materials, hidden=DM layer) + config packs= layered corpus~~ 039807c 2026-12-23. Fixture: test-assets/campaign-pack shadows spike-growth with difficult-terrain/movement-hazard/hidden. NOT yet verified interactively: the headless gui display delivers pointer events but not key events (wlrctl focus fails) — drive z/q by hand on the real desktop.
+
+Global: update README.md to reflect VTT existence and status
+
+Global: make installer script + desktop/app launcher shortcuts for linux + windows. Add icon to windows executable
+
+gui: remove duplicated theme crate (merge to blackletter_theme)
+
+Global: fix monolithic files across the codebase
+
+vtt: side portrait bar: single click -> select, double click -> focus camera on target (not the same as DM focus call, same-viewport camera only)

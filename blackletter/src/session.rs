@@ -98,6 +98,12 @@ pub fn campaign_overrides_path(campaign_root: &Path) -> PathBuf {
     campaign_root.join("house-rules.json")
 }
 
+/// Where the wiki's saved smart queries live (the rail's SAVED
+/// section): hand-editable JSON, same shape as the wiki's `s` writer.
+pub fn wiki_queries_path() -> Option<PathBuf> {
+    ProjectDirs::from("", "", "blackletter").map(|p| p.config_dir().join("queries.json"))
+}
+
 /// Where a campaign's own content pack lives: a `corpus/` folder in
 /// the campaign root, shipped with the campaign folder so a copied or
 /// synced campaign carries its non-SRD content. Merged AFTER the
