@@ -20,4 +20,7 @@
 pub mod actor;
 pub mod export;
 pub mod reload;
-pub mod wal;
+// The event log's storage layer lives in its own crate (schema
+// shared with the CLI's recap reader); re-exported so `crate::wal`
+// and `blackletter_server::wal` keep naming the same API.
+pub use blackletter_wal as wal;

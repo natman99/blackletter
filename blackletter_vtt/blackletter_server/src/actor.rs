@@ -65,7 +65,7 @@ pub struct World {
 /// The actor's durable side: WAL connection + dedup rings + seq.
 pub struct TableActor {
     pub world: World,
-    pub log: rusqlite::Connection,
+    pub log: blackletter_wal::rusqlite::Connection,
     pub seq: u64,
     /// One ring per session (plan's per-session buffer).
     rings: std::collections::HashMap<SessionId, DedupRing>,
@@ -265,7 +265,7 @@ pub enum Outcome {
 
 impl TableActor {
     #[must_use]
-    pub fn new(log: rusqlite::Connection, ring_capacity: usize) -> Self {
+    pub fn new(log: blackletter_wal::rusqlite::Connection, ring_capacity: usize) -> Self {
         let seq = wal::last_seq(&log).unwrap_or(0);
         Self {
             world: World::default(),

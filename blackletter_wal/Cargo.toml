@@ -1,0 +1,23 @@
+[package]
+name = "blackletter_wal"
+version = "0.1.0"
+edition = "2024"
+
+# The VTT event log's storage layer, shared by writer and readers:
+# the server appends (single writer), the CLI's recap reads
+# read-only over the same schema. One crate so the schema
+# (seq/op_id/payload + the UNIQUE(op_id) dedup index) lives once —
+# a reader that hand-rolls the schema silently rots when the
+# writer's evolves. Lives in the MAIN workspace: both workspaces
+# path-dep into it (the v2 workspace does this for
+# blackletter_protocol et al. already), and rusqlite stays out of
+# the Bevy profile's rebuild set.
+
+[dependencies]
+anyhow = { workspace = true }
+blackletter_protocol = { path = "../blackletter_protocol" }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]

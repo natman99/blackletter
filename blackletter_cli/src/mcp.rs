@@ -15,9 +15,14 @@ use anyhow::Context as _;
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{CallToolResult, ContentBlock},
+    model::{
+        CallToolResult, ContentBlock, ErrorData, ListResourcesResult, PaginatedRequestParams,
+        ReadResourceRequestParams, ReadResourceResult, ReadResourceResponse, Resource,
+        ResourceContents, ServerConfig,
+    },
     schemars, tool, tool_handler, tool_router,
 };
+use rmcp::service::{RequestContext, RoleServer};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -439,6 +444,11 @@ pub struct RulesTools {
     /// Campaign-notes layer from `--vault` (E1): read-only Shale bridge,
     /// empty (guard-rails) when the index is missing or foreign-schema.
     campaign: Option<CampaignIndex>,
+    /// The VTT event log (`--vtt-log`, plan §Phase 4b-1): unlocks the
+    /// `vtt://session/log` resource. Read-only — safe while the VTT
+    /// runs (WAL mode); the recap re-reads on every request, so the
+    /// ledger an agent sees is current to the last committed row.
+    vtt_log: Option<PathBuf>,
     // Required by the #[tool_router] macro convention; the generated
     // handlers rebuild via Self::tool_router(), so the field itself
     // reads as unused.
@@ -454,6 +464,7 @@ impl RulesTools {
         sheet: Option<PathBuf>,
         vault: Option<PathBuf>,
         library_path: Option<PathBuf>,
+        vtt_log: Option<PathBuf>,
     ) -> anyhow::Result<Self> {
         let corpus = Arc::new(suite::load_corpus(packs, overrides)?);
         let library = match &library_path {
@@ -475,6 +486,7 @@ impl RulesTools {
             library_hash: Mutex::new(0),
             sheet_path: sheet,
             campaign,
+            vtt_log,
             tool_router: Self::tool_router(),
         };
         // Seed the change detector with the file's current state.
@@ -1643,6 +1655,42 @@ fn tool_error(msg: impl Into<String>) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(msg.into())])
 }
 
+/// The plan's recap URI (plan §Phase 4b-1).
+const VTT_LOG_URI: &str = "vtt://session/log";
+
+/// The recap resource's logic lives here (value-level, like the
+/// tool helpers): the ServerHandler impl stays a thin async wrapper.
+impl RulesTools {
+    /// The advertised resources (empty without `--vtt-log`, polite
+    /// like the vault tools). Value-level so the test needs no live
+    /// service (RequestContext requires a real Peer).
+    pub(crate) fn vtt_log_resources(&self) -> Vec<Resource> {
+        if self.vtt_log.is_some() {
+            vec![Resource::new(VTT_LOG_URI, "session-log")
+                .with_title("VTT session log")
+                .with_description(
+                    "The tactical table's event ledger (plan \u{a7}Phase 4b-1): replayed \
+                     from the WAL, starred rows leading. Re-read per request.",
+                )
+                .with_mime_type("text/markdown")]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The resource's text body (the recap). Value-level like the
+    /// other tool helpers: errors are strings, the handler maps
+    /// them to resource-not-found.
+    pub(crate) fn vtt_log_recap_value(&self) -> Result<String, String> {
+        let path = self
+            .vtt_log
+            .as_ref()
+            .ok_or_else(|| "no --vtt-log configured on this server".to_string())?;
+        crate::recap::recap_file(path).map_err(|e| e.to_string())
+    }
+}
+
+
 #[tool_handler(
     name = "blackletter",
     instructions = "Blackletter is a D&D 5e (2014 SRD + private campaign packs) rules engine. \
@@ -1662,7 +1710,55 @@ fn tool_error(msg: impl Into<String>) -> CallToolResult {
                     prior knowledge of the rules — the corpus is the source of truth, including \
                     homebrew campaign rows and house rules."
 )]
-impl ServerHandler for RulesTools {}
+impl ServerHandler for RulesTools {
+    /// Override the macro's auto-generated info: tools AND resources
+    /// (the macro's builder only knows about sibling handler macros,
+    /// and resources have none in rmcp 3).
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(
+            rmcp::model::ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .build(),
+        )
+        .with_server_info(rmcp::model::Implementation::new(
+            "blackletter",
+            env!("CARGO_PKG_VERSION"),
+        ))
+    }
+
+    fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = Result<ListResourcesResult, ErrorData>>
+    + Send
+    + '_ {
+        let resources = self.vtt_log_resources();
+        std::future::ready(Ok(ListResourcesResult::with_all_items(resources)))
+    }
+
+    fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = Result<ReadResourceResponse, ErrorData>> + Send + '_
+    {
+        let result = if request.uri == VTT_LOG_URI {
+            self.vtt_log_recap_value()
+                .map(|text| {
+                    ReadResourceResult::new(vec![ResourceContents::text(text, VTT_LOG_URI)])
+                })
+                .map_err(|e| ErrorData::resource_not_found(e, None))
+        } else {
+            Err(ErrorData::resource_not_found(
+                format!("unknown resource uri {}", request.uri),
+                None,
+            ))
+        };
+        std::future::ready(result.map(ReadResourceResponse::from))
+    }
+}
 
 /// Serve the tools over MCP stdio until stdin closes. Blocking: the CLI
 /// owns its process, so a private tokio runtime beats making every
@@ -1673,11 +1769,12 @@ pub fn run(
     sheet: Option<PathBuf>,
     vault: Option<PathBuf>,
     library: Option<PathBuf>,
+    vtt_log: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     let rt = tokio::runtime::Runtime::new()
         .context("starting the tokio runtime for the MCP stdio server")?;
     rt.block_on(async {
-        let tools = RulesTools::new(packs, overrides, sheet, vault, library)?;
+        let tools = RulesTools::new(packs, overrides, sheet, vault, library, vtt_log)?;
         eprintln!(
             "blackletter mcp: {} wiki rows ready",
             tools.index.lock().expect("index lock").rows().len()
@@ -1699,7 +1796,7 @@ mod tests {
     use super::*;
 
     fn tools() -> RulesTools {
-        RulesTools::new(&[], &[], None, None, None).expect("the vendored SRD loads")
+        RulesTools::new(&[], &[], None, None, None, None).expect("the vendored SRD loads")
     }
 
     #[test]
@@ -1825,12 +1922,88 @@ mod tests {
     }
 
     #[test]
+    fn the_vtt_log_resource_lists_reads_and_weights_stars() {
+        // Plan §Phase 4b-1: --vtt-log unlocks vtt://session/log;
+        // without it the server lists nothing (polite, like the
+        // vault tools). The read goes through the recap (WAL replay
+        // -> ledger text, starred rows leading). Value-level helpers
+        // carry the logic (the repo's convention); the trait
+        // handlers are thin wrappers over them.
+        let dir = std::env::temp_dir().join(format!("bl_mcp_vttlog_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("table-events.db");
+        {
+            let conn = blackletter_wal::open(&path).unwrap();
+            let tok = blackletter_protocol::ids::TokenId::new_v4();
+            let dmg = blackletter_wal::append(
+                &conn,
+                &blackletter_protocol::commands::ClientCommand {
+                    op_id: blackletter_protocol::ids::OpId::new_v4(),
+                    expected_build_revision: None,
+                    expected_combat_revision: None,
+                    tx_id: None,
+                    payload: blackletter_protocol::commands::CommandPayload::ApplySheetDelta {
+                        token: tok,
+                        delta: blackletter_protocol::deltas::SheetDelta::AdjustHp {
+                            amount: -7,
+                            temp: 0,
+                        },
+                    },
+                },
+            )
+            .unwrap();
+            blackletter_wal::append(
+                &conn,
+                &blackletter_protocol::commands::ClientCommand {
+                    op_id: blackletter_protocol::ids::OpId::new_v4(),
+                    expected_build_revision: None,
+                    expected_combat_revision: None,
+                    tx_id: None,
+                    payload: blackletter_protocol::commands::CommandPayload::StarEntry { seq: dmg },
+                },
+            )
+            .unwrap();
+        }
+        let t = RulesTools::new(&[], &[], None, None, None, Some(path.clone()))
+            .expect("server with --vtt-log");
+
+        // get_info advertises BOTH capabilities (the macro's builder
+        // only knows tools; the override adds resources).
+        let info = t.get_info();
+        assert!(info.capabilities.resources.is_some(), "resources advertised");
+        assert!(info.capabilities.tools.is_some(), "tools still advertised");
+
+        // The advertised list names the plan's URI.
+        let listed = t.vtt_log_resources();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].uri, VTT_LOG_URI);
+
+        // The read: recap text with the ledger line and the star.
+        let text = t.vtt_log_recap_value().unwrap();
+        assert!(text.contains("damage -7"), "the ledger line renders: {text}");
+        assert!(text.contains('\u{2605}'), "the bookmark leads: {text}");
+
+        // Without --vtt-log: nothing advertised, the read refuses.
+        let bare = RulesTools::new(&[], &[], None, None, None, None).unwrap();
+        assert!(bare.vtt_log_resources().is_empty(), "no --vtt-log, no resources");
+        let err = bare.vtt_log_recap_value().unwrap_err();
+        assert!(err.contains("--vtt-log"), "{err}");
+
+        // A log path that vanished since startup: a clean error, not
+        // a panic (the recap's own guard).
+        std::fs::remove_dir_all(&dir).ok();
+        let err = t.vtt_log_recap_value().unwrap_err();
+        assert!(err.contains("no event log"), "{err}");
+    }
+
+    #[test]
     fn campaign_query_and_show_answer_from_a_fixture_vault() {
         let dir = std::env::temp_dir().join(format!("bl_mcp_vault_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         blackletter_types::campaign::fixture::create_fixture_vault(&dir).expect("fixture vault");
         let t =
-            RulesTools::new(&[], &[], None, Some(dir.clone()), None).expect("server with --vault");
+            RulesTools::new(&[], &[], None, Some(dir.clone()), None, None).expect("server with --vault");
         let v = t.campaign_query_value("wash").unwrap();
         let rows = v["rows"].as_array().unwrap();
         assert!(
@@ -2174,7 +2347,7 @@ mod tests {
     #[test]
     fn can_cast_refuses_an_unprepared_book_and_names_the_rule() {
         let sheet = wizard_sheet(false);
-        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf()), None, None).unwrap();
+        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf()), None, None, None).unwrap();
         let v = t.can_cast_value("fireball").unwrap();
         assert_eq!(v["can"], false, "{v}");
         assert!(
@@ -2190,7 +2363,7 @@ mod tests {
     #[test]
     fn can_cast_and_slot_status_answer_about_the_sheet() {
         let sheet = wizard_sheet(true);
-        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf()), None, None).unwrap();
+        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf()), None, None, None).unwrap();
         let v = t.slot_status_value().unwrap();
         assert_eq!(v["caster_level"], 5);
         let l3 = v["slots"]
@@ -2227,7 +2400,7 @@ mod tests {
         doc["meters"]["meters"]["spell_slot_3"]["spent"] = serde_json::json!(2);
         doc["concentrating"] = serde_json::json!({"spell_name": "Hypnotic Pattern", "save_dc": 14});
         std::fs::write(sheet.path(), serde_json::to_string(&doc).unwrap()).unwrap();
-        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf()), None, None).unwrap();
+        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf()), None, None, None).unwrap();
         let v = t.can_cast_value("fireball").unwrap();
         assert_eq!(v["can"], false, "{v}");
         assert!(
@@ -2268,7 +2441,7 @@ mod tests {
             "list",
             r#"[{"kind":"spell","index":"fireball","field":"level","value":4,"source":"GM ruling 2024-06-12"}]"#,
         );
-        let t = RulesTools::new(&[], &[f], None, None, None).unwrap();
+        let t = RulesTools::new(&[], &[f], None, None, None, None).unwrap();
         let v = t.house_rules_value();
         assert_eq!(v["count"], 1);
         assert_eq!(v["rules"][0]["index"], "fireball");
@@ -2301,7 +2474,7 @@ mod tests {
             "cast",
             r#"[{"kind":"spell","index":"fireball","field":"casting_time","value":"1 bonus action","source":"GM ruling"}]"#,
         );
-        let t = RulesTools::new(&[], &[f], None, None, None).unwrap();
+        let t = RulesTools::new(&[], &[f], None, None, None, None).unwrap();
         let v = t
             .cast_sequence_value(&["fireball".into(), "shield".into()], &[], &[])
             .unwrap();
@@ -2334,7 +2507,7 @@ mod tests {
             "conc",
             r#"[{"kind":"spell","index":"fireball","field":"concentration","value":true,"source":"house rule"}]"#,
         );
-        let t = RulesTools::new(&[], &[f], None, None, None).unwrap();
+        let t = RulesTools::new(&[], &[f], None, None, None, None).unwrap();
         let v = t.concentration_check_value("bless", "fireball").unwrap();
         assert_eq!(v["breaks"], true);
         assert!(
@@ -2364,7 +2537,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("library.json");
-        let t = RulesTools::new(&[], &[], None, None, Some(path.clone()))
+        let t = RulesTools::new(&[], &[], None, None, Some(path.clone()), None)
             .expect("server with --library");
 
         // Add: a minimal custom spell lands and is echoed with its index.
@@ -2454,7 +2627,7 @@ mod tests {
 
     #[test]
     fn library_write_tools_are_polite_without_a_library() {
-        let t = RulesTools::new(&[], &[], None, None, None).expect("server without --library");
+        let t = RulesTools::new(&[], &[], None, None, None, None).expect("server without --library");
         for r in [
             t.library_add_value("spell", json!({"name": "X"})),
             t.library_update_value("spell", "X", json!({"name": "X"})),

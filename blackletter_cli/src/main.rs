@@ -11,6 +11,7 @@ mod mcp;
 mod packtpl;
 mod print;
 mod query;
+mod recap;
 mod suite;
 
 use anyhow::Context as _;
@@ -197,6 +198,18 @@ enum Command {
         /// autosaves show up immediately.
         #[arg(long)]
         sheet: Option<PathBuf>,
+        /// VTT event log (the campaign folder's table-events.db):
+        /// unlocks the vtt://session/log resource (plan §Phase 4b-1).
+        /// Read-only — safe while the VTT is running.
+        #[arg(long)]
+        vtt_log: Option<PathBuf>,
+    },
+    /// Render a VTT session's event log (table-events.db) as ledger
+    /// text, with starred rows leading (plan §Phase 4b-1). Read-only:
+    /// safe while the VTT is running.
+    Recap {
+        /// The event log path (the campaign folder's table-events.db).
+        db: PathBuf,
     },
     /// Print a human-readable dump of a character sheet JSON.
     Print {
@@ -387,7 +400,13 @@ fn main() -> anyhow::Result<()> {
             vault,
             sheet,
             library,
-        } => mcp::run(&pack, &overrides, sheet, vault, library),
+            vtt_log,
+        } => mcp::run(&pack, &overrides, sheet, vault, library, vtt_log),
+        Command::Recap { db } => {
+            let text = recap::recap_file(&db)?;
+            println!("{text}");
+            Ok(())
+        }
         Command::Print { sheet, pack } => {
             let _pack = pack; // reserved: pack-aware names in a future dump refinement
             let c = read_sheet(&sheet)?;

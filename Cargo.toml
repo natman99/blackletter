@@ -25,6 +25,8 @@ lto = "thin"
 [workspace.dependencies]
 anyhow = "1.0.102"
 blackletter_types = { path = "blackletter_types" }
+blackletter_protocol = { path = "blackletter_protocol" }
+blackletter_wal = { path = "blackletter_wal" }
 # Zed's gpui as shipped in Zed 1.25.3 (same pin as shale). crates.io's gpui 0.2.2
 # is an older tree whose Wayland backend stalls its frame/present loop; this tag
 # has the rewritten frame-loop in gpui_linux. Apache-2.0.

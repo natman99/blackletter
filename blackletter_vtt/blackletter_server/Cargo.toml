@@ -18,7 +18,7 @@ blackletter_protocol = { path = "../../blackletter_protocol" }
 blackletter_table = { path = "../../blackletter_table" }
 blackletter_types = { path = "../../blackletter_types", features = ["serde"] }
 rand = "0.10"
-rusqlite = { version = "0.32", features = ["bundled"] }
+blackletter_wal = { path = "../../blackletter_wal" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 uuid = { version = "1", features = ["v4", "serde"] }

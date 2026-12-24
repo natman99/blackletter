@@ -6,6 +6,8 @@ edition = "2024"
 [dependencies]
 anyhow = { workspace = true }
 blackletter_types = { workspace = true, features = ["serde", "schema", "campaign"] }
+blackletter_protocol = { workspace = true }
+blackletter_wal = { workspace = true }
 clap = { workspace = true }
 directories = "6.0.0"
 schemars = "1.2.1"

@@ -2079,9 +2079,9 @@ dependencies = [
  "blackletter_protocol",
  "blackletter_table",
  "blackletter_types",
+ "blackletter_wal",
  "proptest",
  "rand",
- "rusqlite",
  "serde",
  "serde_json",
  "uuid",
@@ -2131,6 +2131,17 @@ dependencies = [
  "half",
  "serde",
  "toml",
+]
+
+[[package]]
+name = "blackletter_wal"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blackletter_protocol",
+ "rusqlite",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

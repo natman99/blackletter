@@ -1,12 +1,26 @@
-//! Server-owned SQLite event log, WAL mode (plan §"Crash-Safe
-//! Persistence"): every accepted command writes an immutable row
-//! (`seq`, `op_id`, payload) BEFORE broadcasting. The log is a NEW
-//! database in the campaign folder with no relationship to Shale's
-//! index (plan §2 — the query-only contract with Shale stands
-//! unchanged; this is the server's own writer).
+//! The VTT event log's storage layer (plan §"Crash-Safe
+//! Persistence"): a server-owned SQLite database in WAL mode, where
+//! every accepted command writes an immutable row (`seq`, `op_id`,
+//! payload) BEFORE broadcasting. The log is a NEW database in the
+//! campaign folder with no relationship to Shale's index (plan §2 —
+//! the query-only contract with Shale stands unchanged; this is the
+//! server's own writer).
+//!
+//! Why a crate of its own: the server is the single *writer*, but
+//! readers exist outside it — the CLI's recap (`blackletter_cli
+//! recap`) reads the same schema read-only. Putting the schema here
+//! means it lives once: a reader that hand-rolls `SELECT seq,
+//! op_id, payload FROM events` rots the moment the writer's schema
+//! evolves. Neither the server nor the CLI calls the other; both
+//! depend on this crate.
 //!
 //! Replay: read rows in seq order and re-apply — the exit gate
 //! requires exact state reconstruction from WAL replay.
+
+//! One rusqlite for the whole stack: the re-export below means the
+//! server and the CLI share this crate's version — no drift between
+//! writer and reader.
+pub use rusqlite;
 
 use std::path::Path;
 
@@ -19,6 +33,39 @@ use blackletter_protocol::commands::ClientCommand;
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)
         .with_context(|| format!("opening event log {}", path.display()))?;
+    init(&conn)?;
+    Ok(conn)
+}
+
+/// Open an EXISTING log read-only (the recap's path): no schema
+/// creation, no writes — WAL mode lets this run concurrently with
+/// the server's writer without blocking it. Fails cleanly when the
+/// file or the `events` table is missing (a fresh campaign has no
+/// log yet; that is not an error worth a stack trace).
+pub fn open_read_only(path: &Path) -> Result<Connection> {
+    anyhow::ensure!(path.exists(), "no event log at {}", path.display());
+    let conn = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )
+    .with_context(|| format!("opening the event log {}", path.display()))?;
+    let table: Option<String> = conn
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='events'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    anyhow::ensure!(
+        table.is_some(),
+        "no events table in {} (the campaign has no log yet?)",
+        path.display()
+    );
+    Ok(conn)
+}
+
+/// The schema + pragmas, factored out so `open` and tests share it.
+fn init(conn: &Connection) -> Result<()> {
     // WAL + synchronous=NORMAL is the standard durability/perf point:
     // commits survive process crashes; only power loss can drop the
     // last WAL group (acceptable: the log is replayed, and the plan's
@@ -35,7 +82,7 @@ pub fn open(path: &Path) -> Result<Connection> {
          );
          CREATE UNIQUE INDEX IF NOT EXISTS events_op_id ON events(op_id);",
     )?;
-    Ok(conn)
+    Ok(())
 }
 
 /// One replayed row.
@@ -59,10 +106,11 @@ pub fn append(conn: &Connection, cmd: &ClientCommand) -> Result<u64> {
     Ok(conn.last_insert_rowid() as u64)
 }
 
-/// All events with `seq > after`, in order (reconnect tail delivery
-/// and full replay share this).
+/// All events with `seq > after`, in order (reconnect tail delivery,
+/// full replay, and the recap's full read share this).
 pub fn read_after(conn: &Connection, after: u64) -> Result<Vec<Event>> {
-    let mut stmt = conn.prepare("SELECT seq, op_id, payload FROM events WHERE seq > ?1 ORDER BY seq")?;
+    let mut stmt =
+        conn.prepare("SELECT seq, op_id, payload FROM events WHERE seq > ?1 ORDER BY seq")?;
     let rows = stmt.query_map(params![after as i64], |r| {
         let seq: i64 = r.get(0)?;
         let op_id: String = r.get(1)?;
@@ -104,7 +152,7 @@ mod tests {
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
-                        tx_id: None,
+            tx_id: None,
             payload: CommandPayload::ApplySheetDelta {
                 token: TokenId::new_v4(),
                 delta: SheetDelta::AdjustHp { amount: -3, temp: 0 },
@@ -146,6 +194,23 @@ mod tests {
         let c = cmd();
         append(&conn, &c).unwrap();
         assert!(append(&conn, &c).is_err(), "UNIQUE(op_id) is the second line of defense");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn read_only_opens_a_written_log_and_refuses_a_missing_one() {
+        // The recap's path: a second connection over the same file,
+        // reading what the writer appended.
+        let (conn, dir) = temp_log("ro");
+        append(&conn, &cmd()).unwrap();
+        drop(conn);
+        let ro = open_read_only(&dir.join("events.db")).unwrap();
+        assert_eq!(read_after(&ro, 0).unwrap().len(), 1, "the reader sees the writer's row");
+        assert!(
+            append(&ro, &cmd()).is_err(),
+            "a read-only connection cannot append"
+        );
+        assert!(open_read_only(&dir.join("nope.db")).is_err(), "no file, clear error");
         std::fs::remove_dir_all(&dir).ok();
     }
 }
