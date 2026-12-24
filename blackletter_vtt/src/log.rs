@@ -530,6 +530,7 @@ pub fn record(
 
 /// Panel visibility (`j` toggles; the tray chip mirrors the state).
 #[derive(Resource, Default)]
+#[derive(Clone, Copy)]
 pub struct LogOpen(pub bool);
 
 /// Which entry is highlighted (a reaction row was clicked: scroll
@@ -546,9 +547,123 @@ pub struct LogHighlight(pub Option<u64>);
 pub struct LogJump(pub Option<u64>);
 
 /// `j` (any mode): toggle the log panel.
-pub fn log_key(keys: Res<ButtonInput<KeyCode>>, mut open: ResMut<LogOpen>) {
-    if keys.just_pressed(KeyCode::KeyJ) {
-        open.0 = !open.0;
+pub fn log_key(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut open: ResMut<LogOpen>,
+    mut commands: Commands,
+    inspector: Res<crate::chrome::InspectorOpen>,
+    mut panels: Query<&mut Node, With<crate::chrome::InspectorPanel>>,
+) {
+    if !keys.just_pressed(KeyCode::KeyJ) {
+        return;
+    }
+    open.0 = !open.0;
+    toggle_log_insets(&mut commands, open.0, *inspector, &mut panels);
+}
+
+/// Keep the two right-rail residents in step: while the inspector
+/// is open, an open ledger claims LOG_DOCK_PX at the bottom of the
+/// band and the inspector's bottom inset grows to match (and back
+/// when the ledger closes or the inspector opens over it).
+fn toggle_log_insets(
+    commands: &mut Commands,
+    log_open: bool,
+    inspector: crate::chrome::InspectorOpen,
+    panels: &mut Query<&mut Node, With<crate::chrome::InspectorPanel>>,
+) {
+    if !inspector.0 {
+        return;
+    }
+    for mut node in panels.iter_mut() {
+        node.bottom = Val::Px(if log_open {
+            crate::chrome::TRAY_PX + LOG_DOCK_PX + 1.0
+        } else {
+            crate::chrome::TRAY_PX
+        });
+    }
+    // The ledger rebuilds itself via sync_log_panel's change key;
+    // the inspector only needs its inset.
+    let _ = commands;
+}
+
+/// The collapsed-ledger toast strip (plan §2.6): two lines of the
+/// newest entries where the dock used to be, so closing the panel
+/// does not blind the DM to the table's last beats. Rebuilds only
+/// when the newest entry changes.
+#[allow(clippy::too_many_arguments)]
+pub fn log_toast(
+    open: Res<LogOpen>,
+    log: Res<TableLog>,
+    theme: Res<crate::theme::ActiveTheme>,
+    fonts: Res<crate::theme::UiFonts>,
+    cams: Res<crate::chrome::TableCameras>,
+    mut last: Local<Option<u64>>,
+    mut commands: Commands,
+    toasts: Query<Entity, With<LogToast>>,
+) {
+    let newest = log.entries.last().map(|e| e.id).unwrap_or(0);
+    if open.0 || *last == Some(newest) {
+        return;
+    }
+    *last = Some(newest);
+    for e in toasts.iter() {
+        commands.entity(e).despawn();
+    }
+    if newest == 0 {
+        return;
+    }
+    let p = &theme.palette;
+    let lines: Vec<String> = log
+        .entries
+        .iter()
+        .rev()
+        .take(2)
+        .map(|e| {
+            let who = match &e.actor {
+                Some(LogSegment::Entity { label, .. }) => label.clone(),
+                _ => "-".into(),
+            };
+            let what: String = e
+                .segments
+                .iter()
+                .map(|s| match s {
+                    LogSegment::Text(t) => t.clone(),
+                    LogSegment::Entity { label, .. } => label.clone(),
+                    LogSegment::Coord { x, y } => format!("({x}, {y})"),
+                    LogSegment::Delta { amount, unit } => format!("{amount} {unit}"),
+                })
+                .collect();
+            format!("{who} \u{b7} {what}")
+        })
+        .collect();
+    let root = commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(12.0),
+                bottom: Val::Px(crate::chrome::TRAY_PX + 6.0),
+                padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(2.0),
+                border: UiRect::all(Val::Px(1.0)),
+                ..default()
+            },
+            BackgroundColor(crate::chrome::col(p.surface_alt)),
+            BorderColor::all(crate::chrome::col(p.border_strong)),
+            LogToast,
+            bevy::ui::UiTargetCamera(cams.dm),
+        ))
+        .id();
+    for line in lines {
+        commands.entity(root).with_child((
+            Text::new(line),
+            TextFont {
+                font: fonts.regular.clone().into(),
+                font_size: FontSize::Px(10.0),
+                ..default()
+            },
+            TextColor(crate::chrome::col(p.text_dim)),
+        ));
     }
 }
 
@@ -574,6 +689,18 @@ pub fn cursor_in_panel(cursor: Vec2, window: Vec2) -> bool {
 
 #[derive(Component)]
 pub struct LogPanel;
+
+/// The docked ledger's height in the inspector band (plan §2.6:
+/// the log joins the INSPECTOR_PX band under the inspector; the
+/// hairline splitter is the log's top border — drag-to-resize is
+/// Phase 4 polish, the fixed split ships first).
+pub const LOG_DOCK_PX: f32 = 260.0;
+
+/// The collapsed-ledger toast strip (plan §2.6: collapsed -> the
+/// RollToast pattern): two lines of the newest entries, transient,
+/// pinned above the tray on the right.
+#[derive(Component)]
+pub struct LogToast;
 
 /// An inline action a ledger entry offers (plan §3b-3). The prompt
 /// entry carries the actions it can take; committing one stamps the
@@ -742,6 +869,7 @@ pub struct LogTokenPill;
 #[allow(clippy::too_many_arguments)]
 pub fn sync_log_panel(
     open: Res<LogOpen>,
+    inspector: Res<crate::chrome::InspectorOpen>,
     log: Res<TableLog>,
     filter: Res<LogFilter>,
     highlight: Res<LogHighlight>,
@@ -750,14 +878,14 @@ pub fn sync_log_panel(
     fonts: Res<crate::theme::UiFonts>,
     cams: Res<crate::chrome::TableCameras>,
     selection: Res<crate::input::Selection>,
-    mut last: Local<(bool, u64, u64, Option<u64>, usize, LogFilter)>,
+    mut last: Local<(bool, bool, u64, u64, Option<u64>, usize, LogFilter)>,
     mut commands: Commands,
     panels: Query<Entity, With<LogPanel>>,
 ) {
     let newest = log.entries.last().map(|e| e.id).unwrap_or(0);
     let newest_seq = log.entries.last().map(|e| e.seq).unwrap_or(0);
     let window = log.recent_roll_ops(5).len();
-    let key = (open.0, newest, newest_seq, highlight.0, window, *filter);
+    let key = (open.0, inspector.0, newest, newest_seq, highlight.0, window, *filter);
     if *last == key {
         return;
     }
@@ -772,16 +900,35 @@ pub fn sync_log_panel(
     let p = &theme.palette;
     let reactable: Vec<OpId> = log.recent_roll_ops(5);
 
+    // Docked (inspector open): the ledger joins the right rail,
+    // full-width INSPECTOR_PX, pinned to the tray; the inspector
+    // shrinks its bottom inset to match (toggle_inspector /
+    // log_open_toggle keep the two in step). The top border IS the
+    // hairline splitter. Floating (inspector closed): the old
+    // bottom-right card.
+    let docked = inspector.0;
     let panel = commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(12.0),
-                bottom: Val::Px(crate::chrome::TRAY_PX + 10.0),
-                width: Val::Px(300.0),
-                height: Val::Px(240.0),
+                right: if docked { Val::ZERO } else { Val::Px(12.0) },
+                bottom: Val::Px(crate::chrome::TRAY_PX),
+                width: if docked {
+                    Val::Px(crate::chrome::INSPECTOR_PX)
+                } else {
+                    Val::Px(300.0)
+                },
+                height: if docked {
+                    Val::Px(LOG_DOCK_PX)
+                } else {
+                    Val::Px(240.0)
+                },
                 flex_direction: FlexDirection::Column,
-                border: UiRect::all(Val::Px(1.0)),
+                border: if docked {
+                    UiRect::top(Val::Px(1.0))
+                } else {
+                    UiRect::all(Val::Px(1.0))
+                },
                 ..default()
             },
             BackgroundColor(crate::chrome::col(p.surface)),

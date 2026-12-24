@@ -284,6 +284,7 @@ fn main() {
                     chrome::inspector_key,
                     chrome::cheat_key,
                     log::log_key,
+                    log::log_toast,
                     chrome::sync_init_rail,
                     chrome::sync_inspector,
                     cam::camera_input,

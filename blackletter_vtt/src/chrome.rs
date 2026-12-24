@@ -262,10 +262,20 @@ pub fn spawn_chrome(
     fonts: Res<UiFonts>,
     assets: Res<AssetServer>,
     inspector: Res<InspectorOpen>,
+    log_open: Res<crate::log::LogOpen>,
 ) {
-    spawn_chrome_for(&mut commands, cams.dm, &theme, &fonts, &assets, &inspector, true);
+    spawn_chrome_for(&mut commands, cams.dm, &theme, &fonts, &assets, &inspector, &log_open, true);
     if let Some(p) = cams.player {
-        spawn_chrome_for(&mut commands, p, &theme, &fonts, &assets, &InspectorOpen(false), false);
+        spawn_chrome_for(
+            &mut commands,
+            p,
+            &theme,
+            &fonts,
+            &assets,
+            &InspectorOpen(false),
+            &crate::log::LogOpen(false),
+            false,
+        );
     }
 }
 
@@ -277,6 +287,7 @@ pub fn spawn_chrome_for(
     fonts: &UiFonts,
     assets: &AssetServer,
     inspector: &InspectorOpen,
+    log_open: &crate::log::LogOpen,
     is_dm: bool,
 ) {
     let p = &theme.palette;
@@ -478,7 +489,12 @@ pub fn spawn_chrome_for(
     // ---- Room Inspector drawer (DM only; toggled by the panel
     // button / `i`) ----
     if is_dm && inspector.0 {
-        spawn_inspector(commands, p, fonts);
+        let bottom = if log_open.0 {
+            TRAY_PX + crate::log::LOG_DOCK_PX + 1.0
+        } else {
+            TRAY_PX
+        };
+        spawn_inspector(commands, p, fonts, bottom);
     }
 
     // ---- tray ----
@@ -605,13 +621,13 @@ fn chrome_button(p: &Palette, fonts: &UiFonts, label: &str) -> impl Bundle {
 /// census — every number computed from real table state by
 /// `sync_inspector` (the text nodes carry marker components so the
 /// sync can rewrite them without rebuilding the panel).
-fn spawn_inspector(commands: &mut Commands, p: &Palette, fonts: &UiFonts) -> Entity {
+fn spawn_inspector(commands: &mut Commands, p: &Palette, fonts: &UiFonts, bottom: f32) -> Entity {
     commands.spawn((
         Node {
             position_type: PositionType::Absolute,
             right: Val::ZERO,
             top: Val::Px(TOP_BAR_PX),
-            bottom: Val::Px(TRAY_PX),
+            bottom: Val::Px(bottom),
             width: Val::Px(INSPECTOR_PX),
             display: Display::Flex,
             flex_direction: FlexDirection::Column,
@@ -1665,6 +1681,7 @@ pub fn sync_inspector(
 #[allow(clippy::too_many_arguments)]
 fn toggle_inspector(
     open: &mut InspectorOpen,
+    log_open: Res<crate::log::LogOpen>,
     mut commands: Commands,
     cams: Res<TableCameras>,
     theme: Res<ActiveTheme>,
@@ -1694,7 +1711,15 @@ fn toggle_inspector(
     if open.0 {
         if panels.is_empty() {
             if let Some((root, _)) = roots.iter().find(|(_, ui)| ui.entity() == cams.dm) {
-                let panel = spawn_inspector(&mut commands, &theme.palette, &fonts);
+                // An open ledger docks at the band's bottom: the
+                // drawer stops above it (the ledger's top border is
+                // the hairline splitter).
+                let bottom = if log_open.0 {
+                    TRAY_PX + crate::log::LOG_DOCK_PX + 1.0
+                } else {
+                    TRAY_PX
+                };
+                let panel = spawn_inspector(&mut commands, &theme.palette, &fonts, bottom);
                 commands.entity(root).add_child(panel);
             }
         }
@@ -1710,6 +1735,7 @@ pub fn on_panel_toggle(
     ev: On<Activate>,
     buttons: Query<(), With<PanelToggle>>,
     mut open: ResMut<InspectorOpen>,
+    log_open: Res<crate::log::LogOpen>,
     commands: Commands,
     cams: Res<TableCameras>,
     theme: Res<ActiveTheme>,
@@ -1724,7 +1750,7 @@ pub fn on_panel_toggle(
         return; // some other widget's Activate
     }
     toggle_inspector(
-        &mut open, commands, cams, theme, fonts, roots, panels, toggles, texts, bars,
+        &mut open, log_open, commands, cams, theme, fonts, roots, panels, toggles, texts, bars,
     );
 }
 
@@ -1733,6 +1759,7 @@ pub fn inspector_key(
     mode: Res<InputMode>,
     keys: Res<ButtonInput<KeyCode>>,
     mut open: ResMut<InspectorOpen>,
+    log_open: Res<crate::log::LogOpen>,
     commands: Commands,
     cams: Res<TableCameras>,
     theme: Res<ActiveTheme>,
@@ -1747,7 +1774,7 @@ pub fn inspector_key(
         return;
     }
     toggle_inspector(
-        &mut open, commands, cams, theme, fonts, roots, panels, toggles, texts, bars,
+        &mut open, log_open, commands, cams, theme, fonts, roots, panels, toggles, texts, bars,
     );
 }
 
@@ -1762,6 +1789,7 @@ pub fn retheme_chrome(
     fonts: Res<UiFonts>,
     assets: Res<AssetServer>,
     inspector: Res<InspectorOpen>,
+    log_open: Res<crate::log::LogOpen>,
     mut commands: Commands,
     roots: Query<Entity, With<ChromeRoot>>,
     live: Query<(), With<Camera>>,
@@ -1777,7 +1805,8 @@ pub fn retheme_chrome(
         if live.get(cam).is_ok() {
             let is_dm = cam == cams.dm;
             let insp = if is_dm { *inspector } else { InspectorOpen(false) };
-            spawn_chrome_for(&mut commands, cam, &theme, &fonts, &assets, &insp, is_dm);
+            let log_open = if is_dm { *log_open } else { crate::log::LogOpen(false) };
+            spawn_chrome_for(&mut commands, cam, &theme, &fonts, &assets, &insp, &log_open, is_dm);
         }
     }
 }

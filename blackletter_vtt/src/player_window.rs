@@ -78,6 +78,7 @@ pub fn on_player_button(
         &fonts,
         &assets,
         &chrome::InspectorOpen(false),
+        &crate::log::LogOpen(false),
         false,
     );
     info!("player window opened ({window:?}, camera {cam:?})");
