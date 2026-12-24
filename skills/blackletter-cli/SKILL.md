@@ -52,6 +52,9 @@ blackletter_cli build <spec> [--out f] [--pack d]… [--overrides f]… [--seed 
                       [--expect f] [--suite] [--coverage] [--write-expect]
                       [--json-summary] [--verbose]
 blackletter_cli ledger <sheet> [--expect f] [--pack d]… [--overrides f]…
+blackletter_cli recap <table-events.db>   # VTT session log as ledger text,
+                                          # starred rows leading (read-only:
+                                          # safe while the VTT is running)
 blackletter_cli diff <a> <b>
 blackletter_cli print <sheet> [--pack d]
 blackletter_cli lookup <term> [--pack d]… [--overrides f]…

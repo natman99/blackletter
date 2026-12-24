@@ -26,7 +26,8 @@ target/debug/blackletter_cli mcp \
   --overrides "<campaign-root>/house-rules.json" \
   --library "$XDG_CONFIG_HOME/blackletter/library.json" \
   --vault "<shale-vault-root>" \
-  --sheet "<character.sheet.json>"
+  --sheet "<character.sheet.json>" \
+  --vtt-log "<campaign-root>/table-events.db"
 ```
 
 Each flag unlocks tools:
@@ -37,9 +38,15 @@ Each flag unlocks tools:
 | `--sheet` | `slot_status`, `can_cast`, `companion_status`, and the wiki `owned:` / `eligible:` lenses |
 | `--library` | `library_add`, `library_update`, `library_remove` |
 | `--vault` | `campaign_query`, `campaign_show` |
+| `--vtt-log` | the `vtt://session/log` **resource** (not a tool): the tactical table's event ledger, replayed from the WAL with starred rows leading |
 
 Register it in the agent's MCP config with those args. Tool discovery happens at
 session start, so a newly added server shows up only in a **new** session.
+
+The `--vtt-log` resource is read-only (safe while the VTT runs — WAL mode) and
+re-read on every request, so the ledger an agent reads is current to the last
+committed row. Bookmarks (`StarEntry`, the VTT's per-row star) lead the recap as
+a `## starred` section — what the DM marked is what the recap leads with.
 
 ## Freshness Rules
 
