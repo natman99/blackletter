@@ -11,6 +11,7 @@ use super::{
         ClassFacets, FacetBag, FeatFacets, FeatureFacets, ItemFacets, MagicItemFacets,
         MonsterFacets, RaceFacets, SpellFacets, casting_bucket, duration_bucket, range_bucket,
     },
+    lineage::{self, LineageSeg},
 };
 use crate::campaign::{CampaignIndex, fold_name, link_target_base};
 use crate::database::corpus::Corpus;
@@ -38,6 +39,9 @@ pub struct WikiIndex<'a> {
     rows: Vec<WikiRow<'a>>,
     by_ref: HashMap<(WikiKind, String), usize>,
     backlinks: HashMap<WikiRef, Vec<u32>>,
+    /// Canonical structural lineage per row (breadcrumb tiers +
+    /// sibling lists), precomputed once at build.
+    lineage: lineage::Lineage,
 }
 
 impl<'a> WikiIndex<'a> {
@@ -612,10 +616,13 @@ impl<'a> WikiIndex<'a> {
             }
         }
 
+        let lineage = lineage::compute(&rows);
+
         Self {
             rows,
             by_ref,
             backlinks,
+            lineage,
         }
     }
 
@@ -649,6 +656,13 @@ impl<'a> WikiIndex<'a> {
         }
         m
     }
+
+    /// The canonical breadcrumb tiers for row `i` (empty for rows with
+    /// no structural parent).
+    #[must_use]
+    pub fn lineage(&self, i: usize) -> &[LineageSeg] {
+        &self.lineage.per_row[i]
+    }
 }
 
 /// Owned mirror of a [`WikiRow`]: the GPUI view can't hold a struct
@@ -665,6 +679,10 @@ pub struct OwnedRow {
     pub house_ruled: bool,
     /// Visibility corpus tag (VTT plan Phase 0), carried from `WikiRow`.
     pub visibility: super::entry::Visibility,
+    /// Canonical breadcrumb tiers (Class › Sorcerer › Lv 2 › …), each
+    /// carrying its sibling list. Carried verbatim from `WikiRow`'s
+    /// index-level lineage table at build time.
+    pub lineage: Vec<LineageSeg>,
 }
 
 #[derive(Debug, Clone)]
@@ -706,7 +724,8 @@ impl WikiIndex<'_> {
             rows: self
                 .rows
                 .iter()
-                .map(|r| OwnedRow {
+                .enumerate()
+                .map(|(i, r)| OwnedRow {
                     id: r.id.clone(),
                     name: r.entry.name().to_string(),
                     summary: r.entry.summary(),
@@ -715,6 +734,7 @@ impl WikiIndex<'_> {
                     links_out: r.links_out.clone(),
                     house_ruled: r.house_ruled,
                     visibility: r.visibility,
+                    lineage: self.lineage.per_row[i].clone(),
                 })
                 .collect(),
             by_ref: self.by_ref,
@@ -1035,6 +1055,124 @@ mod tests {
         assert_eq!(counts[&WikiKind::Feature], 407);
         assert!(ix.find(WikiKind::Spell, "fireball").is_some());
         assert!(ix.find(WikiKind::MagicItem, "adamantine-armor").is_some());
+    }
+
+    #[test]
+    fn subclass_feature_lineage_walks_class_and_kit() {
+        let (c, l) = fixture();
+        let ix = WikiIndex::build(&c, &l, None);
+        // Draconic Resilience: Class > Sorcerer > Draconic kit
+        // (segments outermost-first, the breadcrumb's reading order).
+        let i = ix.find(WikiKind::Feature, "draconic-resilience").unwrap();
+        let segs = ix.lineage(i);
+        assert_eq!(segs.len(), 2, "class tier + kit tier: {segs:?}");
+        assert_eq!(segs[0].label, "Sorcerer");
+        assert_eq!(segs[0].entry.as_ref().unwrap().0, WikiKind::Class);
+        assert_eq!(segs[1].label, "Draconic");
+        assert_eq!(segs[1].entry.as_ref().unwrap().1, "draconic");
+        // The kit tier lists the whole Draconic kit in level order:
+        // Dragon Ancestor (1), Draconic Resilience (1), Elemental
+        // Affinity (6), Dragon Wings (14), Draconic Presence (18).
+        let kit = &segs[1].siblings;
+        let names: Vec<&str> = kit
+            .iter()
+            .map(|r| ix.row(ix.find(r.0, &r.1).unwrap()).entry.name())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "Draconic Resilience",
+                "Dragon Ancestor",
+                "Elemental Affinity",
+                "Dragon Wings",
+                "Draconic Presence"
+            ]
+        );
+    }
+
+    #[test]
+    fn nested_feature_lineages_under_its_parent() {
+        let (c, l) = fixture();
+        let ix = WikiIndex::build(&c, &l, None);
+        // Dragon Ancestor (red - fire) nests under the Dragon Ancestor
+        // feature, which nests under the Draconic kit, under Sorcerer.
+        let i = ix
+            .find(WikiKind::Feature, "dragon-ancestor-red---fire-damage")
+            .unwrap();
+        let segs = ix.lineage(i);
+        assert_eq!(segs.len(), 3, "{segs:?}");
+        assert_eq!(segs[0].label, "Sorcerer");
+        assert_eq!(segs[1].label, "Draconic");
+        assert_eq!(segs[2].label, "Dragon Ancestor");
+        assert_eq!(segs[2].entry.as_ref().unwrap().1, "dragon-ancestor");
+        // The parent tier's siblings are the color variants themselves.
+        assert!(segs[2].siblings.len() >= 10);
+    }
+
+    #[test]
+    fn base_class_feature_gets_a_level_bucket() {
+        let (c, l) = fixture();
+        let ix = WikiIndex::build(&c, &l, None);
+        // Wizard level 1: Spellcasting + Arcane Recovery share a Lv 1
+        // bucket under Class > Wizard.
+        let i = ix.find(WikiKind::Feature, "arcane-recovery").unwrap();
+        let segs = ix.lineage(i);
+        assert_eq!(segs.len(), 2, "{segs:?}");
+        assert_eq!(segs[0].label, "Wizard");
+        assert_eq!(segs[1].label, "Lv 1");
+        assert!(segs[1].entry.is_none(), "a level bucket is not a row");
+        let names: Vec<&str> = segs[1]
+            .siblings
+            .iter()
+            .map(|r| ix.row(ix.find(r.0, &r.1).unwrap()).entry.name())
+            .collect();
+        assert_eq!(names, vec!["Arcane Recovery", "Spellcasting: Wizard"]);
+        // A singleton level (Spell Mastery at 18) gets no bucket —
+        // a one-item tier is noise.
+        let sm = ix.find(WikiKind::Feature, "spell-mastery").unwrap();
+        let segs = ix.lineage(sm);
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].label, "Wizard");
+    }
+
+    #[test]
+    fn spell_and_subclass_lineage_tiers() {
+        let (c, l) = fixture();
+        let ix = WikiIndex::build(&c, &l, None);
+        // Fireball: Evocation > Lv 3.
+        let i = ix.find(WikiKind::Spell, "fireball").unwrap();
+        let segs = ix.lineage(i);
+        assert_eq!(segs.len(), 2, "{segs:?}");
+        assert_eq!(segs[0].label, "Evocation");
+        assert_eq!(segs[1].label, "Lv 3");
+        // The Lv-3 tier stays inside the school: every sibling is an
+        // evocation spell at level 3.
+        for r in &segs[1].siblings {
+            let row = ix.row(ix.find(r.0, &r.1).unwrap());
+            assert_eq!(row.facets.spell.as_ref().unwrap().school, "evocation");
+            assert_eq!(row.facets.spell.as_ref().unwrap().level, 3);
+        }
+        assert!(segs[1].siblings.contains(&(WikiKind::Spell, "fireball".to_string())));
+        // Subclass: Draconic's tier is Sorcerer. The SRD carries only
+        // one sorcerer subclass, so the tier still names the class but
+        // its chevron list holds just the one sibling.
+        let sc = ix.find(WikiKind::Subclass, "draconic").unwrap();
+        let segs = ix.lineage(sc);
+        assert_eq!(segs.len(), 1, "{segs:?}");
+        assert_eq!(segs[0].label, "Sorcerer");
+        assert_eq!(segs[0].entry.as_ref().unwrap().1, "sorcerer");
+        assert_eq!(segs[0].siblings, vec![(WikiKind::Subclass, "draconic".to_string())]);
+    }
+
+    #[test]
+    fn owned_rows_carry_lineage() {
+        let (c, l) = fixture();
+        let owned = WikiIndex::build(&c, &l, None).into_owned();
+        let i = owned.find(WikiKind::Feature, "draconic-resilience").unwrap();
+        let segs = &owned.row(i).lineage;
+        assert_eq!(segs.len(), 2);
+        assert_eq!(segs[0].label, "Sorcerer");
+        assert_eq!(segs[1].label, "Draconic");
     }
 
     /// Monster rows are wiki entries the moment the corpus carries

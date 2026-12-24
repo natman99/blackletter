@@ -1,0 +1,351 @@
+//! A small, dependency-free Markdown renderer for wiki bodies.
+//!
+//! The wiki shows two prose sources: campaign-note bodies (vault
+//! markdown) and SRD/pack `desc` paragraphs (mostly plain prose, but
+//! pack content increasingly carries `**bold**`, `- lists`, and
+//! `### headings`). Rather than pull a markdown crate into a
+//! lean-deps workspace, this module parses the ledger's working subset
+//! into a typed block tree the GUI renders with theme tokens:
+//!
+//! - headings `#`..`####` (deeper levels clamp to h4)
+//! - unordered lists `-`/`*` and ordered `1.`
+//! - blockquotes `>`
+//! - fenced code blocks ``` and inline `` `code` ``
+//! - `**bold**`, `*italic*`/`_italic_`
+//! - `[[wikilink]]` spans, kept verbatim and flagged so the GUI can
+//!   make them clickable (campaign plan C3 semantics survive)
+//! - `[text](url)` links render as `text (url)` — honest, not hidden
+//!
+//! Anything unrecognized stays literal text: a bad parse must never
+//! eat content. No tables, no HTML, no nested emphasis (the ledger
+//! subset; nested cases degrade to literal, never wrong).
+
+/// Inline run: one styled piece of a line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Inline {
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
+    /// Some when this run is a `[[wikilink]]`: the anchor-stripped
+    /// target, for the GUI's clickability check. The text keeps the
+    /// brackets so unresolved links render honestly as written.
+    pub wikilink: Option<String>,
+    /// Inline code (monospace in the GUI).
+    pub code: bool,
+}
+
+/// One block of a rendered body.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Block {
+    Heading { level: u8, runs: Vec<Inline> },
+    Paragraph { runs: Vec<Inline> },
+    ListItem { ordered: Option<u32>, runs: Vec<Inline> },
+    Quote { runs: Vec<Inline> },
+    Code { lines: Vec<String> },
+}
+
+/// Render `body` into blocks. Blank lines separate paragraphs; a
+/// fenced code block keeps its lines verbatim (no inline parsing).
+#[must_use]
+pub fn render(body: &str) -> Vec<Block> {
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut para: Vec<String> = Vec::new();
+    let flush = |para: &mut Vec<String>, blocks: &mut Vec<Block>| {
+        if !para.is_empty() {
+            blocks.push(Block::Paragraph {
+                runs: inline(&para.join(" ")),
+            });
+            para.clear();
+        }
+    };
+
+    let mut in_fence: Option<Vec<String>> = None;
+    for raw in body.lines() {
+        let line = raw.trim_end();
+        // Fenced code: everything until the closing fence stays literal.
+        if line.trim().starts_with("```") {
+            let open = in_fence.take();
+            match open {
+                None => {
+                    flush(&mut para, &mut blocks);
+                    in_fence = Some(Vec::new());
+                }
+                Some(fenced) => blocks.push(Block::Code { lines: fenced }),
+            }
+            continue;
+        }
+        if let Some(fence) = in_fence.as_mut() {
+            fence.push(raw.to_string());
+            continue;
+        }
+        let t = line.trim();
+        if t.is_empty() {
+            flush(&mut para, &mut blocks);
+            continue;
+        }
+        // Headings: `#`..`####` followed by a space (a bare `#5` stays
+        // literal text).
+        if let Some(rest) = t.strip_prefix('#') {
+            let hashes = 1 + rest.chars().take_while(|c| *c == '#').count();
+            if (1..=5).contains(&hashes) && rest[hashes - 1..].starts_with(' ') {
+                let text = rest[hashes - 1..].trim();
+                if !text.is_empty() {
+                    flush(&mut para, &mut blocks);
+                    blocks.push(Block::Heading {
+                        level: hashes.min(4) as u8,
+                        runs: inline(text),
+                    });
+                    continue;
+                }
+            }
+        }
+        // Blockquote.
+        if let Some(rest) = t.strip_prefix("> ") {
+            flush(&mut para, &mut blocks);
+            blocks.push(Block::Quote { runs: inline(rest) });
+            continue;
+        }
+        // Unordered list.
+        if t.starts_with("- ") || t.starts_with("* ") {
+            flush(&mut para, &mut blocks);
+            blocks.push(Block::ListItem {
+                ordered: None,
+                runs: inline(&t[2..]),
+            });
+            continue;
+        }
+        // Ordered list: `1.` .. `99.`
+        if let Some(dots) = t.find(". ") {
+            let num_part = &t[..dots];
+            if !num_part.is_empty()
+                && num_part.chars().all(|c| c.is_ascii_digit())
+                && num_part.len() <= 2
+            {
+                flush(&mut para, &mut blocks);
+                blocks.push(Block::ListItem {
+                    ordered: num_part.parse().ok(),
+                    runs: inline(&t[dots + 2..]),
+                });
+                continue;
+            }
+        }
+        // Otherwise: paragraph continuation.
+        para.push(t.to_string());
+    }
+    // An unterminated fence still renders its lines.
+    if let Some(fence) = in_fence {
+        blocks.push(Block::Code { lines: fence });
+    }
+    flush(&mut para, &mut blocks);
+    blocks
+}
+
+/// Parse inline spans: bold, italic, code, wikilinks, md links.
+#[must_use]
+pub fn inline(text: &str) -> Vec<Inline> {
+    let mut runs: Vec<Inline> = Vec::new();
+    let mut rest = text;
+    let mut plain = String::new();
+    let push_plain = |runs: &mut Vec<Inline>, plain: &mut String| {
+        if !plain.is_empty() {
+            runs.push(Inline {
+                text: std::mem::take(plain),
+                bold: false,
+                italic: false,
+                wikilink: None,
+                code: false,
+            });
+        }
+    };
+    while !rest.is_empty() {
+        // Find the earliest marker.
+        let marks = [
+            rest.find("[[").map(|p| (p, 2usize)),
+            rest.find("```").map(|p| (p, 3usize)),
+            rest.find('`').map(|p| (p, 1usize)),
+            rest.find("**").map(|p| (p, 2usize)),
+            rest.find('[').map(|p| (p, 1usize)),
+            rest.find(['*', '_']).map(|p| (p, 1usize)),
+        ];
+        let Some((pos, _)) = marks.into_iter().flatten().min_by_key(|(p, _)| *p) else {
+            plain.push_str(rest);
+            break;
+        };
+        plain.push_str(&rest[..pos]);
+        rest = &rest[pos..];
+        if rest.starts_with("[[") {
+            let after = &rest[2..];
+            if let Some(close) = after.find("]]") {
+                let inner = &after[..close];
+                // Alias and anchor both fold away: [[Path|label#anchor]]
+                // resolves to Path.
+                let target = inner
+                    .split(['#', '|'])
+                    .next()
+                    .unwrap_or(inner)
+                    .trim()
+                    .to_string();
+                push_plain(&mut runs, &mut plain);
+                runs.push(Inline {
+                    text: format!("[[{inner}]]"),
+                    bold: false,
+                    italic: false,
+                    wikilink: (!target.is_empty()).then_some(target),
+                    code: false,
+                });
+                rest = &after[close + 2..];
+                continue;
+            }
+        }
+        if rest.starts_with("```") || rest.starts_with('`') {
+            let fence = if rest.starts_with("```") { 3 } else { 1 };
+            let after = &rest[fence..];
+            if let Some(close) = after.find(&"`".repeat(fence)) {
+                push_plain(&mut runs, &mut plain);
+                runs.push(Inline {
+                    text: after[..close].to_string(),
+                    bold: false,
+                    italic: false,
+                    wikilink: None,
+                    code: true,
+                });
+                rest = &after[close + fence..];
+                continue;
+            }
+        }
+        if rest.starts_with("**") {
+            let after = &rest[2..];
+            if let Some(close) = after.find("**") {
+                push_plain(&mut runs, &mut plain);
+                runs.push(Inline {
+                    text: after[..close].to_string(),
+                    bold: true,
+                    italic: false,
+                    wikilink: None,
+                    code: false,
+                });
+                rest = &after[close + 2..];
+                continue;
+            }
+        }
+        if rest.starts_with('[') {
+            // [text](url) -> "text (url)"; a bare [text] stays literal.
+            if let Some(close) = rest.find(']') {
+                let label = &rest[1..close];
+                let tail = &rest[close + 1..];
+                if let Some(paren_end) = tail.strip_prefix('(').and_then(|t| t.find(')')) {
+                    let url = &tail[1..paren_end + 1];
+                    push_plain(&mut runs, &mut plain);
+                    runs.push(Inline {
+                        text: format!("{label} ({url})"),
+                        bold: false,
+                        italic: false,
+                        wikilink: None,
+                        code: false,
+                    });
+                    rest = &tail[paren_end + 2..];
+                    continue;
+                }
+            }
+        }
+        if let Some(c) = rest.chars().next().filter(|c| *c == '*' || *c == '_') {
+            let marker = c.to_string();
+            let after = &rest[1..];
+            // Require a non-space opener, a non-empty body, and a
+            // matching closer; a stray `**` with no closer stays literal.
+            if let Some(close) = after.find(&marker)
+                .filter(|c| *c > 0 && !after.starts_with(' '))
+            {
+                push_plain(&mut runs, &mut plain);
+                runs.push(Inline {
+                    text: after[..close].to_string(),
+                    bold: false,
+                    italic: true,
+                    wikilink: None,
+                    code: false,
+                });
+                rest = &after[close + 1..];
+                continue;
+            }
+        }
+        // No marker matched at this position: keep it literal.
+        plain.push_str(&rest[..1]);
+        rest = &rest[1..];
+    }
+    push_plain(&mut runs, &mut plain);
+    runs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headings_lists_and_quotes_parse() {
+        let blocks = render("# Ironhold\n\nA note.\n\n- one\n- two\n\n> cited in Endara");
+        assert!(matches!(&blocks[0], Block::Heading{level:1, runs} if runs[0].text=="Ironhold"));
+        assert!(matches!(&blocks[1], Block::Paragraph{runs} if runs[0].text=="A note."));
+        assert!(matches!(&blocks[2], Block::ListItem{ordered:None,runs} if runs[0].text=="one"));
+        assert!(matches!(&blocks[3], Block::ListItem{ordered:None,runs} if runs[0].text=="two"));
+        assert!(matches!(&blocks[4], Block::Quote{runs} if runs[0].text=="cited in Endara"));
+    }
+
+    #[test]
+    fn ordered_lists_number() {
+        let blocks = render("1. first\n2. second");
+        assert!(matches!(&blocks[0], Block::ListItem{ordered:Some(1),..}));
+        assert!(matches!(&blocks[1], Block::ListItem{ordered:Some(2),..}));
+    }
+
+    #[test]
+    fn emphasis_and_code_inline() {
+        let runs = inline("deals **fire** and *cold*, roll `1d8+3`");
+        assert!(runs.iter().any(|r| r.bold && r.text == "fire"));
+        assert!(runs.iter().any(|r| r.italic && r.text == "cold"));
+        assert!(runs.iter().any(|r| r.code && r.text == "1d8+3"));
+    }
+
+    #[test]
+    fn wikilinks_keep_their_spans_and_targets() {
+        let runs = inline("see [[Endara/Wash|Wash]] and [[Nope]]");
+        let link = runs.iter().find(|r| r.wikilink.as_deref() == Some("Endara/Wash")).unwrap();
+        assert_eq!(link.text, "[[Endara/Wash|Wash]]");
+        let links: Vec<_> = runs.iter().filter(|r| r.wikilink.is_some()).collect();
+        assert_eq!(links.len(), 2, "both bracketed spans are wikilinks");
+        assert_eq!(links[1].wikilink.as_deref(), Some("Nope"));
+    }
+
+    #[test]
+    fn md_links_show_their_url() {
+        let runs = inline("[the SRD](https://example.com/srd)");
+        assert_eq!(runs[0].text, "the SRD (https://example.com/srd)");
+    }
+
+    #[test]
+    fn fenced_code_stays_literal() {
+        let blocks = render("```\n**not bold**\n```");
+        match &blocks[0] {
+            Block::Code { lines } => assert_eq!(lines, &["**not bold**"]),
+            b => panic!("expected code, got {b:?}"),
+        }
+    }
+
+    #[test]
+    fn stray_markers_stay_literal() {
+        // A ** with no closer, a lone *, an unclosed [[ — all literal.
+        let runs = inline("2 ** 3 * 4 and [[open");
+        let joined: String = runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(joined, "2 ** 3 * 4 and [[open");
+        assert!(runs.iter().all(|r| !r.bold && !r.italic && r.wikilink.is_none()));
+    }
+
+    #[test]
+    fn paragraph_continuation_joins() {
+        let blocks = render("line one\nline two");
+        assert_eq!(blocks.len(), 1);
+        match &blocks[0] {
+            Block::Paragraph { runs } => assert_eq!(runs[0].text, "line one line two"),
+            b => panic!("expected paragraph, got {b:?}"),
+        }
+    }
+}

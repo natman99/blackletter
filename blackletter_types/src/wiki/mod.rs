@@ -9,6 +9,8 @@ pub mod facets;
 pub mod filter;
 pub mod index;
 pub mod lens;
+pub mod lineage;
+pub mod markdown;
 
 pub use dsl::{DslError, parse_dsl, print_filter};
 pub use entry::{SourceLayer, WikiEntry, WikiId, WikiKind, WikiRef};
