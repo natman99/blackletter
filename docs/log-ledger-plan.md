@@ -104,40 +104,50 @@ Exit gate: a scripted turn (move → zone → damage → roll → reaction)
 renders as one grouped, rubricated, filterable ledger; `u` reverts the
 whole group; the MCP-free parts of the plan's ASCII mockup work.
 
-1. `tx_id` on `ClientCommand` + grouped undo (atomic multi-snapshot pop)
-   + **zone undoability** (encounter-scoped snapshot). Redo: push popped
-   groups onto a redo stack; `Redo {}` command, `Redone` body.
-2. Span upgrade: `Coord { x, y }` (click → ping the cell), `Roll { expr,
-   total, nat }` (mono breakdown on hover), `Delta { amount, tone }`
-   (damage/heal coloring); `round: Option<u32>` stamping (the client
-   tracks the round from `RoundAdvanced`); rubrication bar per §2.7.
-3. Inline actions: `LogInlineAction::{Apply, Half, Reveal, Break}` on
-   concentration-prompt entries → wire to existing commands
-   (`ApplySheetDelta`, `BreakConcentration`); committed actions flip to
-   a muted checkmark (the entry records the action's op_id).
-4. Filter pills (`ALL / CMB / ROL / DM`-tier) + filter-by-selected-token
-   (client-side, entries carry actor id + kind).
-5. Right-rail dock under the inspector + hairline splitter (fixed split
-   first); collapsed → `RollToast` strip.
-6. Hover: token spans → `Ping` reticle + status tooltip; spell spans →
-   corpus summary popover (`popover.rs`).
+1. **DONE 2026-07-30.** `tx_id` on `ClientCommand` + grouped undo (atomic
+   multi-snapshot pop) + **zone undoability** (encounter-scoped snapshot).
+   Redo: push popped groups onto a redo stack; `Redo {}` command, `Redone`
+   body. Exit gate: `scripted_turn_reverts_as_one_tx_group` (one `u`
+   reverts move+zone+damage; replay rebuilds the merged group).
+2. **DONE 2026-07-30.** Span upgrade: `Coord { x, y }` (click → ping the
+   cell), `Roll { expr, total, nat }` (mono breakdown on hover),
+   `Delta { amount, tone }` (damage/heal coloring); `round: Option<u32>`
+   stamping (the client tracks the round from `RoundAdvanced`);
+   rubrication bar per §2.7.
+3. **DONE 2026-07-30** (Apply/Half/Break wired; Reveal awaits the Phase 4
+   secrecy bodies). Inline actions: `LogInlineAction::{Apply, Half,
+   Reveal, Break}` on concentration-prompt entries → wire to existing
+   commands (`ApplySheetDelta`, `BreakConcentration`); committed actions
+   flip to a muted checkmark (the entry records the action's op_id).
+4. **DONE 2026-07-30.** Filter pills (`ALL / CMB / ROL / DM`-tier) +
+   filter-by-selected-token (client-side, entries carry actor id + kind).
+5. **DONE 2026-07-30.** Right-rail dock under the inspector + hairline
+   splitter (fixed split first); collapsed → `RollToast` strip.
+6. **DONE 2026-07-30.** Hover: token spans → `Ping` reticle + status
+   tooltip; spell spans → corpus summary popover (`popover.rs`).
 
 ### Phase 4 — secrecy, players, chat (with the transport)
 1. Per-viewer span projection at fan-out (decoy labels resolved into
    spans for players — the `hp_policy` pattern extended to names).
 2. New bodies: `Whispered { sessions, spans }`, hidden-tick entries —
    routed per session, absent-not-flagged.
-3. Player identity (`PlayerId` ↔ sessions) + the undo guardrail: global
-   `u` stays DM-only; players undo only their own uncommitted move.
+3. **Partly DONE 2026-07-30** (the guardrail half, transport-free):
+   `TableActor.dm_session` refuses `Undo`/`Redo`/`StarEntry` from any
+   other session (`NotPermitted`). Player identity (`PlayerId` ↔
+   sessions) rides the transport.
 4. Footer command input: `/r`, `/w @`, `: rhai` (the plan's DM REPL,
    plan §Phase 4) — chat is a new `MessageBody` family; spans make chat
    clickable for free (`@`/`#` autocomplete mints entity spans).
 
 ### Phase 4b — recap surface
-1. `vtt://session/log` MCP resource: WAL replay → spans → text, starred
-   rows weighted (decision D3 on the dep).
-2. Bookmarks: `StarEntry { seq }` WAL command (DM-only body), surfaced
-   as ★ rows; the recap weights them.
+1. **DONE 2026-07-30.** `vtt://session/log` MCP resource (`--vtt-log`):
+   WAL replay → ledger text, starred rows leading; plus the
+   `blackletter_cli recap <db>` subcommand. D3 resolved: rusqlite in
+   the CLI — the schema lives in the shared `blackletter_wal` crate
+   (writer + reader, no drift; neither calls the other).
+2. **DONE 2026-07-30.** Bookmarks: `StarEntry { seq }` WAL command
+   (DM-only via the 4.3 guardrail), surfaced as ★ rows; the recap
+   weights them.
 
 ## 4. Decisions (board)
 
