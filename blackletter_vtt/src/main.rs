@@ -180,6 +180,7 @@ fn main() {
         .insert_resource(log::LogOpen(false))
         .insert_resource(log::LogHighlight::default())
         .insert_resource(log::LogFilter::default())
+        .insert_resource(log::LogHover::default())
         .insert_resource(rolls::ReactionTarget::default())
         .insert_resource(viewas::ViewAs::default())
         .insert_resource(rolls::CorpusRes(corpus))
@@ -211,6 +212,8 @@ fn main() {
         .add_observer(rolls::on_reaction_button)
         .add_observer(log::on_log_row)
         .add_observer(log::on_log_pill)
+        .add_observer(log::on_log_pointer_over)
+        .add_observer(log::on_log_pointer_out)
         // load_map first: it resizes the fog before spawn_fog builds
         // the texture/quad from FogState, and it fills TableMap's
         // blocked cells before spawn_draft_quad seeds the SDF from
@@ -285,6 +288,7 @@ fn main() {
                     chrome::cheat_key,
                     log::log_key,
                     log::log_toast,
+                    log::log_hover_visuals,
                     chrome::sync_init_rail,
                     chrome::sync_inspector,
                     cam::camera_input,
