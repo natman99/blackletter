@@ -40,6 +40,8 @@ use crate::session::SessionOut;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LogKind {
     Move,
+    Damage,
+    Heal,
     Zone,
     Round,
     Reaction,
@@ -67,7 +69,10 @@ pub enum EntityKind {
 }
 
 /// One renderable piece of an entry's text. `Entity` segments are
-/// clickable (and later icon-bearing); `Text` is prose.
+/// clickable (and later icon-bearing); `Text` is prose. `Coord` and
+/// `Delta` are the ledger's structured spans (plan §2): coordinates
+/// render mono and (later) click to ping the cell; deltas render
+/// signed and tone-colored so damage/heal read at a glance.
 #[derive(Clone, Debug)]
 pub enum LogSegment {
     Text(String),
@@ -76,6 +81,16 @@ pub enum LogSegment {
         /// Token id or corpus slug — whatever the kind names.
         id: String,
         label: String,
+    },
+    Coord {
+        x: i32,
+        y: i32,
+    },
+    Delta {
+        amount: i32,
+        /// "HP" today; temp/heal share the span (tone carries the
+        /// sign's meaning, unit carries the resource).
+        unit: &'static str,
     },
 }
 
@@ -112,6 +127,10 @@ pub struct LogEntry {
     /// is a table record — real time, not the app's frame clock).
     pub at: u64,
     pub kind: LogKind,
+    /// The combat round this entry happened in (`None` before the
+    /// first `EncounterTurn`, and for out-of-combat entries). The
+    /// ledger's round headers group by this.
+    pub round: Option<u32>,
     /// Who acted, as an entity segment (`None` for table-level
     /// entries: rounds, rejections, pings).
     pub actor: Option<LogSegment>,
@@ -134,6 +153,9 @@ const LOG_CAP: usize = 200;
 pub struct TableLog {
     pub entries: Vec<LogEntry>,
     next_id: u64,
+    /// The round the newest entry landed in (fed by RoundAdvanced;
+    /// stamped onto every entry recorded after).
+    pub round: Option<u32>,
 }
 
 impl TableLog {
@@ -161,6 +183,7 @@ impl TableLog {
             seq: u64::MAX,
             at: now_epoch(),
             kind,
+            round: self.round,
             actor,
             segments,
             op_id: Some(op_id),
@@ -226,12 +249,11 @@ pub fn record(
     };
     // Confirm any pending intent this outcome acks.
     for body in &out.bodies {
-        if let MessageBody::Applied { op_id, .. } = body {
-            if let Some(e) = log.entries.iter_mut().rev().find(|e| e.op_id == Some(*op_id)) {
-                if e.seq == u64::MAX {
-                    e.seq = out.seq;
-                }
-            }
+        if let MessageBody::Applied { op_id, .. } = body
+            && let Some(e) = log.entries.iter_mut().rev().find(|e| e.op_id == Some(*op_id))
+            && e.seq == u64::MAX
+        {
+            e.seq = out.seq;
         }
     }
     // A restore outcome carries resync bodies (TokenMoved /
@@ -244,17 +266,33 @@ pub fn record(
         .bodies
         .iter()
         .any(|b| matches!(b, MessageBody::Undone { .. } | MessageBody::Redone { .. }));
+    // The round rides a local Copy: the entry closure would
+    // otherwise borrow log while arms mutate it. Written back after
+    // the loop (RoundAdvanced updates it mid-loop).
+    let mut round = log.round;
     for body in &out.bodies {
-        let entry = |kind, actor: Option<LogSegment>, segs: Vec<LogSegment>| LogEntry {
-            id: 0,
-            seq: out.seq,
-            at: now_epoch(),
-            kind,
-            actor,
-            segments: segs,
-            op_id: None,
-            target_op: None,
-            undone: false,
+        // A round tick updates the stamp BEFORE the entry closure is
+        // built, so the round header carries its own round.
+        if let MessageBody::RoundAdvanced { round: r, .. } = body {
+            round = Some(*r);
+        }
+        // The inner `let round = round` + move forces a by-value
+        // capture of the Copy local, so the RoundAdvanced arm can
+        // update it mid-loop without fighting the closure's borrow.
+        let entry = {
+            let round = round;
+            move |kind, actor: Option<LogSegment>, segs: Vec<LogSegment>| LogEntry {
+                id: 0,
+                seq: out.seq,
+                at: now_epoch(),
+                kind,
+                round,
+                actor,
+                segments: segs,
+                op_id: None,
+                target_op: None,
+                undone: false,
+            }
         };
         if restore
             && matches!(
@@ -271,10 +309,22 @@ pub fn record(
                 log.push(entry(
                     LogKind::Move,
                     actor(*token),
-                    vec![LogSegment::text(format!(
-                        "moved ({}, {}) \u{2192} ({}, {})",
-                        from.0, from.1, to.0, to.1
-                    ))],
+                    vec![
+                        LogSegment::text("moved "),
+                        LogSegment::Coord { x: from.0, y: from.1 },
+                        LogSegment::text(" \u{2192} "),
+                        LogSegment::Coord { x: to.0, y: to.1 },
+                    ],
+                ));
+            }
+            MessageBody::HpDelta { token, delta, .. } => {
+                // The ledger's damage/heal line: the effective
+                // change (temp absorption already folded in by the
+                // actor), as a signed Delta span.
+                log.push(entry(
+                    if *delta < 0 { LogKind::Damage } else { LogKind::Heal },
+                    actor(*token),
+                    vec![LogSegment::Delta { amount: *delta, unit: "HP" }],
                 ));
             }
             MessageBody::DecoySet { token, decoy } => {
@@ -341,12 +391,12 @@ pub fn record(
                     ))],
                 ));
             }
-            MessageBody::RoundAdvanced { round, expired, .. } => {
+            MessageBody::RoundAdvanced { round: r, expired, .. } => {
                 log.push(entry(
                     LogKind::Round,
                     None,
                     vec![LogSegment::text(format!(
-                        "round {round}{}",
+                        "round {r}{}",
                         if expired.is_empty() {
                             String::new()
                         } else {
@@ -374,6 +424,7 @@ pub fn record(
                     seq: out.seq,
                     at: now_epoch(),
                     kind: LogKind::Roll,
+                    round,
                     actor: actor(card.spec.token),
                     segments: vec![LogSegment::text(format!(
                         "{} = {}{}",
@@ -427,6 +478,7 @@ pub fn record(
                 seq: out.seq,
                 at: now_epoch(),
                 kind: LogKind::Other,
+                round,
                 actor: None,
                 segments: vec![LogSegment::text(format!("{other:?}"))],
                 op_id: None,
@@ -435,6 +487,7 @@ pub fn record(
             }),
         }
     }
+    log.round = round;
 }
 
 // ---------------------------------------------------------------------------
@@ -616,7 +669,36 @@ pub fn sync_log_panel(
     // entry id -> row entity, for the post-rebuild jump.
     let mut row_of: std::collections::HashMap<u64, Entity> = default();
 
+    // Round headers (plan §2 "round headers"): a hairline mono label
+    // where the entries cross into a new round. Entries before the
+    // first EncounterTurn carry no round and get no header.
+    let mut shown_round: Option<u32> = None;
+
     for e in &log.entries {
+        if let Some(r) = e.round
+            && shown_round != Some(r)
+        {
+            shown_round = Some(r);
+            commands
+                .spawn((
+                    Node {
+                        display: Display::Flex,
+                        flex_direction: FlexDirection::Row,
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },
+                    ChildOf(body),
+                ))
+                .with_child((
+                    Text::new(format!("\u{2014} round {r} \u{2014}")),
+                    TextFont {
+                        font: fonts.regular.clone().into(),
+                        font_size: FontSize::Px(9.0),
+                        ..default()
+                    },
+                    TextColor(crate::chrome::col(p.text_faint)),
+                ));
+        }
         let pending = e.seq == u64::MAX;
         let is_roll = e.kind == LogKind::Roll;
         let reactable_row = is_roll && e.target_op.is_some_and(|op| reactable.contains(&op));
@@ -647,6 +729,24 @@ pub fn sync_log_panel(
         }
         kids.extend(e.segments.clone());
 
+        // The 2px left rubrication bar (design-language §colors
+        // vocabulary, not an ad-hoc set): danger = loss, arcane =
+        // spellcasting/zones, accent = rolls/action, warning =
+        // attention (rounds, concentration), text_faint = movement.
+        // A child node, not a border — the gpui lesson the design
+        // language records (no border_l_* helpers; same pattern in
+        // Bevy: a thin child with a background).
+        let rubric = match e.kind {
+            LogKind::Damage => p.danger,
+            LogKind::Heal => p.success,
+            LogKind::Zone => p.arcane,
+            LogKind::Roll | LogKind::Reaction => p.accent,
+            LogKind::Round | LogKind::Conc => p.warning,
+            LogKind::Undo | LogKind::Rejected => p.danger,
+            LogKind::Move | LogKind::Ping => p.text_faint,
+            LogKind::Decoy | LogKind::Light => p.info,
+            LogKind::Other => p.border_strong,
+        };
         let mut row = commands.spawn((
             Node {
                 display: Display::Flex,
@@ -664,6 +764,17 @@ pub fn sync_log_panel(
             // handle their own clicks).
             bevy::ui_widgets::Button,
             bevy::ui_widgets::ActivateOnPress,
+        ));
+        row.with_child((
+            Node {
+                width: Val::Px(2.0),
+                // The row centers its children, so the bar must
+                // opt into stretching: it reads as a track down the
+                // ledger's edge, not a dash.
+                align_self: AlignSelf::Stretch,
+                ..default()
+            },
+            BackgroundColor(crate::chrome::col(rubric)),
         ));
         row.with_child((
             Text::new(time),
@@ -706,6 +817,35 @@ pub fn sync_log_panel(
                         },
                         TextColor(crate::chrome::col(p.accent)),
                         LogEntityRef { kind, id, entry: e.id },
+                    ));
+                }
+                LogSegment::Coord { x, y } => {
+                    // Mono, like every technical surface (the
+                    // design language's rule for numbers/coords).
+                    row.with_child((
+                        Text::new(format!("({x}, {y})")),
+                        TextFont {
+                            font: fonts.regular.clone().into(),
+                            font_size: FontSize::Px(11.0),
+                            ..default()
+                        },
+                        TextColor(crate::chrome::col(p.text_dim)),
+                    ));
+                }
+                LogSegment::Delta { amount, unit } => {
+                    // Signed and tone-colored: damage reads red,
+                    // heal green, at a glance (2px of semantics in
+                    // a flat ledger).
+                    let sign = if amount > 0 { "+" } else { "" };
+                    let color = if amount < 0 { p.danger } else { p.success };
+                    row.with_child((
+                        Text::new(format!("{sign}{amount} {unit}")),
+                        TextFont {
+                            font: fonts.regular.clone().into(),
+                            font_size: FontSize::Px(11.0),
+                            ..default()
+                        },
+                        TextColor(crate::chrome::col(color)),
                     ));
                 }
             }
@@ -862,6 +1002,59 @@ mod tests {
     }
 
     #[test]
+    fn hp_delta_records_a_signed_damage_entry() {
+        let mut log = TableLog::default();
+        let tok = TokenId::new_v4();
+        record(
+            &mut log,
+            &out(
+                1,
+                vec![
+                    MessageBody::Applied { op_id: OpId::new_v4(), duplicate: false },
+                    MessageBody::HpDelta {
+                        token: tok,
+                        delta: -12,
+                        hp: blackletter_protocol::view::HpView::Number { current: 18, max: 30 },
+                    },
+                ],
+            ),
+            &[(tok, "Goblin".into())],
+            &[],
+        );
+        // The Applied ack is plumbing: exactly one entry, the damage.
+        assert_eq!(log.entries.len(), 1);
+        let e = &log.entries[0];
+        assert_eq!(e.kind, LogKind::Damage);
+        assert!(matches!(
+            e.segments.as_slice(),
+            [LogSegment::Delta { amount: -12, unit: "HP" }]
+        ));
+        assert!(e.actor.is_some(), "the victim is an entity segment");
+    }
+
+    #[test]
+    fn round_ticks_stamp_later_entries() {
+        let mut log = TableLog::default();
+        let tok = TokenId::new_v4();
+        record(
+            &mut log,
+            &out(1, vec![MessageBody::RoundAdvanced { encounter: blackletter_protocol::ids::EncounterId::new_v4(), round: 2, expired: vec![] }]),
+            &[],
+            &[],
+        );
+        assert_eq!(log.entries[0].round, Some(2), "the round header carries its own round");
+        record(
+            &mut log,
+            &out(2, vec![MessageBody::TokenMoved { token: tok, from: (0, 0), to: (1, 1) }]),
+            &[(tok, "T".into())],
+            &[],
+        );
+        assert_eq!(log.entries[1].round, Some(2), "later entries inherit the round");
+        // The move renders as Coord spans, not a formatted string.
+        assert!(log.entries[1].segments.iter().any(|s| matches!(s, LogSegment::Coord { x: 1, y: 1 })));
+    }
+
+    #[test]
     fn undo_strikes_the_entry_it_reverted() {
         let mut log = TableLog::default();
         let tok = TokenId::new_v4();
@@ -871,6 +1064,7 @@ mod tests {
             seq: 1,
             at: 0,
             kind: LogKind::Move,
+            round: None,
             actor: None,
             segments: vec![LogSegment::text("moved")],
             op_id: Some(mv_op),
@@ -908,6 +1102,7 @@ mod tests {
             seq: 1,
             at: 0,
             kind: LogKind::Move,
+            round: None,
             actor: None,
             segments: vec![LogSegment::text("moved")],
             op_id: Some(mv_op),
@@ -947,6 +1142,7 @@ mod tests {
             seq: 1,
             at: 0,
             kind: LogKind::Move,
+            round: None,
             actor: None,
             segments: vec![LogSegment::text("moved")],
             op_id: Some(mv_op),

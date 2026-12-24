@@ -801,12 +801,44 @@ impl TableActor {
                     _ => 0,
                 };
                 let broke = matches!(delta, SheetDelta::BreakConcentration);
+                // Capture the HP+temp total BEFORE applying so the
+                // HpDelta body carries the EFFECTIVE change (temp
+                // absorption makes the raw amount wrong: 5 dmg vs 3
+                // temp + 10 current is a -5 resource loss, not -5
+                // HP; healing caps at max). Ends the world borrow
+                // before apply_delta re-borrows it mutably.
+                let before = enc.token(*token).map(|t| t.hp_current + t.temp_hp);
                 match enc.apply_delta(*token, delta) {
                     Some(_rev) => {
                         let mut bodies = vec![MessageBody::Applied {
                             op_id: cmd.op_id,
                             duplicate: false,
                         }];
+                        // The effective delta + resulting view: the
+                        // mirror re-syncs its token (HP was seed-time
+                        // only) and the log records a Delta span.
+                        if let Some(before) = before {
+                            let after = enc
+                                .token(*token)
+                                .map(|t| t.hp_current + t.temp_hp)
+                                .unwrap_or(before);
+                            let effective = after - before;
+                            if effective != 0 {
+                                let hp = enc.token(*token).map(|t| {
+                                    blackletter_protocol::view::HpView::Number {
+                                        current: t.hp_current,
+                                        max: t.hp_max,
+                                    }
+                                });
+                                if let Some(hp) = hp {
+                                    bodies.push(MessageBody::HpDelta {
+                                        token: *token,
+                                        delta: effective,
+                                        hp,
+                                    });
+                                }
+                            }
+                        }
                         if broke {
                             let gone = enc.break_concentration(*token);
                             bodies.push(MessageBody::ConcentrationBroken {
@@ -1087,17 +1119,17 @@ impl TableActor {
     fn capture_group(&self, group: &UndoGroup) -> UndoGroup {
         let mut tokens = Vec::new();
         for (id, _) in &group.tokens {
-            if let Some(enc) = self.find_token_encounter(*id) {
-                if let Some(t) = self.world.encounters[&enc].token(*id) {
-                    tokens.push((*id, t.snapshot()));
-                }
+            if let Some(enc) = self.find_token_encounter(*id)
+                && let Some(t) = self.world.encounters[&enc].token(*id)
+            {
+                tokens.push((*id, t.snapshot()));
             }
         }
         let mut encounter = None;
-        if let Some((enc_id, _)) = &group.encounter {
-            if let Some(e) = self.world.encounters.get(enc_id) {
-                encounter = Some((*enc_id, e.snapshot()));
-            }
+        if let Some((enc_id, _)) = &group.encounter
+            && let Some(e) = self.world.encounters.get(enc_id)
+        {
+            encounter = Some((*enc_id, e.snapshot()));
         }
         UndoGroup { target_op: group.target_op, tokens, encounter }
     }
@@ -1119,14 +1151,14 @@ impl TableActor {
                 .values()
                 .find_map(|e| e.token(*id))
                 .map(|t| (t.pos.0, t.pos.1));
-            if let Some(from) = current {
-                if from != snap.pos {
-                    bodies.push(MessageBody::TokenMoved {
-                        token: *id,
-                        from,
-                        to: snap.pos,
-                    });
-                }
+            if let Some(from) = current
+                && from != snap.pos
+            {
+                bodies.push(MessageBody::TokenMoved {
+                    token: *id,
+                    from,
+                    to: snap.pos,
+                });
             }
         }
         if let Some((enc_id, snap)) = &group.encounter {
@@ -2376,7 +2408,12 @@ mod tests {
         );
         match out {
             Outcome::Applied { bodies, .. } => {
-                assert_eq!(bodies.len(), 1, "just the Applied ack: {bodies:?}");
+                // The ack + the HpDelta resync body (the effective
+                // -12 change): NO ConcentrationPrompt — a
+                // concentrating caster with no bound link has no
+                // teardown to warn about.
+                assert!(!bodies.iter().any(|b| matches!(b, MessageBody::ConcentrationPrompt { .. })), "{bodies:?}");
+                assert!(bodies.iter().any(|b| matches!(b, MessageBody::HpDelta { delta: -12, .. })), "the effective delta rides: {bodies:?}");
             }
             o => panic!("{o:?}"),
         }

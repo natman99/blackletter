@@ -441,6 +441,25 @@ pub fn apply_outcomes(
                         commands.entity(anchor).add_children(&kids);
                     }
                 }
+                blackletter_protocol::messages::MessageBody::HpDelta { token, hp, .. } => {
+                    // Re-sync the token's HP from the projected view
+                    // (HP was seed-time only before this body). The
+                    // Number variant is the viewer's own truth or a
+                    // decoy — indistinguishable by design, and the
+                    // mirror renders exactly what this viewer is
+                    // entitled to. Band/Hidden leave the numbers
+                    // alone (the coarse view is a Phase 4 render
+                    // concern).
+                    if let blackletter_protocol::view::HpView::Number { current, max } = hp {
+                        for (_, mut view, _) in q.iter_mut() {
+                            if view.id == token {
+                                view.hp_current = current;
+                                view.hp_max = max;
+                                break;
+                            }
+                        }
+                    }
+                }
                 blackletter_protocol::messages::MessageBody::Pinged { cell } => {
                     commands.spawn((
                         Sprite::from_color(

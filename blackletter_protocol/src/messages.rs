@@ -45,6 +45,21 @@ pub enum MessageBody {
         token: TokenId,
         hp: HpView,
     },
+    /// An HP change landed: the signed effective delta (negative =
+    /// damage dealt after temp absorption, positive = healing) plus
+    /// the resulting view. Two jobs: the mirror re-syncs its token
+    /// (previously HP was seed-time only — nothing fed it), and the
+    /// table log records the change as a `Delta` span.
+    /// DM-cockpit state like `DecoySet`: the transport's policy
+    /// filter sends it only to viewers entitled to the number
+    /// (Phase 4 fan-out); the local app's DM window reads it
+    /// directly. `hp` rides the projection type so a filtered copy
+    /// can carry a Band/Decoy view without a new shape.
+    HpDelta {
+        token: TokenId,
+        delta: i32,
+        hp: HpView,
+    },
     TokenSlots {
         token: TokenId,
         slots: SlotView,
