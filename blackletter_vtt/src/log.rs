@@ -143,6 +143,14 @@ pub struct LogEntry {
     pub target_op: Option<OpId>,
     /// Struck by an `Undo`.
     pub undone: bool,
+    /// Inline actions this entry offers (plan §3b-3): concentration
+    /// prompts carry Break/MadeSave; entries that offer nothing
+    /// leave this empty.
+    pub actions: Vec<LogInlineAction>,
+    /// The action the DM took, with the command op it sent (None for
+    /// MadeSave, which sends nothing). A taken action renders as a
+    /// muted checkmark instead of the buttons.
+    pub action_taken: Option<(LogInlineAction, Option<OpId>)>,
 }
 
 /// Bounded: the panel is a rolling window, not an archive (the WAL
@@ -189,6 +197,8 @@ impl TableLog {
             op_id: Some(op_id),
             target_op,
             undone: false,
+            actions: Vec::new(),
+            action_taken: None,
         });
     }
 
@@ -292,6 +302,8 @@ pub fn record(
                 op_id: None,
                 target_op: None,
                 undone: false,
+                actions: Vec::new(),
+                action_taken: None,
             }
         };
         if restore
@@ -375,13 +387,31 @@ pub fn record(
                 ));
             }
             MessageBody::ConcentrationPrompt { caster, dc } => {
-                log.push(entry(
+                let mut e = entry(
                     LogKind::Conc,
                     actor(*caster),
                     vec![LogSegment::text(format!("concentration DC {dc}"))],
-                ));
+                );
+                // The prompt is an actionable entry (plan §3b-3):
+                // the ledger row carries the same choices the `y`
+                // key and the banner offer.
+                e.actions = vec![LogInlineAction::Break, LogInlineAction::MadeSave];
+                log.push(e);
             }
             MessageBody::ConcentrationBroken { caster, zones } => {
+                // The prompt resolved by breaking: stamp any open
+                // prompt entry for this caster (the checkmark, not
+                // another button set).
+                if let Some(e) = log.entries.iter_mut().rev().find(|e| {
+                    e.kind == LogKind::Conc
+                        && e.action_taken.is_none()
+                        && !e.actions.is_empty()
+                        && e.actor.as_ref().is_some_and(|a| {
+                            matches!(a, LogSegment::Entity { id, .. } if id == &caster.to_string())
+                        })
+                }) {
+                    e.action_taken = Some((LogInlineAction::Break, None));
+                }
                 log.push(entry(
                     LogKind::Conc,
                     actor(*caster),
@@ -433,6 +463,8 @@ pub fn record(
                     op_id: Some(card.spec_op),
                     target_op: Some(card.spec_op),
                     undone: false,
+                    actions: Vec::new(),
+                    action_taken: None,
                 });
             }
             MessageBody::Undone { target_op, tokens, .. } => {
@@ -484,6 +516,8 @@ pub fn record(
                 op_id: None,
                 target_op: None,
                 undone: false,
+                actions: Vec::new(),
+                action_taken: None,
             }),
         }
     }
@@ -541,12 +575,58 @@ pub fn cursor_in_panel(cursor: Vec2, window: Vec2) -> bool {
 #[derive(Component)]
 pub struct LogPanel;
 
+/// An inline action a ledger entry offers (plan §3b-3). The prompt
+/// entry carries the actions it can take; committing one stamps the
+/// entry (muted checkmark) and, for command-backed actions, records
+/// the action's op_id.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code, reason = "Apply/Half/Reveal are reserved for the contested-check + hidden-zone passes")]
+pub enum LogInlineAction {
+    /// Apply full damage (reserved: needs the contested-check card
+    /// flow, which the actor does not issue yet).
+    Apply,
+    /// Apply half damage on a successful save (reserved: same).
+    Half,
+    /// Reveal a hidden zone (reserved: the hidden-zone detection
+    /// pass).
+    Reveal,
+    /// Break concentration — wire: `ApplySheetDelta { BreakConcentration }`.
+    Break,
+    /// The subject made the save: dismiss the prompt (no command;
+    /// the prompt leaves the mirror's open set).
+    MadeSave,
+}
+
+/// The button/checkmark label for an action (mono, terse — the
+/// ledger's technical voice).
+#[must_use]
+pub fn action_label(a: LogInlineAction) -> &'static str {
+    match a {
+        LogInlineAction::Apply => "apply",
+        LogInlineAction::Half => "half",
+        LogInlineAction::Reveal => "reveal",
+        LogInlineAction::Break => "break",
+        LogInlineAction::MadeSave => "saved",
+    }
+}
+
 /// A log row; carries the entry id (click/highlight routing) and,
 /// for roll rows, the card's spec_op (reaction targeting).
 #[derive(Component)]
 pub struct LogRow {
     pub entry: u64,
     pub roll_op: Option<OpId>,
+}
+
+/// An inline-action button inside a row: which entry it acts on,
+/// which action, and the caster the command targets (baked at spawn
+/// from the entry's actor segment, so the click handler needs no
+/// lookup).
+#[derive(Component)]
+pub struct LogAction {
+    pub entry: u64,
+    pub action: LogInlineAction,
+    pub caster: TokenId,
 }
 
 /// A clickable named-entity segment inside a row (the entity-click
@@ -861,6 +941,53 @@ pub fn sync_log_panel(
                 TextColor(crate::chrome::col(p.accent)),
             ));
         }
+        // Inline actions (plan §3b-3): an open prompt entry offers
+        // its choices as small buttons; a resolved one shows a muted
+        // checkmark instead (the record of what was done).
+        if let Some((taken, _)) = e.action_taken {
+            row.with_child((
+                Text::new(format!(" \u{2713} {}", action_label(taken))),
+                TextFont {
+                    font: fonts.regular.clone().into(),
+                    font_size: FontSize::Px(10.0),
+                    ..default()
+                },
+                TextColor(crate::chrome::col(p.text_faint)),
+            ));
+        } else if !e.actions.is_empty() {
+            // The command target is the entry's actor (a prompt's
+            // caster); baked into the button so the click handler
+            // needs no lookup.
+            let caster = e
+                .actor
+                .as_ref()
+                .and_then(|a| match a {
+                    LogSegment::Entity { id, .. } => id.parse::<TokenId>().ok(),
+                    _ => None,
+                });
+            if let Some(caster) = caster {
+                for &a in &e.actions {
+                    row.with_child((
+                        Node {
+                            padding: UiRect::axes(Val::Px(5.0), Val::Px(1.0)),
+                            margin: UiRect::left(Val::Px(6.0)),
+                            ..default()
+                        },
+                        BackgroundColor(crate::chrome::col(p.surface_alt)),
+                        Text::new(action_label(a)),
+                        TextFont {
+                            font: fonts.regular.clone().into(),
+                            font_size: FontSize::Px(10.0),
+                            ..default()
+                        },
+                        TextColor(crate::chrome::col(p.warning)),
+                        bevy::ui_widgets::Button,
+                        bevy::ui_widgets::ActivateOnPress,
+                        LogAction { entry: e.id, action: a, caster },
+                    ));
+                }
+            }
+        }
         let row = row.id();
         commands.entity(body).add_child(row);
         row_of.insert(e.id, row);
@@ -868,10 +995,10 @@ pub fn sync_log_panel(
 
     // Post-rebuild jump: the click handler set LogJump; the fresh
     // row entity exists now, so ScrollIntoView lands on it.
-    if let Some(entry_id) = jump.0.take() {
-        if let Some(&entity) = row_of.get(&entry_id) {
-            commands.trigger(bevy::ui_widgets::ScrollIntoView { entity });
-        }
+    if let Some(entry_id) = jump.0.take()
+        && let Some(&entity) = row_of.get(&entry_id)
+    {
+        commands.trigger(bevy::ui_widgets::ScrollIntoView { entity });
     }
 }
 
@@ -888,32 +1015,74 @@ pub fn on_log_row(
     ev: On<bevy::ui_widgets::Activate>,
     rows: Query<&LogRow>,
     refs: Query<&LogEntityRef>,
-    log: Res<TableLog>,
+    actions: Query<&LogAction>,
+    mut table_log: ResMut<TableLog>,
     mut highlight: ResMut<LogHighlight>,
     mut jump: ResMut<LogJump>,
     mut menu: ResMut<crate::rolls::ReactionMenu>,
     mut target: ResMut<crate::rolls::ReactionTarget>,
     mut selection: ResMut<crate::input::Selection>,
+    mut mirror: ResMut<crate::mirror::ZoneMirror>,
+    session: Res<crate::session::LocalSession>,
 ) {
+    // Action buttons first: they sit inside a row, and the click
+    // lands on the deepest picked entity (the button).
+    if let Ok(a) = actions.get(ev.entity) {
+        let (a, caster, entry_id) = (a.action, a.caster, a.entry);
+        let op = match a {
+            LogInlineAction::Break => {
+                let op_id = OpId::new_v4();
+                session.send(crate::session::SessionIn::Command(
+                    session.dm_session,
+                    blackletter_protocol::commands::ClientCommand {
+                        op_id,
+                        expected_build_revision: None,
+                        expected_combat_revision: None,
+                        payload: blackletter_protocol::commands::CommandPayload::ApplySheetDelta {
+                            token: caster,
+                            delta: blackletter_protocol::deltas::SheetDelta::BreakConcentration,
+                        },
+                    },
+                ));
+                // The prompt leaves the mirror's open set now (the
+                // ConcentrationBroken body would remove it too, but
+                // the banner should drop with the click, not the
+                // round-trip).
+                mirror.prompts.retain(|p| p.caster != caster);
+                Some(op_id)
+            }
+            LogInlineAction::MadeSave => {
+                // Dismiss only: no command, the save was made.
+                mirror.prompts.retain(|p| p.caster != caster);
+                None
+            }
+            // Reserved until their flows land (contested-check cards,
+            // hidden-zone detection): the buttons are not rendered
+            // for these today, so this arm is a guard.
+            LogInlineAction::Apply | LogInlineAction::Half | LogInlineAction::Reveal => None,
+        };
+        if let Some(e) = table_log.entries.iter_mut().find(|e| e.id == entry_id) {
+            e.action_taken = Some((a, op));
+        }
+        return;
+    }
     // Entity segment first: the click lands on the deepest picked
     // entity, and the segment Text nodes carry LogEntityRef.
     if let Ok(r) = refs.get(ev.entity) {
-        match r.kind {
-            EntityKind::Token => {
-                if let Ok(id) = r.id.parse::<TokenId>() {
-                    selection.token = Some(id);
-                }
-            }
-            // Spell/creature/item names: inert until their inspector
-            // surfaces land (the dynamic-text pass).
-            _ => {}
+        // Token names select the token; spell/creature/item names
+        // are inert until their inspector surfaces land (the
+        // dynamic-text pass).
+        if r.kind == EntityKind::Token
+            && let Ok(id) = r.id.parse::<TokenId>()
+        {
+            selection.token = Some(id);
         }
         return;
     }
     let Ok(row) = rows.get(ev.entity) else { return };
     if let Some(op) = row.roll_op {
         // A roll row: open reactions against THIS card.
-        if !log.recent_roll_ops(5).contains(&op) {
+        if !table_log.recent_roll_ops(5).contains(&op) {
             return; // outside the reaction window
         }
         target.0 = Some(op);
@@ -922,11 +1091,11 @@ pub fn on_log_row(
     }
     // A reaction row: jump to the roll it answered (the jump is
     // consumed by sync_log_panel after the rebuild).
-    let Some(entry) = log.entries.iter().find(|e| e.id == row.entry) else {
+    let Some(entry) = table_log.entries.iter().find(|e| e.id == row.entry) else {
         return;
     };
     let Some(tgt) = entry.target_op else { return };
-    let Some(roll) = log.roll_entry_for(tgt) else { return };
+    let Some(roll) = table_log.roll_entry_for(tgt) else { return };
     highlight.0 = Some(roll.id);
     jump.0 = Some(roll.id);
 }
@@ -1002,6 +1171,40 @@ mod tests {
     }
 
     #[test]
+    fn concentration_prompts_carry_actions_and_resolve_with_a_checkmark() {
+        let mut log = TableLog::default();
+        let caster = TokenId::new_v4();
+        record(
+            &mut log,
+            &out(
+                1,
+                vec![MessageBody::ConcentrationPrompt { caster, dc: 12 }],
+            ),
+            &[(caster, "Druid".into())],
+            &[],
+        );
+        let e = &log.entries[0];
+        assert_eq!(e.actions, vec![LogInlineAction::Break, LogInlineAction::MadeSave]);
+        assert!(e.action_taken.is_none());
+        // The cascade (or the y key) resolves the prompt: the entry
+        // records what happened as a taken action, not new buttons.
+        record(
+            &mut log,
+            &out(
+                2,
+                vec![MessageBody::ConcentrationBroken { caster, zones: vec![] }],
+            ),
+            &[(caster, "Druid".into())],
+            &[],
+        );
+        assert_eq!(
+            log.entries[0].action_taken,
+            Some((LogInlineAction::Break, None)),
+            "the open prompt entry is stamped"
+        );
+    }
+
+    #[test]
     fn hp_delta_records_a_signed_damage_entry() {
         let mut log = TableLog::default();
         let tok = TokenId::new_v4();
@@ -1070,6 +1273,8 @@ mod tests {
             op_id: Some(mv_op),
             target_op: None,
             undone: false,
+            actions: Vec::new(),
+            action_taken: None,
         });
         record(
             &mut log,
@@ -1108,6 +1313,8 @@ mod tests {
             op_id: Some(mv_op),
             target_op: None,
             undone: false,
+            actions: Vec::new(),
+            action_taken: None,
         });
         record(
             &mut log,
@@ -1148,6 +1355,8 @@ mod tests {
             op_id: Some(mv_op),
             target_op: None,
             undone: true, // already struck by an undo
+            actions: Vec::new(),
+            action_taken: None,
         });
         record(
             &mut log,
