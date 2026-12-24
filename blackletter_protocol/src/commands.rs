@@ -281,6 +281,7 @@ mod tests {
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: Some(7),
+            tx_id: None,
             payload: CommandPayload::ApplySheetDelta {
                 token: TokenId::new_v4(),
                 delta: SheetDelta::AdjustHp { amount: -9, temp: 2 },
