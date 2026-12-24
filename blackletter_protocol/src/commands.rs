@@ -34,6 +34,52 @@ pub struct ClientCommand {
     pub payload: CommandPayload,
 }
 
+/// The inbound wire envelope (transport-facing): what a client
+/// sends. `Command` is the state-mutating core; the rest is session
+/// lifecycle and custom content. Lives in the protocol crate so any
+/// front-end (WS today, iroh later) speaks one vocabulary.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "m", rename_all = "kebab-case")]
+pub enum ClientMessage {
+    /// First frame on a connection: the claimed role + its token.
+    /// The transport's auth hook accepts (assigning a `Role`) or
+    /// refuses; the hub trusts the hook's answer, never this claim.
+    Hello {
+        role: ClientRole,
+        /// Shared-secret / invite token. The plan's campaign-scoped
+        /// bearer tokens land behind the same hook seam.
+        #[serde(default)]
+        token: Option<String>,
+    },
+    /// A state command (the actor's single-writer input).
+    Command(ClientCommand),
+    /// Ask for everything after a seen seq (reconnect tail: the WAL
+    /// replay tail is the answer, projected per viewer).
+    Tail { from_seq: u64 },
+    /// Custom-content frame (campaign-defined kinds). The transport
+    /// routes to a registered handler hook; unknown kinds are
+    /// refused, never guessed.
+    Custom {
+        kind: String,
+        payload: serde_json::Value,
+    },
+}
+
+/// The role a connection claims in `Hello`. The auth hook may
+/// downgrade or refuse; the hub trusts the hook's answer, not this.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "r", rename_all = "kebab-case")]
+pub enum ClientRole {
+    Dm,
+    Player {
+        /// The player's own token (their sheet renders fully; the
+        /// masks govern what OTHERS see).
+        token: Option<crate::ids::TokenId>,
+    },
+    /// The spoiler-free viewer (player window / stream capture).
+    PublicScreen,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "c", rename_all = "kebab-case")]
 pub enum CommandPayload {

@@ -183,6 +183,26 @@ pub enum MessageBody {
     Pinged {
         cell: (i32, i32),
     },
+    /// INTERNAL routing body (never crosses the wire as-is): a
+    /// whisper addressed to specific sessions. The transport's
+    /// fan-out converts it — recipients receive `Chat { whisper:
+    /// true }`, non-recipients receive NOTHING (absent, not
+    /// flagged; plan §Whispers), and the DM sees it as their own
+    /// whisper line.
+    Whispered {
+        to: Vec<SessionId>,
+        from: String,
+        text: String,
+    },
+    /// Custom-content passthrough (the ecosystem's escape hatch):
+    /// campaign crates and house-rule scripts ride kinds the core
+    /// protocol never learns. The transport fans these to every
+    /// session by default; a campaign can register a filter hook
+    /// to apply its own visibility policy.
+    Custom {
+        kind: String,
+        payload: serde_json::Value,
+    },
     /// A ledger entry was bookmarked (plan §4b-2): the client log
     /// marks every entry carrying this WAL seq with a star.
     Starred {

@@ -5,7 +5,7 @@
 # main workspace never builds the Bevy graph at all.
 resolver = "3"
 
-members = ["blackletter_server"]
+members = ["blackletter_server", "blackletter_transport"]
 
 [package]
 name = "blackletter_vtt"

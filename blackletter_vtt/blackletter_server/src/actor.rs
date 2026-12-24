@@ -561,6 +561,45 @@ impl TableActor {
                     ],
                 };
             }
+            CommandPayload::Say { text, whisper_to } => {
+                // Chat is table-wide (no encounter subject): logged
+                // before the encounter gate, like Ping. Whispers
+                // become the internal Whispered routing body — the
+                // transport's fan-out delivers it to the addressed
+                // sessions (as Chat { whisper: true }) and NOTHING
+                // to everyone else (absent, not flagged; plan
+                // §Whispers). The local single-viewer app is a DM
+                // session, so it sees the whisper line directly.
+                let seq = match wal::append(&self.log, cmd) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return Outcome::Rejected {
+                            kind: RejectKind::UnknownId,
+                            reason: format!("event log write failed: {e}"),
+                        };
+                    }
+                };
+                self.seq = seq;
+                return Outcome::Applied {
+                    seq,
+                    bodies: vec![
+                        applied_ack(cmd),
+                        if whisper_to.is_empty() {
+                            MessageBody::Chat {
+                                from: format!("{session}"),
+                                text: text.clone(),
+                                whisper: false,
+                            }
+                        } else {
+                            MessageBody::Whispered {
+                                to: whisper_to.clone(),
+                                from: format!("{session}"),
+                                text: text.clone(),
+                            }
+                        },
+                    ],
+                };
+            }
             CommandPayload::Ping { cell } => {
                 let seq = match wal::append(&self.log, cmd) {
                     Ok(s) => s,

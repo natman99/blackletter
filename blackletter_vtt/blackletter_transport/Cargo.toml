@@ -1,0 +1,33 @@
+[package]
+name = "blackletter_transport"
+version = "0.1.0"
+edition = "2024"
+
+# The Phase 2/4 transport layer (VTT plan): the session hub that
+# owns the actor thread, registers viewer sessions, and fans out
+# VIEWER-PROJECTED messages (zero-leak: the policy engine renders
+# per-viewer before anything crosses a socket). Transport-agnostic
+# core + pluggable front-ends: WS here (the web client + native
+# binaries), iroh P2P later — both speak the same ClientMessage /
+# ServerMessage vocabulary from blackletter_protocol.
+#
+# A separate crate (not a module of blackletter_server) so the
+# actor's headless proptest suite never pays for tokio/tungstenite,
+# and so the "transport-free core" invariant in the server's own
+# Cargo.toml stays true.
+
+[dependencies]
+anyhow = "1"
+blackletter_protocol = { path = "../../blackletter_protocol" }
+blackletter_table = { path = "../../blackletter_table" }
+blackletter_server = { path = "../blackletter_server" }
+blackletter_wal = { path = "../../blackletter_wal" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "macros", "time"] }
+tokio-tungstenite = "0.30"
+futures-util = "0.3"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+blackletter_types = { path = "../../blackletter_types" }

@@ -9,9 +9,9 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-/// Atomically write `bytes` to `path` (tmp sibling + fsync + rename
-/// + dir fsync). The full dance, in order, with the fsyncs the plan
-/// names.
+/// Atomically write `bytes` to `path`: tmp sibling, fsync, rename,
+/// then a dir fsync — the full dance, in order, with the fsyncs the
+/// plan names.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().context("path has no parent")?;
     std::fs::create_dir_all(parent)

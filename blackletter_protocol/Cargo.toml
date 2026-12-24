@@ -9,7 +9,9 @@ edition = "2024"
 
 [dependencies]
 serde = { workspace = true }
+# A regular dep now (was dev-only): MessageBody::Custom carries a
+# JSON payload — the custom-content passthrough the transport fans.
+serde_json = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }

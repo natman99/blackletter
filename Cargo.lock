@@ -654,7 +654,9 @@ name = "blackletter_cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "blackletter_protocol",
  "blackletter_types",
+ "blackletter_wal",
  "clap",
  "directories",
  "rmcp",
@@ -739,6 +741,17 @@ dependencies = [
  "serde_json",
  "strum",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "blackletter_wal"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blackletter_protocol",
+ "rusqlite",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]
