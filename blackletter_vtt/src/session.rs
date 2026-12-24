@@ -56,6 +56,10 @@ impl LocalSession {
         let conn = wal::open(&campaign_dir.join("table-events.db"))?;
         let mut actor = TableActor::new(conn, 256);
         actor.corpus = corpus;
+        // The cockpit is the DM: the actor's guardrail (undo/redo/
+        // bookmarks are DM-only) keys on this session id.
+        let dm_session = SessionId::new_v4();
+        actor.dm_session = Some(dm_session);
         let (itx, irx) = channel::<SessionIn>();
         let (otx, orx) = channel::<SessionOut>();
         std::thread::Builder::new()
@@ -85,7 +89,7 @@ impl LocalSession {
         Ok(Self {
             tx: Mutex::new(itx),
             rx: Mutex::new(orx),
-            dm_session: SessionId::new_v4(),
+            dm_session,
         })
     }
 

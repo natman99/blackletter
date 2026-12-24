@@ -103,6 +103,11 @@ pub struct TableActor {
     /// method, see the replay arm).
     rng: Option<rand::rngs::StdRng>,
     pub rng_seed: Option<u64>,
+    /// The DM's session (plan §Phase 4.3's undo guardrail): Undo,
+    /// Redo, and StarEntry are DM-only commands. `None` means
+    /// single-operator (the local cockpit, headless sims): the
+    /// guard is inactive. The transport sets it per table.
+    pub dm_session: Option<blackletter_protocol::ids::SessionId>,
 }
 
 /// The spec's flat bonus (the physical-roll path adds modifiers
@@ -274,6 +279,7 @@ impl TableActor {
             cards: Vec::new(),
             rng: None,
             rng_seed: None,
+            dm_session: None,
         }
     }
 
@@ -315,6 +321,25 @@ impl TableActor {
         // 1. Dedup (per-session ring).
         if !self.ring(session).note(cmd.op_id) {
             return Outcome::Duplicate { seq: self.seq };
+        }
+        // 1b. The undo guardrail (plan §Phase 4.3): global undo/redo
+        // and bookmarks are DM-only. Players undo only their own
+        // uncommitted move — a client-side affordance that never
+        // sends these commands — so the server refuses them outright
+        // for anyone else. dm_session None = single-operator mode
+        // (local cockpit, sims): guard inactive.
+        if self.dm_session.is_some_and(|dm| dm != session)
+            && matches!(
+                &cmd.payload,
+                CommandPayload::Undo {}
+                    | CommandPayload::Redo {}
+                    | CommandPayload::StarEntry { .. }
+            )
+        {
+            return Outcome::Rejected {
+                kind: RejectKind::NotPermitted,
+                reason: "undo/redo and bookmarks are DM-only".into(),
+            };
         }
         // 2. Resolve the subject encounter/token for CAS + apply.
         let (encounter, token) = match &cmd.payload {
@@ -2257,6 +2282,69 @@ mod tests {
         assert!(a.world.encounters[&enc].zone(zone).is_none());
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&corpus_dir).ok();
+    }
+
+    #[test]
+    fn undo_guardrail_keeps_undo_redo_and_stars_dm_only() {
+        // Plan §Phase 4.3: global u stays DM-only. With dm_session
+        // set, any other session's Undo/Redo/StarEntry is refused
+        // (NotPermitted) before the dedup ring even matters; the
+        // DM's own commands land. dm_session None (the default:
+        // local cockpit, sims) keeps the guard inactive.
+        let (mut a, dir) = actor("guard");
+        let dm = blackletter_protocol::ids::SessionId::new_v4();
+        let player = blackletter_protocol::ids::SessionId::new_v4();
+        a.dm_session = Some(dm);
+        let (_enc, token) = seed_token(&mut a);
+        // A DM mutation enters the stack.
+        a.handle(
+            dm,
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::ApplySheetDelta {
+                    token,
+                    delta: blackletter_protocol::deltas::SheetDelta::AdjustHp { amount: -3, temp: 0 },
+                },
+            },
+        );
+        // The player cannot undo, redo, or star.
+        for payload in [
+            CommandPayload::Undo {},
+            CommandPayload::Redo {},
+            CommandPayload::StarEntry { seq: 1 },
+        ] {
+            let out = a.handle(
+                player,
+                &ClientCommand {
+                    op_id: OpId::new_v4(),
+                    expected_build_revision: None,
+                    expected_combat_revision: None,
+                    tx_id: None,
+                    payload,
+                },
+            );
+            assert!(
+                matches!(&out, Outcome::Rejected { kind: RejectKind::NotPermitted, .. }),
+                "player must not send {out:?}"
+            );
+        }
+        // The world is untouched by the refusals: the DM's undo works.
+        let out = a.handle(
+            dm,
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::Undo {},
+            },
+        );
+        assert!(matches!(out, Outcome::Applied { .. }), "the DM's undo lands");
+        assert_eq!(a.world.encounters.values().next().unwrap().token(token).unwrap().hp_current, 10);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
