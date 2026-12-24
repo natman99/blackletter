@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::deltas::SheetDelta;
-use crate::ids::{EncounterId, OpId, TokenId, ZoneId};
+use crate::ids::{EncounterId, OpId, TokenId, TxId, ZoneId};
 use crate::rolls::RollMethod;
 
 /// The envelope every command rides.
@@ -23,6 +23,14 @@ pub struct ClientCommand {
     pub expected_build_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_combat_revision: Option<u64>,
+    /// Transaction group (plan §2.2): commands sharing a tx_id enter
+    /// the undo stack as ONE merged group — an AoE turn's N damage
+    /// commands revert with one `u`. Absent on the wire when unset
+    /// (single commands need no group). The merge only ever looks at
+    /// the stack top, so tx members must be sent adjacently (the
+    /// client sends its bursts as adjacent tx members).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx_id: Option<TxId>,
     pub payload: CommandPayload,
 }
 

@@ -46,10 +46,10 @@ impl DedupRing {
         }
         self.seen.insert(op);
         self.order.push_back(op);
-        if self.order.len() > self.capacity {
-            if let Some(old) = self.order.pop_front() {
-                self.seen.remove(&old);
-            }
+        if self.order.len() > self.capacity
+            && let Some(old) = self.order.pop_front()
+        {
+            self.seen.remove(&old);
         }
         true
     }
@@ -164,12 +164,31 @@ fn zone_row(corpus: &CorpusHandle, spell_index: &str) -> (String, Vec<blacklette
 struct UndoGroup {
     /// The command this group reverts (the log's audit link: the
     /// `Undone` body names it, the client log strikes its entry).
+    /// For a merged tx group, the FIRST member's op (the audit
+    /// anchor); every reverted op rides `target_ops`.
     target_op: blackletter_protocol::ids::OpId,
+    /// Every op this group reverts (one entry for a lone command;
+    /// N for a merged tx group).
+    target_ops: Vec<blackletter_protocol::ids::OpId>,
+    /// The transaction this group belongs to (None = a lone
+    /// command). Consecutive same-tx groups merge on push.
+    tx_id: Option<blackletter_protocol::ids::TxId>,
     tokens: Vec<(blackletter_protocol::ids::TokenId, blackletter_protocol::commands::TokenSnapshot)>,
     encounter: Option<(
         blackletter_protocol::ids::EncounterId,
         blackletter_protocol::commands::EncounterSnapshot,
     )>,
+}
+
+/// The Applied ack for a command (echoes the tx group so the
+/// client's ledger can collapse an N-command turn under one row).
+#[must_use]
+fn applied_ack(cmd: &ClientCommand) -> blackletter_protocol::messages::MessageBody {
+    blackletter_protocol::messages::MessageBody::Applied {
+        op_id: cmd.op_id,
+        duplicate: false,
+        tx_id: cmd.tx_id,
+    }
 }
 
 /// Which commands enter the undo stack. The rule: anything that
@@ -352,7 +371,7 @@ impl TableActor {
                 return Outcome::Applied {
                     seq,
                     bodies: vec![
-                        MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                        applied_ack(cmd),
                         MessageBody::Roll(card.clone()),
                     ],
                 };
@@ -414,7 +433,7 @@ impl TableActor {
                 };
                 self.note_card(card.clone());
                 let bodies = vec![
-                    MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                    applied_ack(cmd),
                     MessageBody::Roll(card.clone()),
                 ];
                 if matches!(method, blackletter_protocol::rolls::RollMethod::Digital) {
@@ -422,6 +441,7 @@ impl TableActor {
                         op_id: OpId::new_v4(),
                         expected_build_revision: None,
                         expected_combat_revision: None,
+                        tx_id: None,
                         payload: CommandPayload::RecordRoll { card },
                     };
                     // The follow-up row is best-effort: if the log
@@ -485,7 +505,7 @@ impl TableActor {
                 return Outcome::Applied {
                     seq,
                     bodies: vec![
-                        MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                        applied_ack(cmd),
                         MessageBody::Roll(card),
                     ],
                 };
@@ -504,7 +524,7 @@ impl TableActor {
                 return Outcome::Applied {
                     seq,
                     bodies: vec![
-                        MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                        applied_ack(cmd),
                         MessageBody::Pinged { cell: *cell },
                     ],
                 };
@@ -601,13 +621,13 @@ impl TableActor {
                                 total: Some(res.total),
                                 crit: res.is_critical_hit(),
                                 fumble: res.is_critical_miss(),
-                                outcome: Some(format!("silvery barbs: must use the new roll")),
+                                outcome: Some("silvery barbs: must use the new roll".to_string()),
                             })
                         }
                         None => None,
                     }
                 };
-                let mut bodies = vec![MessageBody::Applied { op_id: cmd.op_id, duplicate: false }];
+                let mut bodies = vec![applied_ack(cmd)];
                 if let Some(card) = reroll {
                     self.note_card(card.clone());
                     bodies.push(MessageBody::Roll(card.clone()));
@@ -615,6 +635,7 @@ impl TableActor {
                         op_id: OpId::new_v4(),
                         expected_build_revision: None,
                         expected_combat_revision: None,
+                        tx_id: None,
                         payload: CommandPayload::RecordRoll { card },
                     };
                     match wal::append(&self.log, &record) {
@@ -648,6 +669,7 @@ impl TableActor {
                     op_id: OpId::new_v4(),
                     expected_build_revision: None,
                     expected_combat_revision: None,
+                    tx_id: None,
                     payload: CommandPayload::UndoState {
                         tokens: group.tokens.clone(),
                         encounter: group.encounter.clone(),
@@ -673,11 +695,12 @@ impl TableActor {
                 self.apply_group(&group);
                 self.redo_stack.push(redo);
                 let (tokens, encounters) = group_subjects(&group);
-                let mut bodies = vec![MessageBody::Applied { op_id: cmd.op_id, duplicate: false }];
+                let mut bodies = vec![applied_ack(cmd)];
                 bodies.extend(resync);
                 bodies.push(MessageBody::Undone {
                     op_id: cmd.op_id,
                     target_op: group.target_op,
+                    target_ops: group.target_ops.clone(),
                     tokens,
                     encounters,
                 });
@@ -699,6 +722,7 @@ impl TableActor {
                     op_id: OpId::new_v4(),
                     expected_build_revision: None,
                     expected_combat_revision: None,
+                    tx_id: None,
                     payload: CommandPayload::RedoState {
                         tokens: group.tokens.clone(),
                         encounter: group.encounter.clone(),
@@ -719,11 +743,12 @@ impl TableActor {
                 self.apply_group(&group);
                 self.undo_stack.push(undoable);
                 let (tokens, encounters) = group_subjects(&group);
-                let mut bodies = vec![MessageBody::Applied { op_id: cmd.op_id, duplicate: false }];
+                let mut bodies = vec![applied_ack(cmd)];
                 bodies.extend(resync);
                 bodies.push(MessageBody::Redone {
                     op_id: cmd.op_id,
                     target_op: group.target_op,
+                    target_ops: group.target_ops.clone(),
                     tokens,
                     encounters,
                 });
@@ -787,7 +812,7 @@ impl TableActor {
         if is_undoable(&cmd.payload) {
             self.redo_stack.clear();
             let group = self.capture_undoable(cmd);
-            self.undo_stack.push(group);
+            self.push_undo_group(group);
         }
         let enc = self.world.encounters.get_mut(&encounter_id).expect("just found");
         let bodies = match &cmd.payload {
@@ -810,10 +835,7 @@ impl TableActor {
                 let before = enc.token(*token).map(|t| t.hp_current + t.temp_hp);
                 match enc.apply_delta(*token, delta) {
                     Some(_rev) => {
-                        let mut bodies = vec![MessageBody::Applied {
-                            op_id: cmd.op_id,
-                            duplicate: false,
-                        }];
+                        let mut bodies = vec![applied_ack(cmd)];
                         // The effective delta + resulting view: the
                         // mirror re-syncs its token (HP was seed-time
                         // only) and the log records a Delta span.
@@ -888,7 +910,7 @@ impl TableActor {
                 let t = enc.token_mut(*token).expect("found above");
                 t.light = clamped;
                 vec![
-                    MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                    applied_ack(cmd),
                     MessageBody::TokenLight { token: *token, radii_ft: clamped },
                 ]
             }
@@ -904,7 +926,7 @@ impl TableActor {
                 let t = enc.token_mut(*token).expect("found above");
                 t.decoy_hp = *decoy;
                 vec![
-                    MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                    applied_ack(cmd),
                     MessageBody::DecoySet { token: *token, decoy: *decoy },
                 ]
             }
@@ -922,7 +944,7 @@ impl TableActor {
                             from: (from.0, from.1),
                             to: *to,
                         },
-                        MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                        applied_ack(cmd),
                     ]
                 } else {
                     return Outcome::Rejected {
@@ -976,7 +998,7 @@ impl TableActor {
                 });
                 let tag_names = tags.iter().map(|t| t.to_string()).collect();
                 vec![
-                    MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                    applied_ack(cmd),
                     MessageBody::ZonePlaced {
                         zone: *zone,
                         encounter: enc.id,
@@ -999,7 +1021,7 @@ impl TableActor {
                     enc.links.retain(|l| l.id != lk);
                 }
                 vec![
-                    MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                    applied_ack(cmd),
                     MessageBody::ZoneEnded { zone: z.id },
                 ]
             }
@@ -1018,7 +1040,7 @@ impl TableActor {
                     .collect();
                 let (round, expired) = enc.advance_round();
                 let mut bodies = vec![
-                    MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                    applied_ack(cmd),
                     MessageBody::RoundAdvanced {
                         encounter: enc.id,
                         round,
@@ -1039,7 +1061,7 @@ impl TableActor {
                 // Rolls/chat land with their table-side handlers in
                 // the next Phase 3 slice; accepted + logged now.
                 vec![
-                    MessageBody::Applied { op_id: cmd.op_id, duplicate: false },
+                    applied_ack(cmd),
                     MessageBody::Chat {
                         from: format!("{session}"),
                         text: format!("queued: {other:?}"),
@@ -1110,7 +1132,39 @@ impl TableActor {
                 tokens.push((*token, t.snapshot()));
             }
         }
-        UndoGroup { target_op: cmd.op_id, tokens, encounter }
+        UndoGroup {
+            target_op: cmd.op_id,
+            target_ops: vec![cmd.op_id],
+            tx_id: cmd.tx_id,
+            tokens,
+            encounter,
+        }
+    }
+
+    /// Push an undo group, merging consecutive same-tx groups into
+    /// ONE unit (plan §2.2): the AoE turn's N damage commands revert
+    /// with one `u`. Merge keeps the EARLIEST snapshot per subject
+    /// (the first member's pre-state is the group's pre-state) and
+    /// the first encounter slice; ops accumulate into target_ops.
+    /// tx members must be sent adjacently (the client sends its
+    /// bursts as adjacent tx members), so only the stack top is
+    /// consulted.
+    fn push_undo_group(&mut self, group: UndoGroup) {
+        if let (Some(tx), Some(top)) = (group.tx_id, self.undo_stack.last_mut())
+            && top.tx_id == Some(tx)
+        {
+            for (id, snap) in group.tokens {
+                if !top.tokens.iter().any(|(t, _)| *t == id) {
+                    top.tokens.push((id, snap));
+                }
+            }
+            // The top's encounter slice (earlier) wins; a tx that
+            // spans encounters beyond the top's slice is out of
+            // scope (one encounter per tactical burst today).
+            top.target_ops.push(group.target_op);
+            return;
+        }
+        self.undo_stack.push(group);
     }
 
     /// Capture the CURRENT state of a group's subjects (the inverse
@@ -1131,7 +1185,17 @@ impl TableActor {
         {
             encounter = Some((*enc_id, e.snapshot()));
         }
-        UndoGroup { target_op: group.target_op, tokens, encounter }
+        // The inverse capture carries the group's op list (the
+        // Redone/Undone bodies name every op again) but rides NO tx:
+        // it is a restore's product, and a later same-tx command
+        // must not merge into it.
+        UndoGroup {
+            target_op: group.target_op,
+            target_ops: group.target_ops.clone(),
+            tx_id: None,
+            tokens,
+            encounter,
+        }
     }
 
     /// The resync bodies a restore needs: diff the CURRENT world
@@ -1202,10 +1266,10 @@ impl TableActor {
                 }
             }
         }
-        if let Some((enc_id, snap)) = &group.encounter {
-            if let Some(enc) = self.world.encounters.get_mut(enc_id) {
-                enc.restore(snap);
-            }
+        if let Some((enc_id, snap)) = &group.encounter
+            && let Some(enc) = self.world.encounters.get_mut(enc_id)
+        {
+            enc.restore(snap);
         }
     }
 
@@ -1238,7 +1302,7 @@ impl TableActor {
             if is_undoable(&ev.command.payload) {
                 self.redo_stack.clear();
                 let group = self.capture_undoable(&ev.command);
-                self.undo_stack.push(group);
+                self.push_undo_group(group);
             }
             match &ev.command.payload {
                 CommandPayload::ApplySheetDelta { token, delta } => {
@@ -1419,15 +1483,20 @@ impl TableActor {
                         .undo_stack
                         .last()
                         .is_some_and(|g| same_subjects(g, tokens, encounter));
-                    let target_op = if matched {
-                        self.undo_stack.pop().expect("just checked").target_op
+                    // The matched stack top IS the group the live
+                    // Undo arm popped: reuse it (its target_ops
+                    // carry the merged tx list); synthesize only
+                    // when the row stands alone.
+                    let group = if matched {
+                        self.undo_stack.pop().expect("just checked")
                     } else {
-                        ev.command.op_id
-                    };
-                    let group = UndoGroup {
-                        target_op,
-                        tokens: tokens.clone(),
-                        encounter: encounter.clone(),
+                        UndoGroup {
+                            target_op: ev.command.op_id,
+                            target_ops: vec![ev.command.op_id],
+                            tx_id: None,
+                            tokens: tokens.clone(),
+                            encounter: encounter.clone(),
+                        }
                     };
                     let redo = self.capture_group(&group);
                     self.apply_group(&group);
@@ -1443,15 +1512,16 @@ impl TableActor {
                         .redo_stack
                         .last()
                         .is_some_and(|g| same_subjects(g, tokens, encounter));
-                    let target_op = if matched {
-                        self.redo_stack.pop().expect("just checked").target_op
+                    let group = if matched {
+                        self.redo_stack.pop().expect("just checked")
                     } else {
-                        ev.command.op_id
-                    };
-                    let group = UndoGroup {
-                        target_op,
-                        tokens: tokens.clone(),
-                        encounter: encounter.clone(),
+                        UndoGroup {
+                            target_op: ev.command.op_id,
+                            target_ops: vec![ev.command.op_id],
+                            tx_id: None,
+                            tokens: tokens.clone(),
+                            encounter: encounter.clone(),
+                        }
                     };
                     let undoable = self.capture_group(&group);
                     self.apply_group(&group);
@@ -1535,6 +1605,7 @@ mod tests {
         let spec_op = OpId::new_v4();
         let out = a.handle(session, &ClientCommand {
             op_id: spec_op, expected_build_revision: None, expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::RequestRoll {
                 spec: roll_spec(tok),
                 method: blackletter_protocol::rolls::RollMethod::Digital,
@@ -1569,6 +1640,7 @@ mod tests {
         let spec_op = OpId::new_v4();
         a.handle(session, &ClientCommand {
             op_id: spec_op, expected_build_revision: None, expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::RequestRoll {
                 spec: roll_spec(tok),
                 method: blackletter_protocol::rolls::RollMethod::PhysicalRawDie { natural: 0 },
@@ -1576,6 +1648,7 @@ mod tests {
         });
         let out = a.handle(session, &ClientCommand {
             op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::SubmitPhysicalRoll {
                 spec_op,
                 method: blackletter_protocol::rolls::RollMethod::PhysicalRawDie { natural: 20 },
@@ -1605,6 +1678,7 @@ mod tests {
         let spec_op = OpId::new_v4();
         a.handle(session, &ClientCommand {
             op_id: spec_op, expected_build_revision: None, expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::RequestRoll {
                 spec: roll_spec(tok),
                 method: blackletter_protocol::rolls::RollMethod::Digital,
@@ -1612,6 +1686,7 @@ mod tests {
         });
         let out = a.handle(session, &ClientCommand {
             op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::ResolveReaction {
                 reaction: "silvery-barbs".into(),
                 source: tok,
@@ -1634,6 +1709,7 @@ mod tests {
         // gate rejects non-reactions too.
         let out = a.handle(session, &ClientCommand {
             op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::ResolveReaction {
                 reaction: "silvery-barbs".into(),
                 source: tok,
@@ -1643,6 +1719,7 @@ mod tests {
         assert!(matches!(&out, Outcome::Rejected { reason, .. } if reason.contains("no level-1 slot")), "{out:?}");
         let out = a.handle(session, &ClientCommand {
             op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::ResolveReaction {
                 reaction: "spike-growth".into(),
                 source: tok,
@@ -1673,6 +1750,7 @@ mod tests {
         let session = blackletter_protocol::ids::SessionId::new_v4();
         let out = a.handle(session, &ClientCommand {
             op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::SetDecoy { token: tok, decoy: Some((42, 42)) },
         });
         let bodies = match out { Outcome::Applied { bodies, .. } => bodies, o => panic!("{o:?}") };
@@ -1717,6 +1795,7 @@ mod tests {
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: Some(0),
+            tx_id: None,
             payload: CommandPayload::ApplySheetDelta {
                 token,
                 delta: SheetDelta::AdjustHp { amount: -4, temp: 0 },
@@ -1750,6 +1829,7 @@ mod tests {
                 op_id: OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
+                                tx_id: None,
                 payload: CommandPayload::ApplySheetDelta {
                     token,
                     delta: SheetDelta::AdjustHp { amount: amt, temp: 0 },
@@ -1829,6 +1909,7 @@ mod tests {
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::ApplySheetDelta {
                 token,
                 delta: SheetDelta::AdjustHp { amount: -5, temp: 3 },
@@ -1843,13 +1924,14 @@ mod tests {
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::Undo {},
         };
         assert!(matches!(a.handle(session, &undo), Outcome::Applied { .. }));
         let t = a.world.encounters.values().next().unwrap().token(token).unwrap();
         assert_eq!((t.hp_current, t.temp_hp), (10, 0), "exact snapshot restore");
         // Undo with an empty stack rejects.
-        let undo2 = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, payload: CommandPayload::Undo {} };
+        let undo2 = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, tx_id: None, payload: CommandPayload::Undo {} };
         assert!(matches!(a.handle(session, &undo2), Outcome::Rejected { .. }));
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1862,10 +1944,11 @@ mod tests {
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::MoveToken { token, to: (4, 2) },
         };
         assert!(matches!(a.handle(session, &mv), Outcome::Applied { .. }));
-        let undo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, payload: CommandPayload::Undo {} };
+        let undo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, tx_id: None, payload: CommandPayload::Undo {} };
         assert!(matches!(a.handle(session, &undo), Outcome::Applied { .. }));
         // Live state: back at (0,0) via undo.
         assert_eq!(a.world.encounters[&enc].token(token).unwrap().pos, blackletter_table::grid::Pos(0, 0));
@@ -1913,6 +1996,7 @@ mod tests {
                 op_id: OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
+                                tx_id: None,
                 payload: CommandPayload::SetTokenLight { token, radii_ft: Some((0, 20)) },
             },
         );
@@ -1925,6 +2009,7 @@ mod tests {
                 op_id: OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
+                                tx_id: None,
                 payload: CommandPayload::SetTokenLight { token, radii_ft: Some((9999, 9999)) },
             },
         );
@@ -1936,6 +2021,7 @@ mod tests {
                 op_id: OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
+                                tx_id: None,
                 payload: CommandPayload::Undo {},
             },
         );
@@ -1981,6 +2067,7 @@ mod tests {
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::PlaceZone {
                 encounter: enc,
                 zone,
@@ -2020,6 +2107,7 @@ mod tests {
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::EndZone { zone },
         };
         assert!(matches!(a.handle(session, &end), Outcome::Applied { .. }));
@@ -2029,6 +2117,7 @@ mod tests {
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::EndZone { zone },
         };
         assert!(matches!(a.handle(session, &end2), Outcome::Rejected { kind: RejectKind::UnknownId, .. }));
@@ -2060,6 +2149,7 @@ mod tests {
                 op_id: OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
+                                tx_id: None,
                 payload: CommandPayload::PlaceZone {
                     encounter: enc,
                     zone,
@@ -2084,6 +2174,7 @@ mod tests {
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::EndZone { zone },
         };
         assert!(matches!(a2.handle(blackletter_protocol::ids::SessionId::new_v4(), &end), Outcome::Applied { .. }));
@@ -2106,6 +2197,7 @@ mod tests {
         let zone = blackletter_protocol::ids::ZoneId::new_v4();
         let place = ClientCommand {
             op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::PlaceZone {
                 encounter: enc, zone, spell_index: "spike-growth".into(),
                 shape: blackletter_protocol::commands::ZoneShape::Circle { center: (2, 2), radius_ft: 20 },
@@ -2114,7 +2206,7 @@ mod tests {
         };
         assert!(matches!(a.handle(session, &place), Outcome::Applied { .. }));
         assert!(a.world.encounters[&enc].zone(zone).is_some());
-        let undo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, payload: CommandPayload::Undo {} };
+        let undo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, tx_id: None, payload: CommandPayload::Undo {} };
         let out = a.handle(session, &undo);
         let bodies = match out { Outcome::Applied { bodies, .. } => bodies, o => panic!("{o:?}") };
         assert!(a.world.encounters[&enc].zone(zone).is_none(), "the placement reverted");
@@ -2128,13 +2220,13 @@ mod tests {
             _ => unreachable!(),
         }
         // Redo walks it forward.
-        let redo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, payload: CommandPayload::Redo {} };
+        let redo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, tx_id: None, payload: CommandPayload::Redo {} };
         assert!(matches!(a.handle(session, &redo), Outcome::Applied { .. }));
         assert!(a.world.encounters[&enc].zone(zone).is_some(), "the placement came back");
         // And it is undoable AGAIN (the redo pushed the inverse
         // capture onto the undo stack). Fresh op_id: the ring dedups
         // the first Undo's op, so re-sending it would be a Duplicate.
-        let undo2 = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, payload: CommandPayload::Undo {} };
+        let undo2 = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, tx_id: None, payload: CommandPayload::Undo {} };
         assert!(matches!(a.handle(session, &undo2), Outcome::Applied { .. }));
         assert!(a.world.encounters[&enc].zone(zone).is_none());
         std::fs::remove_dir_all(&dir).ok();
@@ -2169,6 +2261,7 @@ mod tests {
         let zone = blackletter_protocol::ids::ZoneId::new_v4();
         a.handle(session, &ClientCommand {
             op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::PlaceZone {
                 encounter: enc, zone, spell_index: "spike-growth".into(),
                 shape: blackletter_protocol::commands::ZoneShape::Circle { center: (2, 2), radius_ft: 20 },
@@ -2177,6 +2270,7 @@ mod tests {
         });
         let brk = ClientCommand {
             op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::ApplySheetDelta {
                 token: caster, delta: SheetDelta::BreakConcentration,
             },
@@ -2184,7 +2278,7 @@ mod tests {
         assert!(matches!(a.handle(session, &brk), Outcome::Applied { .. }));
         assert!(a.world.encounters[&enc].zone(zone).is_none(), "the cascade tore it down");
         // ONE undo: token AND zones AND the link come back together.
-        let undo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, payload: CommandPayload::Undo {} };
+        let undo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, tx_id: None, payload: CommandPayload::Undo {} };
         assert!(matches!(a.handle(session, &undo), Outcome::Applied { .. }));
         {
             let e = &a.world.encounters[&enc];
@@ -2204,19 +2298,21 @@ mod tests {
         );
         let mv = ClientCommand {
             op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::MoveToken { token, to: (4, 2) },
         };
         a.handle(session, &mv);
-        let undo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, payload: CommandPayload::Undo {} };
+        let undo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, tx_id: None, payload: CommandPayload::Undo {} };
         assert!(matches!(a.handle(session, &undo), Outcome::Applied { .. }));
         assert_eq!(a.redo_stack.len(), 1, "the undo parked one group");
         // A fresh mutation invalidates the redo side.
         a.handle(session, &ClientCommand {
             op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::MoveToken { token, to: (1, 1) },
         });
         assert!(a.redo_stack.is_empty(), "the world moved past the undone group");
-        let redo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, payload: CommandPayload::Redo {} };
+        let redo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, tx_id: None, payload: CommandPayload::Redo {} };
         assert!(matches!(a.handle(session, &redo), Outcome::Rejected { .. }), "nothing to redo");
     }
 
@@ -2229,17 +2325,19 @@ mod tests {
         let (mut a, session, enc, token) = seed_actor(&dir);
         let mv = ClientCommand {
             op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::MoveToken { token, to: (4, 2) },
         };
         a.handle(session, &mv);
         let dmg = ClientCommand {
             op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::ApplySheetDelta {
                 token, delta: SheetDelta::AdjustHp { amount: -3, temp: 0 },
             },
         };
         a.handle(session, &dmg);
-        let undo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, payload: CommandPayload::Undo {} };
+        let undo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, tx_id: None, payload: CommandPayload::Undo {} };
         assert!(matches!(a.handle(session, &undo), Outcome::Applied { .. }));
         // Live stacks: one undoable group (the move) + one redo group.
         assert_eq!(a.undo_stack.len(), 1);
@@ -2301,6 +2399,7 @@ mod tests {
         let zone = blackletter_protocol::ids::ZoneId::new_v4();
         a.handle(session, &ClientCommand {
             op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::PlaceZone {
                 encounter: enc,
                 zone,
@@ -2320,6 +2419,7 @@ mod tests {
         // the damage taken, whichever is higher).
         let out = a.handle(session, &ClientCommand {
             op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::ApplySheetDelta {
                 token: caster,
                 delta: blackletter_protocol::deltas::SheetDelta::AdjustHp { amount: -18, temp: 0 },
@@ -2330,6 +2430,7 @@ mod tests {
         // Heavy damage 30 -> DC 15.
         let out = a.handle(session, &ClientCommand {
             op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::ApplySheetDelta {
                 token: caster,
                 delta: blackletter_protocol::deltas::SheetDelta::AdjustHp { amount: -30, temp: 0 },
@@ -2341,6 +2442,7 @@ mod tests {
         // delta breaks concentration AND cascades the zones.
         let out = a.handle(session, &ClientCommand {
             op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::ApplySheetDelta {
                 token: caster,
                 delta: blackletter_protocol::deltas::SheetDelta::BreakConcentration,
@@ -2400,6 +2502,7 @@ mod tests {
             blackletter_protocol::ids::SessionId::new_v4(),
             &ClientCommand {
                 op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                                tx_id: None,
                 payload: CommandPayload::ApplySheetDelta {
                     token: tok,
                     delta: blackletter_protocol::deltas::SheetDelta::AdjustHp { amount: -12, temp: 0 },
@@ -2431,6 +2534,7 @@ mod tests {
         let zone = blackletter_protocol::ids::ZoneId::new_v4();
         a.handle(session, &ClientCommand {
             op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::PlaceZone {
                 encounter: enc,
                 zone,
@@ -2444,6 +2548,7 @@ mod tests {
         for i in 0..99 {
             let out = a.handle(session, &ClientCommand {
                 op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                                tx_id: None,
                 payload: CommandPayload::EncounterTurn { encounter: enc },
             });
             match out {
@@ -2459,6 +2564,7 @@ mod tests {
         }
         let out = a.handle(session, &ClientCommand {
             op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::EncounterTurn { encounter: enc },
         });
         let bodies = match out { Outcome::Applied { bodies, .. } => bodies, o => panic!("{o:?}") };
@@ -2481,6 +2587,7 @@ mod tests {
                 op_id: OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
+                                tx_id: None,
                 payload: CommandPayload::PlaceZone {
                     encounter: enc,
                     zone,

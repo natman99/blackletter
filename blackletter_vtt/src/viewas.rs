@@ -98,6 +98,7 @@ pub fn decoy_keys(
             op_id: blackletter_protocol::ids::OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
+                        tx_id: None,
             payload: blackletter_protocol::commands::CommandPayload::SetDecoy {
                 token: id,
                 decoy,

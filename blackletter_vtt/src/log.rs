@@ -137,6 +137,10 @@ pub struct LogEntry {
     pub segments: Vec<LogSegment>,
     /// The command that produced this entry (undo/redo correlation).
     pub op_id: Option<OpId>,
+    /// The transaction group this entry belongs to (the plan's
+    /// parent_seq, client-side): N entries sharing a tx render as
+    /// one group (the continuation marker on all but the first).
+    pub tx_id: Option<blackletter_protocol::ids::TxId>,
     /// For reactions: the roll card (`spec_op`) being reacted to —
     /// the click-to-scroll linkage target. For rolls: the card's
     /// own spec_op (the reaction targeting key).
@@ -195,6 +199,7 @@ impl TableLog {
             actor,
             segments,
             op_id: Some(op_id),
+            tx_id: None,
             target_op,
             undone: false,
             actions: Vec::new(),
@@ -202,10 +207,23 @@ impl TableLog {
         });
     }
 
-    /// Strike the entry an `Undone { op_id }` reverted.
-    fn mark_undone(&mut self, op: OpId) {
-        if let Some(e) = self.entries.iter_mut().rev().find(|e| e.op_id == Some(op)) {
-            e.undone = true;
+    /// Strike the entries an `Undone` reverted: the ack's target
+    /// plus every op of a merged tx group (an AoE turn's N commands
+    /// all go stale together).
+    fn mark_undone(&mut self, ops: &[OpId]) {
+        for op in ops {
+            if let Some(e) = self.entries.iter_mut().rev().find(|e| e.op_id == Some(*op)) {
+                e.undone = true;
+            }
+        }
+    }
+
+    /// Un-strike (a redo re-lives the same ops).
+    fn mark_redone(&mut self, ops: &[OpId]) {
+        for op in ops {
+            if let Some(e) = self.entries.iter_mut().rev().find(|e| e.op_id == Some(*op)) {
+                e.undone = false;
+            }
         }
     }
 
@@ -257,13 +275,22 @@ pub fn record(
             .find(|(t, _)| *t == id)
             .map(|(_, l)| LogSegment::token(id, l))
     };
-    // Confirm any pending intent this outcome acks.
+    // Confirm any pending intent this outcome acks, and remember
+    // the ack's op: body-derived entries (moves, damage, zones)
+    // ride the SAME command, so they carry its op_id — the undo
+    // strike's linkage. (Without this, only pending entries —
+    // rolls — could ever be struck.)
+    let mut ack_op: Option<OpId> = None;
+    let mut ack_tx: Option<blackletter_protocol::ids::TxId> = None;
     for body in &out.bodies {
-        if let MessageBody::Applied { op_id, .. } = body
-            && let Some(e) = log.entries.iter_mut().rev().find(|e| e.op_id == Some(*op_id))
-            && e.seq == u64::MAX
-        {
-            e.seq = out.seq;
+        if let MessageBody::Applied { op_id, tx_id, .. } = body {
+            ack_tx = *tx_id;
+            if let Some(e) = log.entries.iter_mut().rev().find(|e| e.op_id == Some(*op_id))
+                && e.seq == u64::MAX
+            {
+                e.seq = out.seq;
+            }
+            ack_op = Some(*op_id);
         }
     }
     // A restore outcome carries resync bodies (TokenMoved /
@@ -299,7 +326,8 @@ pub fn record(
                 round,
                 actor,
                 segments: segs,
-                op_id: None,
+                op_id: ack_op,
+                tx_id: ack_tx,
                 target_op: None,
                 undone: false,
                 actions: Vec::new(),
@@ -461,26 +489,31 @@ pub fn record(
                         card.spec.label, total, marks
                     ))],
                     op_id: Some(card.spec_op),
+                    tx_id: None,
                     target_op: Some(card.spec_op),
                     undone: false,
                     actions: Vec::new(),
                     action_taken: None,
                 });
             }
-            MessageBody::Undone { target_op, tokens, .. } => {
-                // Strike the entry the restore reverted (target_op
-                // names the ORIGINAL command; its entry carries it).
-                log.mark_undone(*target_op);
+            MessageBody::Undone { target_op, target_ops, tokens, .. } => {
+                // Strike every entry the restore reverted (a merged
+                // tx group names all its ops; pre-tx rows carry only
+                // target_op).
+                if target_ops.is_empty() {
+                    log.mark_undone(std::slice::from_ref(target_op));
+                } else {
+                    log.mark_undone(target_ops);
+                }
                 let who = tokens.first().and_then(|t| actor(*t));
                 log.push(entry(LogKind::Undo, who, vec![LogSegment::text("undone")]));
             }
-            MessageBody::Redone { target_op, tokens, .. } => {
-                // The redo re-lives the entry: un-strike it (the
-                // strike marked the same target_op).
-                if let Some(e) =
-                    log.entries.iter_mut().rev().find(|e| e.op_id == Some(*target_op))
-                {
-                    e.undone = false;
+            MessageBody::Redone { target_op, target_ops, tokens, .. } => {
+                // The redo re-lives the entries: un-strike them.
+                if target_ops.is_empty() {
+                    log.mark_redone(std::slice::from_ref(target_op));
+                } else {
+                    log.mark_redone(target_ops);
                 }
                 let who = tokens.first().and_then(|t| actor(*t));
                 log.push(entry(LogKind::Undo, who, vec![LogSegment::text("redone")]));
@@ -514,6 +547,7 @@ pub fn record(
                 actor: None,
                 segments: vec![LogSegment::text(format!("{other:?}"))],
                 op_id: None,
+                tx_id: None,
                 target_op: None,
                 undone: false,
                 actions: Vec::new(),
@@ -1057,6 +1091,11 @@ pub struct LogPill(pub LogTier);
 #[derive(Component)]
 pub struct LogTokenPill;
 
+/// A dimmer shade of a palette color (the continuation track).
+fn dim(c: blackletter_theme::Rgb) -> blackletter_theme::Rgb {
+    blackletter_theme::Rgb(c.0 / 2, c.1 / 2, c.2 / 2)
+}
+
 /// The panel's rebuild change key (clippy's type_complexity: name
 /// the tuple once).
 type PanelKey = (bool, bool, u64, u64, Option<u64>, usize, LogFilter);
@@ -1250,6 +1289,11 @@ pub fn sync_log_panel(
     // where the entries cross into a new round. Entries before the
     // first EncounterTurn carry no round and get no header.
     let mut shown_round: Option<u32> = None;
+    // The tx grouping (plan §2.2): entries after the first in a
+    // tx group render indented under it, with a dimmer rubric track
+    // — one turn's N commands read as one block without hiding any
+    // of them (the WAL and the ledger keep every entry).
+    let mut prev_tx: Option<blackletter_protocol::ids::TxId> = None;
 
     for e in &log.entries {
         // The filter narrows what the panel shows (the WAL and the
@@ -1281,6 +1325,8 @@ pub fn sync_log_panel(
                     TextColor(crate::chrome::col(p.text_faint)),
                 ));
         }
+        let cont = e.tx_id.is_some() && e.tx_id == prev_tx;
+        prev_tx = e.tx_id;
         let pending = e.seq == u64::MAX;
         let is_roll = e.kind == LogKind::Roll;
         let reactable_row = is_roll && e.target_op.is_some_and(|op| reactable.contains(&op));
@@ -1295,7 +1341,11 @@ pub fn sync_log_panel(
         let hh = (e.at / 3600) % 24;
         let mm = (e.at / 60) % 60;
         let ss = e.at % 60;
-        let time = format!("{hh:02}:{mm:02}:{ss:02}");
+        let time = if cont {
+            format!(" \u{2514} {hh:02}:{mm:02}")
+        } else {
+            format!("{hh:02}:{mm:02}:{ss:02}")
+        };
         let react_hint = if reactable_row { " \u{b7} x" } else { "" };
         let strike = if e.undone { "\u{21a9} " } else { "" };
 
@@ -1329,6 +1379,7 @@ pub fn sync_log_panel(
             LogKind::Decoy | LogKind::Light => p.info,
             LogKind::Other => p.border_strong,
         };
+        let rubric = if cont { dim(rubric) } else { rubric };
         let mut row = commands.spawn((
             Node {
                 display: Display::Flex,
@@ -1540,6 +1591,7 @@ pub fn on_log_row(
                         op_id,
                         expected_build_revision: None,
                         expected_combat_revision: None,
+                                                tx_id: None,
                         payload: blackletter_protocol::commands::CommandPayload::ApplySheetDelta {
                             token: caster,
                             delta: blackletter_protocol::deltas::SheetDelta::BreakConcentration,
@@ -1651,6 +1703,79 @@ mod tests {
     }
 
     #[test]
+    fn body_derived_entries_carry_the_command_op_and_tx() {
+        // The strike linkage in the REAL flow: a move entry is
+        // body-derived, and the Applied ack riding the same outcome
+        // stamps its op (and tx) onto the entry — so a later Undo
+        // can strike it. (The hand-stamped literals in the other
+        // tests assert the strike; this asserts the stamping.)
+        let mut log = TableLog::default();
+        let tok = TokenId::new_v4();
+        let mv_op = OpId::new_v4();
+        let tx = blackletter_protocol::ids::TxId::new_v4();
+        record(
+            &mut log,
+            &out(
+                1,
+                vec![
+                    MessageBody::Applied { op_id: mv_op, duplicate: false, tx_id: Some(tx) },
+                    MessageBody::TokenMoved { token: tok, from: (5, 5), to: (1, 1) },
+                ],
+            ),
+            &[(tok, "Rell".into())],
+            &[],
+        );
+        let e = &log.entries[0];
+        assert_eq!(e.op_id, Some(mv_op), "the move entry carries the command op");
+        assert_eq!(e.tx_id, Some(tx), "and the transaction group");
+        // The merged group's Undone strikes it by target_ops.
+        record(
+            &mut log,
+            &out(
+                2,
+                vec![MessageBody::Undone {
+                    op_id: OpId::new_v4(),
+                    target_op: mv_op,
+                    target_ops: vec![mv_op],
+                    tokens: vec![tok],
+                    encounters: vec![],
+                }],
+            ),
+            &[(tok, "Rell".into())],
+            &[],
+        );
+        assert!(log.entries[0].undone, "the body-derived entry is struck");
+    }
+
+    #[test]
+    fn a_tx_group_strikes_every_member_entry() {
+        // An AoE turn: three commands share a tx; the merged group's
+        // Undone names all three ops and all three entries go stale.
+        let mut log = TableLog::default();
+        let tok = TokenId::new_v4();
+        let (a, b, c) = (OpId::new_v4(), OpId::new_v4(), OpId::new_v4());
+        for op in [a, b, c] {
+            log.pending(LogKind::Damage, None, vec![LogSegment::text("hit")], op, None);
+        }
+        record(
+            &mut log,
+            &out(
+                9,
+                vec![MessageBody::Undone {
+                    op_id: OpId::new_v4(),
+                    target_op: a,
+                    target_ops: vec![a, b, c],
+                    tokens: vec![tok],
+                    encounters: vec![],
+                }],
+            ),
+            &[],
+            &[],
+        );
+        assert!(log.entries.iter().take(3).all(|e| e.undone), "all three struck");
+    }
+
+    #[test]
     fn pending_reactions_confirm_on_the_applied_ack() {
         let mut log = TableLog::default();
         let op = OpId::new_v4();
@@ -1665,7 +1790,7 @@ mod tests {
         assert_eq!(log.entries[0].seq, u64::MAX, "pending until acked");
         record(
             &mut log,
-            &out(9, vec![MessageBody::Applied { op_id: op, duplicate: false }]),
+            &out(9, vec![MessageBody::Applied { op_id: op, duplicate: false, tx_id: None }]),
             &[],
             &[],
         );
@@ -1684,6 +1809,7 @@ mod tests {
             actor,
             segments: vec![],
             op_id: None,
+            tx_id: None,
             target_op: None,
             undone: false,
             actions: Vec::new(),
@@ -1752,7 +1878,7 @@ mod tests {
             &out(
                 1,
                 vec![
-                    MessageBody::Applied { op_id: OpId::new_v4(), duplicate: false },
+                    MessageBody::Applied { op_id: OpId::new_v4(), duplicate: false, tx_id: None },
                     MessageBody::HpDelta {
                         token: tok,
                         delta: -12,
@@ -1810,6 +1936,7 @@ mod tests {
             actor: None,
             segments: vec![LogSegment::text("moved")],
             op_id: Some(mv_op),
+            tx_id: None,
             target_op: None,
             undone: false,
             actions: Vec::new(),
@@ -1821,6 +1948,7 @@ mod tests {
                 2,
                 vec![MessageBody::Undone {
                     op_id: OpId::new_v4(),
+                    target_ops: vec![],
                     target_op: mv_op,
                     tokens: vec![tok],
                     encounters: vec![],
@@ -1850,6 +1978,7 @@ mod tests {
             actor: None,
             segments: vec![LogSegment::text("moved")],
             op_id: Some(mv_op),
+            tx_id: None,
             target_op: None,
             undone: false,
             actions: Vec::new(),
@@ -1860,10 +1989,11 @@ mod tests {
             &out(
                 2,
                 vec![
-                    MessageBody::Applied { op_id: OpId::new_v4(), duplicate: false },
+                    MessageBody::Applied { op_id: OpId::new_v4(), duplicate: false, tx_id: None },
                     MessageBody::TokenMoved { token: tok, from: (4, 2), to: (0, 0) },
                     MessageBody::Undone {
                         op_id: OpId::new_v4(),
+                        target_ops: vec![],
                         target_op: mv_op,
                         tokens: vec![tok],
                         encounters: vec![],
@@ -1892,6 +2022,7 @@ mod tests {
             actor: None,
             segments: vec![LogSegment::text("moved")],
             op_id: Some(mv_op),
+            tx_id: None,
             target_op: None,
             undone: true, // already struck by an undo
             actions: Vec::new(),
@@ -1903,6 +2034,7 @@ mod tests {
                 3,
                 vec![MessageBody::Redone {
                     op_id: OpId::new_v4(),
+                    target_ops: vec![],
                     target_op: mv_op,
                     tokens: vec![tok],
                     encounters: vec![],

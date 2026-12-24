@@ -40,3 +40,4 @@ id_newtype!(TokenId, "A token on the tactical table.");
 id_newtype!(EncounterId, "An encounter instance (macro rooms bridge in via Room::tactical_link).");
 id_newtype!(ZoneId, "A spatial zone (AoE, aura, hazard).");
 id_newtype!(EffectLinkId, "A concentration/status link binding zones+statuses to one teardown.");
+id_newtype!(TxId, "A transaction group: N commands sharing a tx_id undo/redo as ONE unit (an AoE turn's N damage commands revert with one u).");

@@ -95,6 +95,7 @@ proptest! {
                 op_id: OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
+                                tx_id: None,
                 payload: CommandPayload::ApplySheetDelta { token, delta: d.clone() },
             };
             let out = a.handle(session, &cmd);
@@ -147,6 +148,7 @@ proptest! {
                 op_id: OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
+                                tx_id: None,
                 payload: CommandPayload::ApplySheetDelta {
                     token,
                     delta: SheetDelta::AdjustHp { amount: *amt, temp: 0 },
@@ -207,6 +209,7 @@ proptest! {
                 op_id: OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
+                                tx_id: None,
                 payload: CommandPayload::ApplySheetDelta { token, delta: d.clone() },
             };
             a.handle(session, &cmd);

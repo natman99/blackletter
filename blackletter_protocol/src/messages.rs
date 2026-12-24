@@ -30,6 +30,11 @@ pub enum MessageBody {
         op_id: OpId,
         #[serde(default)]
         duplicate: bool,
+        /// The command's transaction group (echoed so the client's
+        /// ledger can collapse an N-command turn under one parent
+        /// row — the plan's parent_seq, client-side, no new table).
+        #[serde(default)]
+        tx_id: Option<crate::ids::TxId>,
     },
     /// Rejected command: CAS mismatch, illegal move, dedup window
     /// miss with stale revision, etc. Reason is human text — the
@@ -151,6 +156,11 @@ pub enum MessageBody {
         /// The command that was reverted — the client log strikes
         /// the entry carrying this op.
         target_op: OpId,
+        /// Every op the merged group reverted (a tx group's N
+        /// commands: the client strikes all their entries). Empty
+        /// means "just target_op" (pre-tx rows).
+        #[serde(default)]
+        target_ops: Vec<OpId>,
         #[serde(default)]
         tokens: Vec<TokenId>,
         #[serde(default)]
@@ -161,6 +171,9 @@ pub enum MessageBody {
     Redone {
         op_id: OpId,
         target_op: OpId,
+        /// Every op the merged group re-applied (see `Undone`).
+        #[serde(default)]
+        target_ops: Vec<OpId>,
         #[serde(default)]
         tokens: Vec<TokenId>,
         #[serde(default)]

@@ -206,6 +206,7 @@ pub fn try_place_zone(
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::PlaceZone {
                 encounter: table.encounter,
                 zone: ZoneId::new_v4(),
@@ -242,6 +243,7 @@ pub fn concentration_keys(
                     op_id: OpId::new_v4(),
                     expected_build_revision: None,
                     expected_combat_revision: None,
+                                        tx_id: None,
                     payload: CommandPayload::ApplySheetDelta {
                         token: caster,
                         delta: blackletter_protocol::deltas::SheetDelta::BreakConcentration,
@@ -258,6 +260,7 @@ pub fn concentration_keys(
                 op_id: OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
+                                tx_id: None,
                 payload: CommandPayload::EncounterTurn { encounter: table.encounter },
             },
         ));
@@ -337,6 +340,7 @@ pub fn end_zone_key(
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::EndZone { zone },
         },
     ));

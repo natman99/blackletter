@@ -409,6 +409,7 @@ pub fn click_actions(
             op_id: blackletter_protocol::ids::OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::MoveToken {
                 token: sel,
                 to: (dest.0, dest.1),
@@ -647,6 +648,7 @@ pub fn undo_and_pull(
                 op_id: blackletter_protocol::ids::OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
+                                tx_id: None,
                 payload: if redo {
                     CommandPayload::Redo {}
                 } else {
@@ -715,6 +717,7 @@ pub fn light_key(
             op_id: blackletter_protocol::ids::OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::SetTokenLight { token, radii_ft: PRESETS[next] },
         },
     ));
@@ -737,6 +740,7 @@ pub fn ping_key(
                 op_id: blackletter_protocol::ids::OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
+                                tx_id: None,
                 payload: CommandPayload::Ping { cell: (cell.0, cell.1) },
             },
         ));

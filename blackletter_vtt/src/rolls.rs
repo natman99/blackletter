@@ -46,6 +46,7 @@ pub fn roll_key(
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::RequestRoll {
                 spec: blackletter_protocol::rolls::RollSpec {
                     label: "1d20".into(),
@@ -398,6 +399,7 @@ pub fn reaction_slot_keys(
             op_id,
             expected_build_revision: None,
             expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::ResolveReaction {
                 reaction: slug,
                 source: token,
@@ -445,6 +447,7 @@ pub fn on_reaction_button(
             op_id,
             expected_build_revision: None,
             expected_combat_revision: None,
+                        tx_id: None,
             payload: CommandPayload::ResolveReaction {
                 reaction: rb.0.clone(),
                 source: token,
