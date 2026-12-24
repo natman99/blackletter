@@ -516,6 +516,12 @@ pub(crate) struct Detail {
     /// Canonical breadcrumb tiers (Class > Sorcerer > Lv 2 > Font of
     /// Magic), each with its sibling list for the ▾ popovers.
     lineage: Vec<blackletter_types::wiki::lineage::LineageSeg>,
+    /// The context rail's lineage tree: the innermost tier that has
+    /// siblings, as (kind, index, display name) triples resolved at
+    /// build time (the panel has no index to resolve through).
+    tree: Vec<(WikiKind, String, String)>,
+    /// The row this Detail describes, for tree current-row marking.
+    self_ref: WikiRef,
     /// Tabular stat ledger: compact key/value pairs for the 4-column
     /// mono strip (Level, Action, Range, Uses...), from the row's
     /// facet bag — never a run-on metadata sentence.
@@ -2169,6 +2175,31 @@ impl WikiView {
             campaign_body,
             citations,
             lineage: row.lineage.clone(),
+            tree: {
+                // The innermost tier with siblings: the subclass kit,
+                // the parent feature's variants, the school's level
+                // bucket — whatever tier this entry actually lives in.
+                let inner = row
+                    .lineage
+                    .iter()
+                    .rev()
+                    .find(|s| !s.siblings.is_empty());
+                inner
+                    .map(|seg| {
+                        seg.siblings
+                            .iter()
+                            .map(|s| {
+                                let name = self
+                                    .index
+                                    .find(s.0, &s.1)
+                                    .map_or_else(|| s.1.clone(), |j| self.index.row(j).name.clone());
+                                (s.0, s.1.clone(), name)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            },
+            self_ref: (row.id.kind, row.id.index.clone()),
             stats,
             blocks,
             kind: row.id.kind,
@@ -2781,7 +2812,24 @@ impl Render for WikiView {
 
         // Breadcrumb bar: the selected row's canonical lineage, each
         // segment jumpable (entry segments) with a ▾ sibling popover.
+        // The kind root (Spell, Magic Item, Vault: X) and the entry
+        // itself bracket the engine's tier list, per the mockup:
+        // Spell > Evocation > Lv 3 > Fireball.
         let mut crumbs: Vec<_> = Vec::new();
+        let sel_kind = self.sel_row().map(|row| self.index.row(row).id.kind);
+        if let Some(k) = sel_kind {
+            let mut root = k.label().to_string();
+            if let Some(c) = root.get_mut(0..1) {
+                c.make_ascii_uppercase();
+            }
+            crumbs.push(
+                div()
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .child(root)
+                    .into_any_element(),
+            );
+        }
         let sel_lineage: Vec<blackletter_types::wiki::lineage::LineageSeg> = self
             .sel_row()
             .map(|row| self.index.row(row).lineage.clone())
@@ -2821,6 +2869,18 @@ impl Render for WikiView {
                     )
                 });
             crumbs.push(seg_el.into_any_element());
+        }
+        // The entry itself closes the path (Spell > Evocation > Lv 3 >
+        // Acid Arrow): the leaf crumb, no chevron, current color.
+        if let Some(row) = self.sel_row() {
+            crumbs.push(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight(600.0))
+                    .text_color(theme::text())
+                    .child(self.index.row(row).name.clone())
+                    .into_any_element(),
+            );
         }
 
         // The kind rail lives in its own cached entity.
@@ -4078,37 +4138,46 @@ impl Render for DetailPanel {
                     // hairline dividers, mono values (never a run-on
                     // metadata sentence).
                     if !d.stats.is_empty() {
+                        // Pad every row to 4 cells so the columns line
+                        // up across rows (a short last row keeps the
+                        // same column grid, empty cells included).
                         let cells: Vec<_> = d
                             .stats
                             .chunks(4)
                             .map(|chunk| {
-                                div()
+                                let mut row = div()
                                     .flex()
                                     .gap_2()
                                     .py_0p5()
                                     .border_b_1()
-                                    .border_color(theme::border())
-                                    .children(chunk.iter().map(|(k, v)| {
+                                    .border_color(theme::border());
+                                for i in 0..4 {
+                                    let cell = chunk.get(i).cloned();
+                                    row = row.child(
                                         div()
                                             .flex_1()
                                             .min_w_0()
                                             .flex()
                                             .gap_1()
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(theme::dim())
-                                                    .child(k.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .font_family(crate::design::MONO)
-                                                    .text_color(theme::text())
-                                                    .truncate()
-                                                    .child(v.clone()),
-                                            )
-                                    }))
+                                            .when_some(cell, |dd, (k, v)| {
+                                                dd.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(theme::dim())
+                                                        .child(k),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_family(crate::design::MONO)
+                                                        .text_color(theme::text())
+                                                        .truncate()
+                                                        .child(v),
+                                                )
+                                            }),
+                                    );
+                                }
+                                row
                             })
                             .collect();
                         col = col.child(div().flex().flex_col().children(cells));
@@ -4242,21 +4311,23 @@ impl Render for DetailPanel {
                     // Lineage & siblings tree: the innermost tier's
                     // siblings as an indented outline, current entry
                     // gold-barred. One click bounces across a kit.
-                    if let Some(seg) = d.lineage.iter().rev().find(|s| !s.siblings.is_empty()) {
+                    if !d.tree.is_empty() {
+                        let tier_label = d
+                            .lineage
+                            .iter()
+                            .rev()
+                            .find(|s| !s.siblings.is_empty())
+                            .map(|s| s.label.clone())
+                            .unwrap_or_default();
                         let mut tree = div().flex().flex_col().gap_0p5().child(
                             div()
                                 .text_xs()
                                 .text_color(theme::dim())
-                                .child(seg.label.clone()),
+                                .child(tier_label),
                         );
-                        for (slot, sib) in seg.siblings.iter().enumerate() {
-                            let (kind, index) = (sib.0, sib.1.clone());
-                            let name = d
-                                .lineage
-                                .iter()
-                                .find(|s| s.entry.as_ref().is_some_and(|e| e == sib))
-                                .map(|s| s.label.clone())
-                                .unwrap_or_else(|| sib.1.rsplit('/').next().unwrap_or(&sib.1).to_string());
+                        for (slot, (kind, index, name)) in d.tree.iter().enumerate() {
+                            let (kind, index) = (*kind, index.clone());
+                            let current = d.self_ref == (kind, index.clone());
                             tree = tree.child(
                                 div()
                                     .id(("wiki-tree", slot))
@@ -4264,7 +4335,14 @@ impl Render for DetailPanel {
                                     .pl_2()
                                     .py_0p5()
                                     .text_xs()
-                                    .text_color(theme::subtext())
+                                    .when(current, |dd| {
+                                        dd.border_l_2().border_color(theme::accent())
+                                    })
+                                    .text_color(if current {
+                                        theme::text()
+                                    } else {
+                                        theme::subtext()
+                                    })
                                     .truncate()
                                     .on_click(move |_, window, cx| {
                                         window.dispatch_action(
@@ -4275,7 +4353,7 @@ impl Render for DetailPanel {
                                             cx,
                                         );
                                     })
-                                    .child(name),
+                                    .child(name.clone()),
                             );
                         }
                         rail = rail
