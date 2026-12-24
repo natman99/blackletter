@@ -212,6 +212,7 @@ fn main() {
         .add_observer(rolls::on_reaction_button)
         .add_observer(log::on_log_row)
         .add_observer(log::on_log_pill)
+        .add_observer(log::on_log_star)
         .add_observer(log::on_log_pointer_over)
         .add_observer(log::on_log_pointer_out)
         // load_map first: it resizes the fog before spawn_fog builds

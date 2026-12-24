@@ -182,6 +182,14 @@ pub enum CommandPayload {
     Ping {
         cell: (i32, i32),
     },
+    /// Bookmark a ledger entry (plan §4b-2): the WAL seq of the
+    /// entry (a command's seq stars its whole group's entries).
+    /// An audit row like Ping — not undoable, replayed verbatim;
+    /// the Phase 4b recap weights starred rows. Re-starring is
+    /// idempotent.
+    StarEntry {
+        seq: u64,
+    },
 }
 
 /// The undoable slice of a token (everything the table mutates

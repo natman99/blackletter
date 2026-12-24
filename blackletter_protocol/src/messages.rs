@@ -183,6 +183,11 @@ pub enum MessageBody {
     Pinged {
         cell: (i32, i32),
     },
+    /// A ledger entry was bookmarked (plan §4b-2): the client log
+    /// marks every entry carrying this WAL seq with a star.
+    Starred {
+        seq: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

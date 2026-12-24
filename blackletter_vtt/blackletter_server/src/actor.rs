@@ -346,7 +346,8 @@ impl TableActor {
             | CommandPayload::Redo {}
             | CommandPayload::UndoState { .. }
             | CommandPayload::RedoState { .. }
-            | CommandPayload::Ping { .. } => (None, None),
+            | CommandPayload::Ping { .. }
+            | CommandPayload::StarEntry { .. } => (None, None),
             _ => (None, None),
         };
         // Undo/Ping have no token subject: handle them before the
@@ -507,6 +508,31 @@ impl TableActor {
                     bodies: vec![
                         applied_ack(cmd),
                         MessageBody::Roll(card),
+                    ],
+                };
+            }
+            CommandPayload::StarEntry { seq: target } => {
+                // A bookmark (plan §4b-2): an audit row like Ping —
+                // appended, broadcast, no world effect, not undoable.
+                // Re-starring is idempotent (the client marks by
+                // seq; a second mark is a no-op). Replay skips it
+                // (the `_` arm): the row's durability is the point —
+                // the Phase 4b recap reads stars from the WAL.
+                let seq = match wal::append(&self.log, cmd) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return Outcome::Rejected {
+                            kind: RejectKind::UnknownId,
+                            reason: format!("event log write failed: {e}"),
+                        };
+                    }
+                };
+                self.seq = seq;
+                return Outcome::Applied {
+                    seq,
+                    bodies: vec![
+                        applied_ack(cmd),
+                        MessageBody::Starred { seq: *target },
                     ],
                 };
             }
@@ -2231,6 +2257,42 @@ mod tests {
         assert!(a.world.encounters[&enc].zone(zone).is_none());
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&corpus_dir).ok();
+    }
+
+    #[test]
+    fn star_entry_appends_broadcasts_and_survives_replay() {
+        // Plan §4b-2: a bookmark is an audit row (like Ping) — it
+        // appends, broadcasts Starred, and never touches the world.
+        let (mut a, dir) = actor("star");
+        let session = blackletter_protocol::ids::SessionId::new_v4();
+        let (_enc, _token) = seed_token(&mut a);
+        let out = a.handle(
+            session,
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::StarEntry { seq: 1 },
+            },
+        );
+        let bodies = match out {
+            Outcome::Applied { bodies, .. } => bodies,
+            o => panic!("star must apply, got {o:?}"),
+        };
+        assert!(
+            bodies.iter().any(|b| matches!(b, blackletter_protocol::messages::MessageBody::Starred { seq: 1 })),
+            "the Starred body names the bookmarked seq"
+        );
+        // Replay: the row is durable but has no world effect — a
+        // fresh actor over the same WAL applies zero world deltas
+        // and keeps the row (the recap reads stars from the log).
+        let conn = wal::open(&dir.join("events.db")).unwrap();
+        let mut a2 = TableActor::new(conn, 8);
+        let applied = a2.replay().unwrap();
+        assert_eq!(applied, 0, "a star changes no world state");
+        assert_eq!(a2.seq, 1, "the row is durable");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

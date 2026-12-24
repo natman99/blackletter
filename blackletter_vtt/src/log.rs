@@ -164,6 +164,11 @@ const LOG_CAP: usize = 200;
 #[derive(Resource, Default)]
 pub struct TableLog {
     pub entries: Vec<LogEntry>,
+    /// Bookmarked WAL seqs (plan §4b-2): a star marks every entry
+    /// sharing the seq (a command's entries share its WAL seq).
+    /// Client-side view state — the WAL row (StarEntry) is the
+    /// record; replay of the log re-stars.
+    pub starred: std::collections::HashSet<u64>,
     next_id: u64,
     /// The round the newest entry landed in (fed by RoundAdvanced;
     /// stamped onto every entry recorded after).
@@ -517,6 +522,11 @@ pub fn record(
                 }
                 let who = tokens.first().and_then(|t| actor(*t));
                 log.push(entry(LogKind::Undo, who, vec![LogSegment::text("redone")]));
+            }
+            MessageBody::Starred { seq } => {
+                // A bookmark (plan §4b-2): mark every entry with
+                // this WAL seq (a command's entries share its seq).
+                log.starred.insert(*seq);
             }
             MessageBody::Rejected { kind, reason, .. } => {
                 log.push(entry(
@@ -974,6 +984,30 @@ fn spawn_tooltip(
     }
 }
 
+/// A row's star button: send the `StarEntry` WAL command (plan
+/// §4b-2) and mark the seq locally so the star lands on the click,
+/// not the round-trip (the `Starred` body re-confirms idempotently).
+pub fn on_log_star(
+    ev: On<bevy::ui_widgets::Activate>,
+    stars: Query<&LogStar>,
+    mut table_log: ResMut<TableLog>,
+    session: Res<crate::session::LocalSession>,
+) {
+    let Ok(star) = stars.get(ev.entity) else { return };
+    let seq = star.seq;
+    session.send(crate::session::SessionIn::Command(
+        session.dm_session,
+        blackletter_protocol::commands::ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            tx_id: None,
+            payload: blackletter_protocol::commands::CommandPayload::StarEntry { seq },
+        },
+    ));
+    table_log.starred.insert(seq);
+}
+
 /// Pill clicks: tier pills switch the tier; the TOK pill toggles the
 /// selected-token narrowing (on while it matches the current
 /// selection, off otherwise).
@@ -1082,6 +1116,12 @@ pub fn entry_passes(e: &LogEntry, tier: LogTier, token: Option<TokenId>) -> bool
         }
     }
     true
+}
+
+/// A row's bookmark button (plan §4b-2): stars the entry's WAL seq.
+#[derive(Component)]
+pub struct LogStar {
+    pub seq: u64,
 }
 
 /// A pill button in the header (tier switch or the token toggle).
@@ -1409,6 +1449,29 @@ pub fn sync_log_panel(
             },
             BackgroundColor(crate::chrome::col(rubric)),
         ));
+        // The bookmark affordance (plan §4b-2): a star slot on the
+        // row's left edge. Confirmed rows only — a pending entry has
+        // no WAL seq to reference yet. The slot is always present
+        // (dim when unset) so rows don't reflow as bookmarks land.
+        if e.seq != u64::MAX {
+            let starred = log.starred.contains(&e.seq);
+            row.with_child((
+                Node {
+                    padding: UiRect::right(Val::Px(3.0)),
+                    ..default()
+                },
+                Text::new(if starred { "\u{2605}" } else { "\u{2606}" }),
+                TextFont {
+                    font: fonts.regular.clone().into(),
+                    font_size: FontSize::Px(10.0),
+                    ..default()
+                },
+                TextColor(crate::chrome::col(if starred { p.warning } else { p.text_faint })),
+                bevy::ui_widgets::Button,
+                bevy::ui_widgets::ActivateOnPress,
+                LogStar { seq: e.seq },
+            ));
+        }
         row.with_child((
             Text::new(time),
             TextFont {
@@ -1700,6 +1763,39 @@ mod tests {
         assert_eq!(e.seq, 3);
         assert_eq!(e.target_op, Some(op));
         assert_eq!(e.op_id, Some(op));
+    }
+
+    #[test]
+    fn starred_bodies_mark_entries_by_wal_seq() {
+        // Plan §4b-2: the Starred body stars every entry sharing
+        // the WAL seq (a command's entries share its seq), and the
+        // starred set survives as client view state.
+        let mut log = TableLog::default();
+        let tok = TokenId::new_v4();
+        record(
+            &mut log,
+            &out(
+                7,
+                vec![
+                    MessageBody::Applied { op_id: OpId::new_v4(), duplicate: false, tx_id: None },
+                    MessageBody::TokenMoved { token: tok, from: (1, 1), to: (2, 2) },
+                ],
+            ),
+            &[(tok, "Rell".into())],
+            &[],
+        );
+        assert_eq!(log.entries[0].seq, 7, "the move entry carries WAL seq 7");
+        record(
+            &mut log,
+            &out(8, vec![MessageBody::Starred { seq: 7 }]),
+            &[(tok, "Rell".into())],
+            &[],
+        );
+        assert!(log.starred.contains(&7), "the seq is bookmarked");
+        // A star for an unknown seq is a harmless no-op (the WAL is
+        // the record; the view just has nothing to mark).
+        record(&mut log, &out(9, vec![MessageBody::Starred { seq: 99 }]), &[], &[]);
+        assert!(log.starred.contains(&99));
     }
 
     #[test]
