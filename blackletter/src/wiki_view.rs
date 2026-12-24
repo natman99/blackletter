@@ -843,6 +843,11 @@ impl WikiView {
         };
         let d = self.selected_detail(cx);
         panel.update(cx, |p, cx| {
+            // A new selection re-arms the lineage tree's scroll-to-
+            // current; the same detail re-pushed must not.
+            if p.detail != d {
+                p.tree_armed = None;
+            }
             p.detail = d;
             cx.notify();
         });
@@ -856,6 +861,12 @@ impl WikiView {
         let mut rows: Vec<(Group, Vec<SharedString>)> = Vec::new();
         let mut active: Vec<(Group, SharedString)> = Vec::new();
         for g in self.visible_groups(self.has_sheet) {
+            // The sheet lens lives in the query strip's pills; the
+            // drawer does not repeat it (saves a row, one control per
+            // filter).
+            if g == Group::Sheet {
+                continue;
+            }
             let vals: Vec<SharedString> = self.values_for(g).into_iter().map(Into::into).collect();
             for v in &vals {
                 if self.active(g, v) {
@@ -2010,17 +2021,47 @@ impl WikiView {
             ),
             _ => (None, false),
         });
-        let paragraphs = entry.map_or_else(Vec::new, |e| e.detail());
         // Tabular stat ledger: compact key/value pairs from the row's
-        // facet bag, for the 4-column mono strip. Keys stay short and
-        // uppercase-ish; values are pre-formatted strings.
-        let stats = stat_strip(&row.facets);
+        // facet bag (display values from the entry where it resolves),
+        // for the 4-column mono strip. Computed before `entry` moves.
+        let mut stats = stat_strip(&row.facets, entry.as_ref());
+        // The material component belongs in the grid, not in a run-on
+        // prose line.
+        if let Some(WikiEntry::Spell(sp)) = entry.as_ref()
+            && let Some(m) = &sp.material
+        {
+            stats.push(("Material".into(), m.clone()));
+        }
+        // The stat block is the single source of truth: drop the
+        // engine's run-on "Casting: ... Range: ... Components: ..."
+        // header line from the prose (it duplicates the grid).
+        let mut paragraphs = entry.map_or_else(Vec::new, |e| e.detail());
+        if matches!(row.id.kind, WikiKind::Spell)
+            && paragraphs
+                .first()
+                .is_some_and(|l| l.starts_with("Casting: "))
+        {
+            paragraphs.remove(0);
+        }
         // Prose through the markdown block tree: SRD/pack desc
         // paragraphs join as blank-line-separated markdown; campaign
         // bodies render through the same tree (their wikilink spans
         // keep the click path via campaign_body).
+        // Campaign notes render through the same markdown tree: the
+        // renderer flags [[wikilink]] runs, and the GUI routes those
+        // through CampaignLink (the same click path as the span view).
         let blocks = if row.id.layer == SourceLayer::Campaign {
-            Vec::new()
+            self.campaign
+                .as_ref()
+                .and_then(|ci| {
+                    ci.notes()
+                        .iter()
+                        .find(|n| n.path == row.id.index)
+                        .and_then(|n| ci.body(n))
+                })
+                .map_or_else(Vec::new, |body| {
+                    blackletter_types::wiki::markdown::render(&body)
+                })
         } else {
             blackletter_types::wiki::markdown::render(&paragraphs.join("\n\n"))
         };
@@ -2425,14 +2466,35 @@ fn cap_save(s: &str) -> String {
 /// The detail pane's tabular stat ledger: short key/value pairs from
 /// the facet bag. Four columns max per row in the GUI; order is the
 /// reading order (what you check first).
-fn stat_strip(f: &blackletter_types::wiki::FacetBag) -> Vec<(String, String)> {
+fn stat_strip(
+    f: &blackletter_types::wiki::FacetBag,
+    entry: Option<&WikiEntry>,
+) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     if let Some(s) = &f.spell {
+        // Display values, not facet buckets: the corpus strings ("1
+        // action", "60 feet", "Instantaneous") when the entry resolves;
+        // the bucket only as fallback.
+        let (cast, range, dur) = match entry {
+            Some(WikiEntry::Spell(sp)) => (
+                sp.casting_time.clone(),
+                sp.range.clone(),
+                sp.duration.clone(),
+            ),
+            Some(WikiEntry::CustomSpell(sp)) => {
+                (sp.cast_time.clone(), sp.range.clone(), sp.duration.clone())
+            }
+            _ => (
+                format!("{:?}", s.casting).to_lowercase(),
+                format!("{:?}", s.range).to_lowercase(),
+                format!("{:?}", s.duration).to_lowercase(),
+            ),
+        };
         out.push(("Level".into(), format!("{}", s.level)));
         out.push(("School".into(), cap_save(&s.school)));
-        out.push(("Casting".into(), format!("{:?}", s.casting).to_lowercase()));
-        out.push(("Range".into(), format!("{:?}", s.range).to_lowercase()));
-        out.push(("Duration".into(), format!("{:?}", s.duration).to_lowercase()));
+        out.push(("Casting".into(), cast));
+        out.push(("Range".into(), range));
+        out.push(("Duration".into(), dur));
         if s.concentration {
             out.push(("Conc".into(), "yes".into()));
         }
@@ -2812,24 +2874,25 @@ impl Render for WikiView {
 
         // Breadcrumb bar: the selected row's canonical lineage, each
         // segment jumpable (entry segments) with a ▾ sibling popover.
-        // The kind root (Spell, Magic Item, Vault: X) and the entry
-        // itself bracket the engine's tier list, per the mockup:
-        // Spell > Evocation > Lv 3 > Fireball.
+        // The kind tag sits at the bar's right edge (it used to lead
+        // the list and shift every crumb as you navigated); the entry
+        // itself closes the path: Evocation > Lv 3 > Fireball.
         let mut crumbs: Vec<_> = Vec::new();
         let sel_kind = self.sel_row().map(|row| self.index.row(row).id.kind);
-        if let Some(k) = sel_kind {
-            let mut root = k.label().to_string();
-            if let Some(c) = root.get_mut(0..1) {
-                c.make_ascii_uppercase();
-            }
-            crumbs.push(
+        let kind_tag: AnyElement = sel_kind.map_or_else(
+            || div().into_any_element(),
+            |k| {
+                let mut root = k.label().to_string();
+                if let Some(c) = root.get_mut(0..1) {
+                    c.make_ascii_uppercase();
+                }
                 div()
                     .text_xs()
                     .text_color(theme::muted())
                     .child(root)
-                    .into_any_element(),
-            );
-        }
+                    .into_any_element()
+            },
+        );
         let sel_lineage: Vec<blackletter_types::wiki::lineage::LineageSeg> = self
             .sel_row()
             .map(|row| self.index.row(row).lineage.clone())
@@ -2992,6 +3055,76 @@ impl Render for WikiView {
         let has_sheet = self.has_sheet;
         let owned_on = self.filter.lens == Some(Lens::Owned);
         let eligible_on = self.filter.lens == Some(Lens::Eligible);
+        let popover = self.popover.map(|tier| {
+            let sibs: Vec<(WikiKind, String, String, bool)> = self
+                .sel_row()
+                .and_then(|row| self.index.row(row).lineage.get(tier))
+                .map(|seg| {
+                    let cur = self
+                        .hits
+                        .get(self.sel)
+                        .map(|&r| (self.index.row(r).id.kind, self.index.row(r).id.index.clone()));
+                    seg.siblings
+                        .iter()
+                        .map(|s| {
+                            let name = self
+                                .index
+                                .find(s.0, &s.1)
+                                .map_or_else(|| s.1.clone(), |j| self.index.row(j).name.clone());
+                            let current = cur == Some((s.0, s.1.clone()));
+                            (s.0, s.1.clone(), name, current)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let rows: Vec<_> = sibs
+                .into_iter()
+                .enumerate()
+                .map(|(slot, (kind, index, name, current))| {
+                    let index = index.clone();
+                    div()
+                        .id(("wiki-sib", slot))
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .when(!current, |d| d.hover(|dd| dd.bg(theme::surface())))
+                        .when(current, |d| d.bg(theme::active()))
+                        .text_color(if current {
+                            theme::text()
+                        } else {
+                            theme::subtext()
+                        })
+                        .child(name)
+                        .on_click(move |_, window, cx| {
+                            window.dispatch_action(
+                                Box::new(SiblingPick {
+                                    tier,
+                                    kind,
+                                    index: index.clone().into(),
+                                }),
+                                cx,
+                            );
+                        })
+                })
+                .collect();
+            div()
+                .absolute()
+                .top(px(56.))
+                .left(px(8.))
+                .w(px(280.))
+                .max_h(px(360.))
+                .id("wiki-popover")
+                .overflow_y_scroll()
+                .bg(theme::surface_alt())
+                .border_1()
+                .border_color(theme::border_strong())
+                .rounded_md()
+                .py_1()
+                .shadow_lg()
+                .child(div().px_2().pb_1().text_xs().text_color(theme::dim()).child("siblings"))
+                .children(rows)
+        });
         let base = div()
             .track_focus(&self.focus_handle)
             // While the ruling form is open its context replaces both wiki
@@ -3236,6 +3369,8 @@ impl Render for WikiView {
                             div()
                                 .id("wiki-lens-owned")
                                 .cursor_pointer()
+                                .flex()
+                                .items_center()
                                 .px_2()
                                 .h(px(24.))
                                 .rounded_full()
@@ -3255,6 +3390,8 @@ impl Render for WikiView {
                             div()
                                 .id("wiki-lens-eligible")
                                 .cursor_pointer()
+                                .flex()
+                                .items_center()
                                 .px_2()
                                 .h(px(24.))
                                 .rounded_full()
@@ -3298,41 +3435,14 @@ impl Render for WikiView {
                             })),
                     ),
             )
-            // ---- pin strip (28px): pinned entries as tabs; above the
-            // breadcrumb bar. Hidden when nothing is pinned. ----
-            .when(!pin_tabs.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .px_2()
-                        .h(px(design::WIKI_PIN))
-                        .child(div().text_xs().text_color(theme::dim()).child("pinned"))
-                        .children(pin_tabs),
-                )
-            })
-            // ---- breadcrumb bar (28px): structural lineage of the
-            // selected entry; u steps up, ▾ opens the sibling menu. ----
-            .when(!crumbs.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .px_2()
-                        .h(px(design::WIKI_CRUMB))
-                        .child(div().text_xs().text_color(theme::dim()).child("›"))
-                        .children(crumbs),
-                )
-            })
             // ---- collapsible facet drawer: the full chip grid docks
             // under the strip; f or esc folds it away. ----
             .when(drawer_open, |d| {
                 d.child(
                     div()
-                        .border_t_1()
-                        .border_color(theme::border())
+                        .border_y_1()
+                        .border_color(theme::border_strong())
+                        .shadow_md()
                         .child(chip_panel.into_any_element()),
                 )
             })
@@ -3390,89 +3500,72 @@ impl Render for WikiView {
                             ),
                     )
                     .child(div().w(px(1.)).bg(theme::border()))
-                    // Detail pane (main column + context sub-rail live
-                    // inside DetailPanel): its own cached entity;
-                    // repaints only when `sync_detail`/compare push.
+                    // Detail pane: pin strip + breadcrumb bar ride the
+                    // top of THIS column (scoped to the entry under
+                    // inspection, not global chrome), then the cached
+                    // DetailPanel (main column + context sub-rail).
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
+                            .min_h_0()
+                            .relative()
                             .flex()
+                            .flex_col()
                             .bg(theme::surface_alt())
-                            .child(detail_panel),
+                            .when(!pin_tabs.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .px_2()
+                                        .h(px(design::WIKI_PIN))
+                                        .border_b_1()
+                                        .border_color(theme::border())
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme::dim())
+                                                .child("pinned"),
+                                        )
+                                        .children(pin_tabs),
+                                )
+                            })
+                            .when(!crumbs.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .px_2()
+                                        .h(px(design::WIKI_CRUMB))
+                                        .border_b_1()
+                                        .border_color(theme::border())
+                                        .children(crumbs)
+                                        // The kind tag sits at the right
+                                        // edge: the crumb list starts at
+                                        // a fixed x and never shifts as
+                                        // you navigate.
+                                        .child(div().flex_1())
+                                        .child(kind_tag),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .flex()
+                                    .child(detail_panel),
+                            )
+                            // The sibling popover anchors inside this
+                            // column, under the crumb bar.
+                            .when_some(popover, |d, p| d.child(p)),
                     ),
             );
         // The sibling popover rides an absolute overlay: surface_alt
         // fill + 1px border_strong (§2), listing the tier's siblings in
         // canonical order with the current entry marked.
-        let popover = self.popover.map(|tier| {
-            let sibs: Vec<(WikiKind, String, String, bool)> = self
-                .sel_row()
-                .and_then(|row| self.index.row(row).lineage.get(tier))
-                .map(|seg| {
-                    let cur = self
-                        .hits
-                        .get(self.sel)
-                        .map(|&r| (self.index.row(r).id.kind, self.index.row(r).id.index.clone()));
-                    seg.siblings
-                        .iter()
-                        .map(|s| {
-                            let name = self
-                                .index
-                                .find(s.0, &s.1)
-                                .map_or_else(|| s.1.clone(), |j| self.index.row(j).name.clone());
-                            let current = cur == Some((s.0, s.1.clone()));
-                            (s.0, s.1.clone(), name, current)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let rows: Vec<_> = sibs
-                .into_iter()
-                .enumerate()
-                .map(|(slot, (kind, index, name, current))| {
-                    let index = index.clone();
-                    div()
-                        .id(("wiki-sib", slot))
-                        .cursor_pointer()
-                        .px_2()
-                        .py_1()
-                        .text_xs()
-                        .when(current, |d| d.bg(theme::active()))
-                        .text_color(if current {
-                            theme::text()
-                        } else {
-                            theme::subtext()
-                        })
-                        .child(name)
-                        .on_click(move |_, window, cx| {
-                            window.dispatch_action(
-                                Box::new(SiblingPick {
-                                    tier,
-                                    kind,
-                                    index: index.clone().into(),
-                                }),
-                                cx,
-                            );
-                        })
-                })
-                .collect();
-            div()
-                .absolute()
-                .top(px(92.))
-                .left(px(180.))
-                .w(px(280.))
-                .max_h(px(360.))
-                .id("wiki-ctx-rail")
-                .overflow_y_scroll()
-                .bg(theme::surface_alt())
-                .border_1()
-                .border_color(theme::border_strong())
-                .rounded_md()
-                .py_1()
-                .child(div().px_2().pb_1().text_xs().text_color(theme::dim()).child("siblings"))
-                .children(rows)
-        });
         // The ruling form rides the sheet's scrim treatment. While it is
         // open the selection/clipboard macro is NOT attached: its
         // handlers mutate the wiki's own query strip, and FORM_CTX
@@ -3490,11 +3583,7 @@ impl Render for WikiView {
                     .child(form),
             )
         } else {
-            let base = crate::field_key_actions!(base, cx, after_wiki_change);
-            match popover {
-                Some(p) => base.child(p),
-                None => base,
-            }
+            crate::field_key_actions!(base, cx, after_wiki_change)
         }
     }
 }
@@ -3637,6 +3726,7 @@ impl Render for RailPanel {
                     .px_2()
                     .py_1()
                     .rounded_md()
+                    .when(!active, |d| d.hover(|dd| dd.bg(theme::surface_alt())))
                     .when(active, |d| d.bg(theme::active()))
                     .text_color(if active {
                         theme::text()
@@ -3752,6 +3842,11 @@ struct DetailPanel {
     compare: bool,
     diff_only: bool,
     compare_details: Vec<Detail>,
+    /// The lineage tree's viewport (dense tiers cap and scroll).
+    tree_scroll: gpui::ScrollHandle,
+    /// The tree slot the handle was last armed to; re-arming on every
+    /// render would fight the user's own wheeling.
+    tree_armed: Option<usize>,
 }
 
 impl DetailPanel {
@@ -3765,6 +3860,8 @@ impl DetailPanel {
             compare: false,
             diff_only: false,
             compare_details: Vec::new(),
+            tree_scroll: gpui::ScrollHandle::new(),
+            tree_armed: None,
         }
     }
 
@@ -3777,6 +3874,7 @@ impl DetailPanel {
             .py_0p5()
             .rounded_md()
             .bg(theme::surface())
+            .hover(|d| d.bg(theme::active()))
             .text_color(theme::arcane())
             .on_click(move |_, window, cx| {
                 window.dispatch_action(
@@ -3792,7 +3890,13 @@ impl DetailPanel {
 
     /// One inline run rendered with theme tokens (markdown tree).
     fn inline_span(run: &blackletter_types::wiki::markdown::Inline, slot: usize) -> AnyElement {
-        let mut d = div().text_color(theme::text()).child(run.text.clone());
+        // min_w_0: a flex item's default min-width is its content
+        // width, so a long run would overflow the column (clipping
+        // under the context rail) instead of wrapping its words.
+        let mut d = div()
+            .min_w_0()
+            .text_color(theme::text())
+            .child(run.text.clone());
         if run.bold {
             d = d.font_weight(gpui::FontWeight(600.0));
         }
@@ -4006,7 +4110,7 @@ impl DetailPanel {
         );
         div()
             .size_full()
-            .id("wiki-popover")
+            .id("wiki-matrix")
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -4063,23 +4167,14 @@ impl Render for DetailPanel {
                         .flex_1()
                         .min_w_0()
                         .min_h_0()
-                        .id("wiki-md-col")
+                        .id("wiki-detail-col")
                         .overflow_y_scroll()
                         .flex()
                         .flex_col()
                         .gap_1()
                         .p_2();
                     if let Some(d) = self.detail.as_ref() {
-                    let links_n = !d.links.is_empty();
                     let back_n = !d.back.is_empty();
-                    let chips: Vec<_> = d
-                        .links
-                        .iter()
-                        .enumerate()
-                        .map(|(slot, (k, idx, name))| {
-                            Self::link_chip(*k, idx.clone(), name.clone(), slot)
-                        })
-                        .collect();
                     let back_chips: Vec<_> = d
                         .back
                         .iter()
@@ -4207,7 +4302,7 @@ impl Render for DetailPanel {
                     // Prose & rulings: campaign notes render their span
                     // lines (clickable wikilinks); SRD/pack prose flows
                     // through the markdown block tree.
-                    if !d.campaign_body.is_empty() {
+                    if d.blocks.is_empty() && !d.campaign_body.is_empty() {
                         col = col.children(d.campaign_body.iter().enumerate().map(|(li, spans)| {
                             div()
                                 .flex()
@@ -4266,13 +4361,10 @@ impl Render for DetailPanel {
                                     .child(line)
                             }));
                     }
-                    // Links & backlinks stay at the bottom of the main
-                    // column too (the context rail repeats them numbered).
+                    // Forward links live in the rail's numbered LINKS
+                    // list only (no duplicate chip wall here); the main
+                    // column keeps backlinks, which the rail omits.
                     col = col
-                        .when(links_n, |dd| {
-                            dd.child(div().text_xs().text_color(theme::dim()).child("links to"))
-                                .child(div().flex().flex_wrap().gap_1().children(chips))
-                        })
                         .when(back_n, |dd| {
                             dd.child(
                                 div()
@@ -4300,7 +4392,7 @@ impl Render for DetailPanel {
                 let mut rail = div()
                     .w(px(design::WIKI_CTX_RAIL))
                     .min_h_0()
-                    .id("wiki-matrix")
+                    .id("wiki-ctx-rail")
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
@@ -4319,7 +4411,19 @@ impl Render for DetailPanel {
                             .find(|s| !s.siblings.is_empty())
                             .map(|s| s.label.clone())
                             .unwrap_or_default();
-                        let mut tree = div().flex().flex_col().gap_0p5().child(
+                        // Dense tiers (a Lv 2 Evocation school lists
+                        // ~15 siblings) must not push SHEET and LINKS
+                        // off-screen: the tree caps at ~8 rows and
+                        // scrolls, armed to the current entry.
+                        let mut tree = div()
+                            .id("wiki-tree-scroll")
+                            .track_scroll(&self.tree_scroll)
+                            .max_h(px(8. * 22.))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
                             div()
                                 .text_xs()
                                 .text_color(theme::dim())
@@ -4328,6 +4432,10 @@ impl Render for DetailPanel {
                         for (slot, (kind, index, name)) in d.tree.iter().enumerate() {
                             let (kind, index) = (*kind, index.clone());
                             let current = d.self_ref == (kind, index.clone());
+                            if current && self.tree_armed != Some(slot) {
+                                self.tree_armed = Some(slot);
+                                self.tree_scroll.scroll_to_item(slot + 1); // +1: tier label leads
+                            }
                             tree = tree.child(
                                 div()
                                     .id(("wiki-tree", slot))
@@ -4871,16 +4979,16 @@ mod tests {
                 .insert("Bag of Holding".into(), Default::default());
             v.note_sheet(Some(c), cx);
             assert!(v.has_sheet, "the push records the sheet");
-            // The pushed state must reach the cached chip panel too.
+            // The lens lives in the query strip's pills only: the
+            // drawer never repeats the sheet row (one control per
+            // filter), but the lens state must still be settable.
             let panel = v.chips.clone().expect("chips built by first render");
             let has_row = panel.read(cx).rows.iter().any(|(g, _)| *g == Group::Sheet);
-            assert!(has_row, "chip panel gained the sheet row");
+            assert!(!has_row, "the drawer never carries the sheet row");
             // The DSL path leaves kinds empty (no kind: token); the
-            // lens row must survive that gate too.
+            // lens must survive that gate too.
             v.filter.kinds = Vec::new();
             v.refilter(cx);
-            let has_row = panel.read(cx).rows.iter().any(|(g, _)| *g == Group::Sheet);
-            assert!(has_row, "ungated kinds keep the sheet row");
             v.filter.kinds = vec![WikiKind::MagicItem];
             v.toggle(Group::Sheet, "owned", cx);
             let names: Vec<String> = v
