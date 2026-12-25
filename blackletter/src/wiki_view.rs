@@ -3084,6 +3084,7 @@ impl Render for WikiView {
                     let index = index.clone();
                     div()
                         .id(("wiki-sib", slot))
+                        .flex_none()
                         .cursor_pointer()
                         .px_2()
                         .py_1()
@@ -3122,7 +3123,15 @@ impl Render for WikiView {
                 .rounded_md()
                 .py_1()
                 .shadow_lg()
-                .child(div().px_2().pb_1().text_xs().text_color(theme::dim()).child("siblings"))
+                .child(
+                    div()
+                        .flex_none()
+                        .px_2()
+                        .pb_1()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .child("siblings"),
+                )
                 .children(rows)
         });
         let base = div()
@@ -4425,6 +4434,7 @@ impl Render for DetailPanel {
                             .gap_0p5()
                             .child(
                             div()
+                                .flex_none()
                                 .text_xs()
                                 .text_color(theme::dim())
                                 .child(tier_label),
@@ -4439,6 +4449,12 @@ impl Render for DetailPanel {
                             tree = tree.child(
                                 div()
                                     .id(("wiki-tree", slot))
+                                    // flex_none: inside the capped
+                                    // scroll column, flex children
+                                    // would shrink to fit and crush
+                                    // every row to ~1px; keep natural
+                                    // height and let the column scroll.
+                                    .flex_none()
                                     .cursor_pointer()
                                     .pl_2()
                                     .py_0p5()
