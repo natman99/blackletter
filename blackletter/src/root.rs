@@ -535,6 +535,7 @@ impl RootView {
                         ("v", "compare"),
                         ("p", "pin"),
                         ("s", "save query"),
+                        ("shift-s", "spell list"),
                         ("f2", "add"),
                         ("r", "rule"),
                         ("[ ]", "kind"),

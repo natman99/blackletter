@@ -42,6 +42,42 @@ pub enum Block {
     ListItem { ordered: Option<u32>, runs: Vec<Inline> },
     Quote { runs: Vec<Inline> },
     Code { lines: Vec<String> },
+    /// Pipe table (GFM subset): header cells, per-column alignment,
+    /// and body rows. Cells hold inline runs like every other block.
+    Table {
+        headers: Vec<Vec<Inline>>,
+        aligns: Vec<Align>,
+        rows: Vec<Vec<Vec<Inline>>>,
+    },
+}
+
+/// Column alignment from the separator row (`:--`, `--:`, `:-:`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+/// The separator row of a table: `| --- | :--: |`-style cells, at
+/// least two, every cell dashes with optional edge colons.
+fn is_table_sep(t: &str) -> bool {
+    let cells = split_cells(t);
+    cells.len() >= 2
+        && cells.iter().all(|c| {
+            let c = c.trim();
+            let core = c.trim_start_matches(':').trim_end_matches(':');
+            !core.is_empty() && core.chars().all(|ch| ch == '-')
+        })
+}
+
+/// Split a table row into trimmed cells (outer pipes dropped).
+fn split_cells(t: &str) -> Vec<String> {
+    let t = t.trim();
+    let inner = t.strip_prefix('|').unwrap_or(t);
+    let inner = inner.strip_suffix('|').unwrap_or(inner);
+    inner.split('|').map(str::trim).map(str::to_string).collect()
 }
 
 /// Render `body` into blocks. Blank lines separate paragraphs; a
@@ -59,8 +95,11 @@ pub fn render(body: &str) -> Vec<Block> {
         }
     };
 
+    let lines: Vec<&str> = body.lines().collect();
     let mut in_fence: Option<Vec<String>> = None;
-    for raw in body.lines() {
+    let mut i = 0;
+    while i < lines.len() {
+        let raw = lines[i];
         let line = raw.trim_end();
         // Fenced code: everything until the closing fence stays literal.
         if line.trim().starts_with("```") {
@@ -72,15 +111,56 @@ pub fn render(body: &str) -> Vec<Block> {
                 }
                 Some(fenced) => blocks.push(Block::Code { lines: fenced }),
             }
+            i += 1;
             continue;
         }
         if let Some(fence) = in_fence.as_mut() {
             fence.push(raw.to_string());
+            i += 1;
             continue;
         }
         let t = line.trim();
         if t.is_empty() {
             flush(&mut para, &mut blocks);
+            i += 1;
+            continue;
+        }
+        // Pipe table: a header row (contains `|`) followed by a
+        // separator row. The table swallows following pipe rows until
+        // a blank or non-pipe line.
+        if t.contains('|')
+            && i + 1 < lines.len()
+            && is_table_sep(lines[i + 1].trim())
+        {
+            flush(&mut para, &mut blocks);
+            let headers = split_cells(t);
+            let aligns: Vec<Align> = split_cells(lines[i + 1].trim())
+                .iter()
+                .map(|c| {
+                    let l = c.starts_with(':');
+                    let r = c.ends_with(':');
+                    match (l, r) {
+                        (true, true) => Align::Center,
+                        (_, true) => Align::Right,
+                        _ => Align::Left,
+                    }
+                })
+                .collect();
+            let mut rows: Vec<Vec<Vec<Inline>>> = Vec::new();
+            i += 2;
+            while i < lines.len() {
+                let row = lines[i].trim();
+                if row.is_empty() || !row.contains('|') {
+                    break;
+                }
+                rows.push(split_cells(row).into_iter().map(|c| inline(&c)).collect());
+                i += 1;
+            }
+            blocks.push(Block::Table {
+                headers: headers.into_iter().map(|h| inline(&h)).collect(),
+                aligns,
+                rows,
+            });
             continue;
         }
         // Headings: `#`..`####` followed by a space (a bare `#5` stays
@@ -95,6 +175,7 @@ pub fn render(body: &str) -> Vec<Block> {
                         level: hashes.min(4) as u8,
                         runs: inline(text),
                     });
+                    i += 1;
                     continue;
                 }
             }
@@ -103,6 +184,7 @@ pub fn render(body: &str) -> Vec<Block> {
         if let Some(rest) = t.strip_prefix("> ") {
             flush(&mut para, &mut blocks);
             blocks.push(Block::Quote { runs: inline(rest) });
+            i += 1;
             continue;
         }
         // Unordered list.
@@ -112,6 +194,7 @@ pub fn render(body: &str) -> Vec<Block> {
                 ordered: None,
                 runs: inline(&t[2..]),
             });
+            i += 1;
             continue;
         }
         // Ordered list: `1.` .. `99.`
@@ -126,11 +209,13 @@ pub fn render(body: &str) -> Vec<Block> {
                     ordered: num_part.parse().ok(),
                     runs: inline(&t[dots + 2..]),
                 });
+                i += 1;
                 continue;
             }
         }
         // Otherwise: paragraph continuation.
         para.push(t.to_string());
+        i += 1;
     }
     // An unterminated fence still renders its lines.
     if let Some(fence) = in_fence {
@@ -328,6 +413,43 @@ mod tests {
             Block::Code { lines } => assert_eq!(lines, &["**not bold**"]),
             b => panic!("expected code, got {b:?}"),
         }
+    }
+
+    #[test]
+    fn pipe_tables_parse_with_alignment() {
+        let body = "| Level | Feature | Slots |\n| :-: | :-- | --: |\n| 1 | Dracolic Death | 2 |\n| 2 | Rages | 0 |";
+        let blocks = render(body);
+        assert_eq!(blocks.len(), 1);
+        match &blocks[0] {
+            Block::Table { headers, aligns, rows } => {
+                assert_eq!(headers[0][0].text, "Level");
+                assert_eq!(headers[1][0].text, "Feature");
+                assert_eq!(
+                    aligns,
+                    &[Align::Center, Align::Left, Align::Right][..]
+                );
+                assert_eq!(rows.len(), 2);
+                assert_eq!(rows[0][0][0].text, "1");
+                assert_eq!(rows[1][2][0].text, "0");
+            }
+            b => panic!("expected table, got {b:?}"),
+        }
+    }
+
+    #[test]
+    fn table_breaks_on_blank_and_prose_resumes() {
+        let body = "intro text\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\nafter";
+        let blocks = render(body);
+        assert!(matches!(&blocks[0], Block::Paragraph { .. }));
+        assert!(matches!(&blocks[1], Block::Table { rows, .. } if rows.len() == 1));
+        assert!(matches!(&blocks[2], Block::Paragraph { runs } if runs[0].text == "after"));
+    }
+
+    #[test]
+    fn pipe_in_prose_stays_paragraph() {
+        // No separator row: a stray `|` line is just text.
+        let blocks = render("left | right");
+        assert!(matches!(&blocks[0], Block::Paragraph { .. }));
     }
 
     #[test]

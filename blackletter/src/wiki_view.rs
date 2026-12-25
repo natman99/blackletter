@@ -67,6 +67,8 @@ actions!(
         WikiForward,
         /// `s`: save the current filter as a named smart query.
         WikiSaveQuery,
+        /// `shift-s` on a class row: pivot the query to its spell list.
+        WikiSpellList,
         /// esc in normal mode: close popover, then drawer.
         WikiEscape,
     ]
@@ -119,6 +121,17 @@ struct CampaignLink {
 struct CrumbPick {
     tier: usize,
 }
+
+/// Class-page pivot button: replace the query with a saved search
+/// (Spell List / Class Features).
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = wiki_view, no_json, no_register)]
+struct PivotQuery(SharedString);
+
+/// Class ledger subclass overlay pick (None clears it).
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = wiki_view, no_json, no_register)]
+struct OverlayPick(Option<String>);
 
 /// Breadcrumb ▾ chevron click (open/close the sibling popover).
 #[derive(Clone, PartialEq, gpui::Action)]
@@ -192,6 +205,7 @@ pub fn wiki_keys() -> Vec<KeyBinding> {
     kb.push(KeyBinding::new("b", WikiBack, ctx));
     kb.push(KeyBinding::new("shift-b", WikiForward, ctx));
     kb.push(KeyBinding::new("s", WikiSaveQuery, ctx));
+    kb.push(KeyBinding::new("shift-s", WikiSpellList, ctx));
     kb.push(KeyBinding::new("escape", WikiEscape, ctx));
     kb
 }
@@ -422,6 +436,9 @@ pub struct WikiView {
     /// Session-scoped pinned entries (max 3), shown as tabs in the pin
     /// strip and compared side by side in `v` mode.
     pinned: Vec<WikiRef>,
+    /// Class ledger subclass overlay (index): swaps the generic
+    /// placeholder features at 3/7/15/20 for the subclass's real ones.
+    overlay: Option<String>,
     /// One-shot feedback line shown in place of the match-count line.
     status: Option<SharedString>,
 
@@ -502,6 +519,18 @@ pub(crate) struct Detail {
     links: Vec<(WikiKind, String, String)>,
     back: Vec<(WikiKind, String, String)>,
     progression: Vec<ProgressRow>,
+    /// Pact magic (warlock): the ledger labels slot columns "Slots"
+    /// and marks each row's active slot level.
+    pact: bool,
+    /// The open sheet's level in this class (0 = not on sheet): the
+    /// ledger gold-bars that row.
+    sheet_level: i32,
+    /// The class's subclasses (index, name) for the overlay picker.
+    subclasses: Vec<(String, String)>,
+    /// Class pages: (label, DSL query, count) pivot buttons that
+    /// replace the linked-from chip wall (Spell List (48) [shift-s],
+    /// Class Features (19)).
+    pivots: Vec<(String, String, usize)>,
     /// House rules touching this row (roadmap item 3): field, ruled
     /// value, citation - the "what did WE rule" badge in the detail
     /// header. Empty when the row follows the SRD/pack as written.
@@ -546,10 +575,14 @@ pub(crate) struct BodySpan {
 struct ProgressRow {
     level: i32,
     prof: i32,
-    /// Compact spell-slot summary, e.g. "1:4 2:3" (empty = no casting).
-    slots: String,
-    /// Feature names gained at this level, joined.
-    features: String,
+    /// Spell slots by spell level (index 0 = 1st); 0 = none. Pact
+    /// slots ride the same array (the class's `pact` flag labels the
+    /// columns "Slots").
+    slots: [i32; 9],
+    /// Feature names gained at this level, each with its wiki target
+    /// when the feature row resolves (clickable in the ledger), and a
+    /// flag for features sourced from the subclass overlay (tinted).
+    features: Vec<(String, Option<(WikiKind, String)>, bool)>,
 }
 
 /// Wiki kinds the sheet's picker path can import onto a character.
@@ -674,6 +707,7 @@ impl WikiView {
             has_sheet: false,
             sheet_char: None,
             pinned: Vec::new(),
+            overlay: None,
             root,
             status: None,
             drawer: false,
@@ -1425,6 +1459,40 @@ impl WikiView {
         cx.notify();
     }
 
+    /// `shift-s`: on a class row, the Spell List pivot (the same
+    /// query the pivot button sends); a no-op elsewhere.
+    fn on_spell_list(&mut self, _: &WikiSpellList, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row_i) = self.sel_row() else {
+            return;
+        };
+        let row = self.index.row(row_i);
+        if row.id.kind != WikiKind::Class {
+            return;
+        }
+        let q = SharedString::from(format!("kind:spell class:{}", row.id.index));
+        self.on_pivot_query(&PivotQuery(q), window, cx);
+    }
+
+    /// Pivot button: rewrite the query strip and re-parse (the same
+    /// path typing takes, so chips and the rail follow).
+    fn on_pivot_query(&mut self, ev: &PivotQuery, _window: &mut Window, cx: &mut Context<Self>) {
+        self.field.select_all();
+        self.field.delete_selection();
+        self.field.insert(&ev.0);
+        after_wiki_change(self, cx);
+        cx.notify();
+    }
+
+    /// Class ledger overlay pick: re-sync the detail so the ledger
+    /// rebuilds with the subclass's real features. Picking the same
+    /// subclass again clears the overlay.
+    fn on_overlay_pick(&mut self, ev: &OverlayPick, _window: &mut Window, cx: &mut Context<Self>) {
+        let same = ev.0.is_some() && ev.0 == self.overlay;
+        self.overlay = if same { None } else { ev.0.clone() };
+        self.sync_detail(cx);
+        cx.notify();
+    }
+
     /// `d`: in compare mode, dim identical rows.
     fn on_wiki_diff_only(&mut self, _: &WikiDiffOnly, _window: &mut Window, cx: &mut Context<Self>) {
         if !self.compare {
@@ -2025,6 +2093,81 @@ impl WikiView {
         // facet bag (display values from the entry where it resolves),
         // for the 4-column mono strip. Computed before `entry` moves.
         let mut stats = stat_strip(&row.facets, entry.as_ref());
+        // Class casting: the grid shows the ability and the caster
+        // kind ("Charisma (Half)"), derived from the level rows' slot
+        // progression — the boolean facet alone is not display value.
+        if row.id.kind == WikiKind::Class {
+            let ability = match entry.as_ref() {
+                Some(WikiEntry::Class(c)) => c
+                    .spellcasting
+                    .as_ref()
+                    .and_then(|sc| sc.spellcasting_ability.as_ref())
+                    .map(|a| a.name.clone()),
+                _ => None,
+            };
+            if let Some(ability) = ability {
+                // Highest slot level the class ever unlocks, and the
+                // level it first appears at, classify the caster.
+                let slots_of = |sc: &blackletter_types::database::level::SpellcastingProgression| -> [i32; 9] {
+                    [
+                        sc.spell_slots_level_1.unwrap_or(0),
+                        sc.spell_slots_level_2.unwrap_or(0),
+                        sc.spell_slots_level_3.unwrap_or(0),
+                        sc.spell_slots_level_4.unwrap_or(0),
+                        sc.spell_slots_level_5.unwrap_or(0),
+                        sc.spell_slots_level_6.unwrap_or(0),
+                        sc.spell_slots_level_7.unwrap_or(0),
+                        sc.spell_slots_level_8.unwrap_or(0),
+                        sc.spell_slots_level_9.unwrap_or(0),
+                    ]
+                };
+                let top = self
+                    .corpus
+                    .levels
+                    .iter()
+                    .filter(|l| l.class.index == row.id.index && l.subclass.is_none())
+                    .filter_map(|l| {
+                        l.spellcasting.as_ref().and_then(|sc| {
+                            let arr = slots_of(sc);
+                            (1..=9).rev().find(|i| arr[*i - 1] > 0)
+                        })
+                    })
+                    .max();
+                let kind = match top {
+                    Some(9) => "Full",
+                    Some(6) | Some(7) | Some(8) => "Three-Quarters",
+                    Some(5) => "Half",
+                    Some(1..=4) => {
+                        // Warlock pact magic: one slot column at a time.
+                        let rows: Vec<_> = self
+                            .corpus
+                            .levels
+                            .iter()
+                            .filter(|l| {
+                                l.class.index == row.id.index && l.subclass.is_none()
+                            })
+                            .filter_map(|l| l.spellcasting.as_ref())
+                            .collect();
+                        if rows.iter().all(|sc| {
+                            slots_of(sc).iter().filter(|&&n| n > 0).count() <= 1
+                        }) {
+                            "Pact"
+                        } else {
+                            "Cantrip-only"
+                        }
+                    }
+                    _ => "Cantrip-only",
+                };
+                if let Some(cell) = stats
+                    .iter_mut()
+                    .find(|(k, _)| k == "Casting")
+                {
+                    cell.1 = format!("{ability} ({kind})");
+                }
+            } else if let Some(cell) = stats.iter_mut().find(|(k, _)| k == "Casting") {
+                cell.1 = "None".into();
+            }
+        }
         // The material component belongs in the grid, not in a run-on
         // prose line.
         if let Some(WikiEntry::Spell(sp)) = entry.as_ref()
@@ -2106,59 +2249,110 @@ impl WikiView {
         } else {
             Vec::new()
         };
-        // Class/subclass rows carry the 1-20 progression matrix.
+        // Class/subclass rows carry the 1-20 progression ledger. The
+        // class page shows the base-class rows; a chosen subclass
+        // overlays its own level rows (3/7/15/20) so the generic SRD
+        // "Sacred Oath feature" placeholders swap for real names.
+        let overlay = self.overlay.as_deref();
         let mut progression: Vec<ProgressRow> = match row.id.kind {
-            WikiKind::Class | WikiKind::Subclass => self
-                .corpus
-                .levels
-                .iter()
-                .filter(|l| match row.id.kind {
-                    WikiKind::Class => l.class.index == row.id.index && l.subclass.is_none(),
-                    _ => l.subclass.as_ref().is_some_and(|s| s.index == row.id.index),
-                })
-                .map(|l| {
-                    let mut slots = String::new();
-                    if let Some(sc) = &l.spellcasting {
-                        for (i, n) in [
-                            sc.spell_slots_level_1,
-                            sc.spell_slots_level_2,
-                            sc.spell_slots_level_3,
-                            sc.spell_slots_level_4,
-                            sc.spell_slots_level_5,
-                            sc.spell_slots_level_6,
-                            sc.spell_slots_level_7,
-                            sc.spell_slots_level_8,
-                            sc.spell_slots_level_9,
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            if let Some(c) = n
-                                && c > 0
+            WikiKind::Class | WikiKind::Subclass => {
+                let base: Vec<&_> = self
+                    .corpus
+                    .levels
+                    .iter()
+                    .filter(|l| match row.id.kind {
+                        WikiKind::Class => l.class.index == row.id.index && l.subclass.is_none(),
+                        _ => l.subclass.as_ref().is_some_and(|s| s.index == row.id.index),
+                    })
+                    .collect();
+                // Subclass overlay rows (class pages only): the chosen
+                // subclass's own level rows, keyed by level.
+                let sub_rows: std::collections::HashMap<i32, &_> = overlay
+                    .filter(|_| row.id.kind == WikiKind::Class)
+                    .map(|sc| {
+                        self.corpus
+                            .levels
+                            .iter()
+                            .filter(|l| {
+                                l.class.index == row.id.index
+                                    && l.subclass.as_ref().is_some_and(|s| s.index == sc)
+                            })
+                            .map(|l| (l.level, l))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                base.into_iter()
+                    .map(|l| {
+                        let mut slots = [0; 9];
+                        if let Some(sc) = &l.spellcasting {
+                            for (i, n) in [
+                                sc.spell_slots_level_1,
+                                sc.spell_slots_level_2,
+                                sc.spell_slots_level_3,
+                                sc.spell_slots_level_4,
+                                sc.spell_slots_level_5,
+                                sc.spell_slots_level_6,
+                                sc.spell_slots_level_7,
+                                sc.spell_slots_level_8,
+                                sc.spell_slots_level_9,
+                            ]
+                            .into_iter()
+                            .enumerate()
                             {
-                                if !slots.is_empty() {
-                                    slots.push(' ');
-                                }
-                                slots.push_str(&format!("{}:{c}", i + 1));
+                                slots[i] = n.unwrap_or(0);
                             }
                         }
-                    }
-                    ProgressRow {
-                        level: l.level,
-                        prof: l.prof_bonus,
-                        slots,
-                        features: l
+                        // Overlay: the base row keeps its real
+                        // features; only the generic SRD placeholder
+                        // ("Sacred Oath feature") is dropped, replaced
+                        // by the subclass row's actual features.
+                        let sub = sub_rows.get(&l.level);
+                        let mut feats: Vec<(&str, &str, bool)> = l
                             .features
                             .iter()
-                            .map(|f| f.name.clone())
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                    }
-                })
-                .collect(),
+                            .filter(|f| {
+                                !sub.is_some_and(|_| f.name.ends_with(" feature"))
+                            })
+                            .map(|f| (f.name.as_str(), f.index.as_str(), false))
+                            .collect();
+                        if let Some(sr) = sub {
+                            feats.extend(sr.features.iter().map(|f| {
+                                (f.name.as_str(), f.index.as_str(), true)
+                            }));
+                        }
+                        let features = feats
+                            .into_iter()
+                            .map(|(name, index, from_sub)| {
+                                let target = self
+                                    .index
+                                    .find(WikiKind::Feature, index)
+                                    .map(|_| (WikiKind::Feature, index.to_string()));
+                                (name.to_string(), target, from_sub)
+                            })
+                            .collect();
+                        ProgressRow {
+                            level: l.level,
+                            prof: l.prof_bonus,
+                            slots,
+                            features,
+                        }
+                    })
+                    .collect()
+            }
             _ => Vec::new(),
         };
         progression.sort_by_key(|p| p.level);
+        // Warlock-style pact magic: every level fills exactly one
+        // slot column, and which column moves up the ladder (1st at
+        // L1, 2nd at L2..4, ...). The ledger then labels the columns
+        // "Slots" and marks the active slot level per row.
+        let pact = {
+            let casting: Vec<&ProgressRow> =
+                progression.iter().filter(|r| r.slots.iter().any(|&n| n > 0)).collect();
+            !casting.is_empty()
+                && casting.iter().all(|r| r.slots.iter().filter(|&&n| n > 0).count() == 1)
+                && casting.len() > 3
+        };
         // Sheet-aware overlay: known badge + clone-and-diff effect preview.
         let (on_sheet, delta) =
             self.root
@@ -2196,6 +2390,73 @@ impl WikiView {
             delta,
             addable: map_pick_kind(row.id.kind).is_some(),
             progression,
+            pact,
+            sheet_level: self
+                .sheet_char
+                .as_ref()
+                .and_then(|c| {
+                    c.classes
+                        .classes
+                        .iter()
+                        .find(|cl| cl.class.index() == row.id.index)
+                        .map(|cl| cl.level.0 as i32)
+                })
+                .unwrap_or(0),
+            subclasses: match row.id.kind {
+                WikiKind::Class => self
+                    .corpus
+                    .classes
+                    .iter()
+                    .find(|c| c.index == row.id.index)
+                    .map(|c| {
+                        c.subclasses
+                            .iter()
+                            .map(|sc| (sc.index.clone(), sc.name.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            },
+            pivots: if row.id.kind == WikiKind::Class {
+                let count = |k: WikiKind| {
+                    (0..self.index.rows().len())
+                        .filter(|&j| {
+                            let r = self.index.row(j);
+                            r.id.kind == k
+                                && r.facets
+                                    .spell
+                                    .as_ref()
+                                    .is_some_and(|f| f.classes.iter().any(|c| c == &row.id.index))
+                                || r.facets
+                                    .feature
+                                    .as_ref()
+                                    .is_some_and(|f| {
+                                        f.class.as_deref() == Some(row.id.index.as_str())
+                                    })
+                        })
+                        .count()
+                };
+                let mut p: Vec<(String, String, usize)> = Vec::new();
+                let spells = count(WikiKind::Spell);
+                if spells > 0 {
+                    p.push((
+                        format!("Spell List ({spells}) [shift-s]"),
+                        format!("kind:spell class:{}", row.id.index),
+                        spells,
+                    ));
+                }
+                let feats = count(WikiKind::Feature);
+                if feats > 0 {
+                    p.push((
+                        format!("Class Features ({feats})"),
+                        format!("kind:feature class:{}", row.id.index),
+                        feats,
+                    ));
+                }
+                p
+            } else {
+                Vec::new()
+            },
             kind_label: row.id.kind.label(),
             layer: match row.id.layer {
                 SourceLayer::Srd => "SRD",
@@ -2574,10 +2835,16 @@ fn stat_strip(
     }
     if let Some(x) = &f.class {
         out.push(("Hit Die".into(), format!("d{}", x.hit_die)));
-        if !x.saves.is_empty() {
-            out.push(("Saves".into(), x.saves.iter().map(|s| cap_save(s)).collect::<Vec<_>>().join(", ")));
-        }
-        out.push(("Casting".into(), if x.caster { "yes" } else { "no" }.into()));
+        // Saves live in the prose sentence ("Saving throw
+        // proficiencies: WIS, CHA") — the grid must not repeat it.
+        // Casting shows the ability + caster kind, not a boolean;
+        // `caster_kind` (from the level rows) fills in the half/full/
+        // third/pact qualifier.
+        out.push(("Casting".into(), if x.caster {
+            "casting".into()
+        } else {
+            "none".into()
+        }));
     }
     if let Some(x) = &f.monster {
         out.push(("CR".into(), cr_label(x.cr)));
@@ -3218,6 +3485,15 @@ impl Render for WikiView {
             .on_action(cx.listener(|this, ev: &PinFocus, _window, cx| {
                 this.focus_pin(ev.slot, cx);
             }))
+            .on_action(cx.listener(|this, ev: &OverlayPick, _window, cx| {
+                this.on_overlay_pick(ev, _window, cx);
+            }))
+            .on_action(cx.listener(|this, ev: &PivotQuery, _window, cx| {
+                this.on_pivot_query(ev, _window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &WikiSpellList, window, cx| {
+                this.on_spell_list(&WikiSpellList, window, cx);
+            }))
             .on_action(cx.listener(|this, ev: &ChipRemove, _window, cx| {
                 this.remove_chip(ev.group, &ev.value, cx);
             }))
@@ -3851,6 +4127,8 @@ struct DetailPanel {
     compare: bool,
     diff_only: bool,
     compare_details: Vec<Detail>,
+    /// Mirror of the view's subclass overlay (picker highlight).
+    overlay: Option<String>,
     /// The lineage tree's viewport (dense tiers cap and scroll).
     tree_scroll: gpui::ScrollHandle,
     /// The tree slot the handle was last armed to; re-arming on every
@@ -3869,6 +4147,7 @@ impl DetailPanel {
             compare: false,
             diff_only: false,
             compare_details: Vec::new(),
+            overlay: None,
             tree_scroll: gpui::ScrollHandle::new(),
             tree_armed: None,
         }
@@ -4019,6 +4298,77 @@ impl DetailPanel {
                     .p_2()
                     .children(lines.iter().map(|l| div().child(l.clone())))
                     .into_any_element(),
+                Block::Table { headers, aligns, rows } => {
+                    // Hairline-docked ledger table: header row in
+                    // 600-weight subtext, body rows striped against
+                    // surface_alt, hairline under every row. Cells
+                    // flex_1 (min_w_0 so long cells wrap, never
+                    // clip); alignment from the separator row.
+                    let cell = |runs: &[blackletter_types::wiki::markdown::Inline],
+                                align: blackletter_types::wiki::markdown::Align,
+                                strong: bool,
+                                slot: usize| {
+                        let d = div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_wrap()
+                            .text_xs();
+                        let d = match align {
+                            blackletter_types::wiki::markdown::Align::Right => d.justify_end(),
+                            blackletter_types::wiki::markdown::Align::Center => d.justify_center(),
+                            blackletter_types::wiki::markdown::Align::Left => d,
+                        };
+                        d.when(strong, |d| d.font_weight(gpui::FontWeight(600.0)))
+                            .text_color(if strong {
+                                theme::muted()
+                            } else {
+                                theme::text()
+                            })
+                            .children(runs.iter().enumerate().map(|(ri, r)| {
+                                Self::inline_span(r, slot * 100 + ri)
+                            }))
+                    };
+                    let mut tbl = div()
+                        .id(("wiki-md-table", bi))
+                        .flex()
+                        .flex_col()
+                        .my_1()
+                        .border_1()
+                        .border_color(theme::border())
+                        .rounded_md()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .px_2()
+                                .py_1()
+                                .bg(theme::surface())
+                                .border_b_1()
+                                .border_color(theme::border_strong())
+                                .children(headers.iter().enumerate().map(|(ci, h)| {
+                                    cell(h, aligns.get(ci).copied().unwrap_or_default(), true, ci)
+                                })),
+                        );
+                    for (r, row) in rows.iter().enumerate() {
+                        tbl = tbl.child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .px_2()
+                                .py_1()
+                                .when(r % 2 == 1, |d| d.bg(theme::tint(theme::border(), 0.15)))
+                                .when(r + 1 < rows.len(), |d| {
+                                    d.border_b_1().border_color(theme::border())
+                                })
+                                .children(row.iter().enumerate().map(|(ci, c)| {
+                                    cell(c, aligns.get(ci).copied().unwrap_or_default(), false, r * 10 + ci)
+                                })),
+                        );
+                    }
+                    tbl.into_any_element()
+                }
             };
             out.push(el);
         }
@@ -4347,34 +4697,258 @@ impl Render for DetailPanel {
                     } else {
                         col = col.children(Self::md_blocks(&d.blocks));
                     }
-                    // Class/subclass 1-20 progression ledger.
+                    // Class/subclass 1-20 progression ledger: fixed
+                    // columns (LV 28px right-mono, PB 36px, FEATURES
+                    // flex, then one 28px mono slot column per spell
+                    // level the class actually uses). Hairline above
+                    // the tier breaks (5/11/17), alternating row
+                    // tints, gold bar on the open sheet's level, and
+                    // feature names as links.
                     if !d.progression.is_empty() {
-                        col = col
+                        // Which slot columns does this class use?
+                        let used: Vec<usize> = (0..9)
+                            .filter(|i| {
+                                d.progression.iter().any(|r| r.slots[*i] > 0)
+                            })
+                            .collect();
+                        let ordinal = |i: usize| -> String {
+                            match i + 1 {
+                                1 => "1st".into(),
+                                2 => "2nd".into(),
+                                3 => "3rd".into(),
+                                n => format!("{n}th"),
+                            }
+                        };
+                        // Subclass overlay picker (class pages with
+                        // subclasses): clicking one re-renders the
+                        // ledger with that subclass's real features at
+                        // 3/7/15/20.
+                        if !d.subclasses.is_empty() {
+                            let mut picker = div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_1()
+                                .items_center()
+                                .pt_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::dim())
+                                        .child("subclass overlay"),
+                                );
+                            for (si, (idx, name)) in d.subclasses.iter().enumerate() {
+                                let idx = idx.clone();
+                                let on = self.overlay.as_deref() == Some(idx.as_str());
+                                picker = picker.child(
+                                    div()
+                                        .id(("wiki-overlay", si))
+                                        .cursor_pointer()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_md()
+                                        .text_xs()
+                                        .when(!on, |dd| dd.hover(|d| d.bg(theme::surface())))
+                                        .when(on, |dd| dd.bg(theme::active()))
+                                        .text_color(if on {
+                                            theme::text()
+                                        } else {
+                                            theme::arcane()
+                                        })
+                                        .child(name.clone())
+                                        .on_click(move |_, window, cx| {
+                                            window.dispatch_action(
+                                                Box::new(OverlayPick(Some(idx.clone()))),
+                                                cx,
+                                            );
+                                        }),
+                                );
+                            }
+                            col = col.child(picker);
+                        }
+                        // Header row.
+                        let mut head = div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .border_b_1()
+                            .border_color(theme::border_strong())
+                            .text_xs()
+                            .text_color(theme::dim())
+                            .child(
+                                div()
+                                    .w(px(28.))
+                                    .justify_end()
+                                    .flex()
+                                    .child("LV"),
+                            )
+                            .child(div().w(px(40.)).child("PB"))
+                            .child(div().flex_1().min_w_0().child("FEATURES"));
+                        for i in &used {
+                            head = head.child(
+                                div()
+                                    .w(px(32.))
+                                    .flex()
+                                    .justify_end()
+                                    .child(if d.pact {
+                                        "Slots".to_string()
+                                    } else {
+                                        ordinal(*i)
+                                    }),
+                            );
+                        }
+                        col = col.child(head);
+                        for (pi, p) in d.progression.iter().enumerate() {
+                            let tier_break = matches!(p.level, 5 | 11 | 17);
+                            let sheet_here = d.sheet_level == p.level;
+                            let mut row = div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .py_1()
+                                .when(pi % 2 == 1, |dd| dd.bg(theme::tint(theme::border(), 0.15)))
+                                .when(tier_break, |dd| {
+                                    dd.border_t_1().border_color(theme::border())
+                                })
+                                .when(sheet_here, |dd| {
+                                    dd.border_l_2().border_color(theme::accent())
+                                })
+                                .child(
+                                    div()
+                                        .w(px(28.))
+                                        .flex()
+                                        .justify_end()
+                                        .font_family(crate::design::MONO)
+                                        .text_color(theme::subtext())
+                                        .child(p.level.to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(40.))
+                                        .font_family(crate::design::MONO)
+                                        .text_color(theme::subtext())
+                                        .child(format!("+{}", p.prof)),
+                                );
+                            // Features: each name a link when it
+                            // resolves; overlay-sourced features tint
+                            // arcane so the subclass kit reads apart.
+                            let mut feats = div().flex_1().min_w_0().flex().flex_wrap().gap_x_1();
+                            for (fi, (name, target, from_sub)) in p.features.iter().enumerate() {
+                                if let Some((k, idx)) = target {
+                                    let (k, idx) = (*k, idx.clone());
+                                    feats = feats.child(
+                                        div()
+                                            .id(("wiki-prog-feat", pi * 10 + fi))
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .hover(|d| d.text_color(theme::accent_hover()))
+                                            .text_color(if *from_sub {
+                                                theme::arcane()
+                                            } else {
+                                                theme::text()
+                                            })
+                                            .child(name.clone())
+                                            .on_click(move |_, window, cx| {
+                                                window.dispatch_action(
+                                                    Box::new(OpenLink {
+                                                        kind: k,
+                                                        index: idx.clone().into(),
+                                                    }),
+                                                    cx,
+                                                );
+                                            }),
+                                    );
+                                } else {
+                                    feats = feats.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(if *from_sub {
+                                                theme::arcane()
+                                            } else {
+                                                theme::subtext()
+                                            })
+                                            .child(name.clone()),
+                                    );
+                                }
+                                if fi + 1 < p.features.len() {
+                                    feats = feats
+                                        .child(div().text_xs().text_color(theme::faint()).child(","));
+                                }
+                            }
+                            row = row.child(feats);
+                            for i in &used {
+                                let n = p.slots[*i];
+                                // Pact magic: only the active column
+                                // carries a number; label it with the
+                                // slot level for clarity.
+                                let show = if n > 0 {
+                                    n.to_string()
+                                } else {
+                                    "—".to_string()
+                                };
+                                row = row.child(
+                                    div()
+                                        .w(px(32.))
+                                        .flex()
+                                        .justify_end()
+                                        .font_family(crate::design::MONO)
+                                        .text_color(if n > 0 {
+                                            theme::text()
+                                        } else {
+                                            theme::faint()
+                                        })
+                                        .child(show),
+                                );
+                            }
+                            col = col.child(row);
+                        }
+                    }
+                    // Forward links live in the rail's numbered LINKS
+                    // list only (no duplicate chip wall here); the main
+                    // column keeps backlinks, which the rail omits —
+                    // except on class pages, where 60+ backlink chips
+                    // are noise: two pivot buttons jump to the class's
+                    // spell list and feature set instead.
+                    if !d.pivots.is_empty() {
+                        let mut piv = div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .pt_2()
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(theme::dim())
-                                    .child("progression (pb = prof bonus)"),
-                            )
-                            .children(d.progression.iter().map(|p| {
-                                let mut line = format!("{:>2}   PB +{}", p.level, p.prof);
-                                if !p.slots.is_empty() {
-                                    line.push_str(&format!("   [{}]", p.slots));
-                                }
-                                if !p.features.is_empty() {
-                                    line.push_str(&format!("   {}", p.features));
-                                }
+                                    .child("backlinks"),
+                            );
+                        for (pi, (label, query, _n)) in d.pivots.iter().enumerate() {
+                            let q = SharedString::from(query.clone());
+                            piv = piv.child(
                                 div()
+                                    .id(("wiki-pivot", pi))
+                                    .cursor_pointer()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(theme::border_strong())
                                     .text_xs()
-                                    .font_family(crate::design::MONO)
-                                    .child(line)
-                            }));
-                    }
-                    // Forward links live in the rail's numbered LINKS
-                    // list only (no duplicate chip wall here); the main
-                    // column keeps backlinks, which the rail omits.
-                    col = col
-                        .when(back_n, |dd| {
+                                    .text_color(theme::text())
+                                    .hover(|dd| dd.bg(theme::active()))
+                                    .child(label.clone())
+                                    .on_click(move |_, window, cx| {
+                                        window.dispatch_action(
+                                            Box::new(PivotQuery(q.clone())),
+                                            cx,
+                                        );
+                                    }),
+                            );
+                        }
+                        col = col.child(piv);
+                    } else {
+                        col = col.when(back_n, |dd| {
                             dd.child(
                                 div()
                                     .text_xs()
@@ -4383,6 +4957,7 @@ impl Render for DetailPanel {
                             )
                             .child(div().flex().flex_wrap().gap_1().children(back_chips))
                         });
+                    }
                     } else {
                         col = col.child(
                             div()
@@ -5204,12 +5779,18 @@ mod tests {
             let d = v.selected_detail(cx).unwrap();
             assert_eq!(d.progression.len(), 20);
             assert_eq!(d.progression[0].level, 1);
-            assert!(d.progression[2].slots.contains("1:4"), "wizard L3 slots");
-            // Fighters don't cast; their matrix names Action Surge at 2.
+            assert_eq!(d.progression[2].slots[0], 4, "wizard L3: four 1st-level slots");
+            // Fighters don't cast; their ledger names Action Surge at 2.
             assert!(v.open_by_name(Some(WikiKind::Class), "fighter", cx));
             let d = v.selected_detail(cx).unwrap();
-            assert!(d.progression[1].slots.is_empty());
-            assert!(d.progression[1].features.contains("Action Surge"));
+            assert!(d.progression[1].slots.iter().all(|&n| n == 0));
+            assert!(
+                d.progression[1]
+                    .features
+                    .iter()
+                    .any(|(n, _, _)| n.contains("Action Surge")),
+                "fighter L2 names Action Surge"
+            );
             // Pinning: the button toggles; order and unpin hold.
             v.pin_selected(cx);
             v.open_by_name(Some(WikiKind::Spell), "fireball", cx);
