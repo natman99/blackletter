@@ -8,7 +8,7 @@ vtt: ~~draft mode pill doesn't update state when pressing new states until the m
 
 global: check on blackletter's vault reading once vtt live updating is added - make blackletter auto-update items from the vault?
 
-Expand blackletter corpus system to have vtt assets all in one pack?
+Expand blackletter corpus system to have vtt assets + base assets all in one pack?
 
 ~~Vtt: on a token's turn, show its starting position and absolute distance (in movement tiles) from that (for revisions or corrections)~~ f691754 2026-12-23 (ghost pip at selection-time cell + `turn N ft` in the pill)
 
@@ -25,8 +25,9 @@ Global: make installer script + desktop/app launcher shortcuts for linux + windo
 
 gui: remove duplicated theme crate (merge to blackletter_theme)
 
-Global: fix monolithic files across the codebase
+Global: split up monolithic files in the codebase
 
 vtt: side portrait bar: single click -> select, double click -> focus camera on target (not the same as DM focus call, same-viewport camera only)
 
-gui: add proper currency support 
+scripting: do a full audit and upgrade - fix sub-optimal apis and add in apis for new features that changed
+

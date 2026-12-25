@@ -100,7 +100,8 @@ impl Interface {
         let Character {
             name,
             race,
-            gold,
+            purse,
+            legacy_gold: _,
             classes,
             initiative,
             armor_class,
@@ -149,7 +150,7 @@ impl Interface {
             Some(r) => scope.push("race", r),
             None => scope.push("race", ()),
         };
-        scope.push("gold", gold);
+        scope.push("gold", purse.gp);
         scope.push("xp", xp);
         scope.push("classes", classes);
         scope.push("initiative", initiative);
@@ -213,7 +214,8 @@ impl Interface {
         let Character {
             name,
             race,
-            gold,
+            purse,
+            legacy_gold: _,
             classes,
             initiative,
             armor_class,
@@ -269,7 +271,7 @@ impl Interface {
             Some(r) => scope.push("race", r),
             None => scope.push("race", ()),
         };
-        scope.push("gold", gold);
+        scope.push("gold", purse.gp);
         scope.push("xp", xp);
         scope.push("classes", classes);
         scope.push("initiative", initiative);
@@ -343,6 +345,20 @@ impl Interface {
         let name = extract!("name", "name")?;
         let race = extract_opt!("race", "race", blackletter_types::race::Race)?;
         let gold = extract!("gold", "gold")?;
+        // Scripts see `gold` as a plain gp number; coins of other
+        // denominations ride through untouched.
+        let mut purse = blackletter_types::sheet::purse::Purse::from_gold(gold);
+        if let Some(p) = scope
+            .get("purse")
+            .and_then(|v| v.clone().try_cast::<blackletter_types::sheet::purse::Purse>())
+        {
+            purse.cp = p.cp;
+            purse.sp = p.sp;
+            purse.ep = p.ep;
+            purse.pp = p.pp;
+            purse.treasures = p.treasures;
+            purse.ledger = p.ledger;
+        }
         let xp = extract_opt!("xp", "xp", i64)?;
         let classes = extract!("classes", "classes")?;
         let initiative = extract!("initiative", "initiative")?;
@@ -383,7 +399,8 @@ impl Interface {
             needs_spell_prep,
             name,
             race,
-            gold,
+            purse,
+            legacy_gold: 0,
             classes,
             initiative,
             armor_class,

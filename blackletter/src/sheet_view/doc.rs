@@ -62,7 +62,8 @@ impl SheetDoc {
 
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let content = std::fs::read_to_string(path)?;
-        let character: Character = serde_json::from_str(&content)?;
+        let mut character: Character = serde_json::from_str(&content)?;
+        character.migrate_currency();
         Ok(Self {
             character,
             file: Some(path.to_path_buf()),
@@ -207,7 +208,7 @@ mod conflict_tests {
     fn save_refuses_to_clobber_a_file_that_changed_on_disk() {
         let dir = scratch("bl_conflict");
         let mut doc = SheetDoc::new("Conflicty");
-        doc.edit(|c| c.gold = 1); // dirty: a pristine new sheet saves nothing
+        doc.edit(|c| c.purse.gp = 1); // dirty: a pristine new sheet saves nothing
         doc.save_to_dir(&dir).unwrap();
         let path = dir.join("Conflicty.json");
         assert!(path.exists());
@@ -228,10 +229,10 @@ mod conflict_tests {
     fn a_new_sheet_never_overwrites_an_existing_namesake() {
         let dir = scratch("bl_namesake");
         let mut doc = SheetDoc::new("Twinsy");
-        doc.edit(|c| c.gold = 1);
+        doc.edit(|c| c.purse.gp = 1);
         doc.save_to_dir(&dir).unwrap();
         let mut other = SheetDoc::new("Twinsy");
-        other.edit(|c| c.gold = 3);
+        other.edit(|c| c.purse.gp = 3);
         let e = other.save_to_dir(&dir).unwrap_err();
         assert!(e.to_string().contains("already exists"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -269,13 +270,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut doc = SheetDoc::new("Save Load");
-        doc.edit(|c| c.gold = 42);
+        doc.edit(|c| c.purse.gp = 42);
         let path = doc.save_to_dir(&dir).unwrap().unwrap();
         assert!(path.exists());
         assert!(!doc.dirty);
         assert!(doc.save_to_dir(&dir).unwrap().is_none());
         let back = SheetDoc::load(&path).unwrap();
-        assert_eq!(back.character.gold, 42);
+        assert_eq!(back.character.purse.gp, 42);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

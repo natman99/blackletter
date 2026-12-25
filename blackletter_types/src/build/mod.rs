@@ -412,7 +412,7 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
     for entry in &bg_db.starting_equipment {
         grant_equipment_ref(corpus, &mut c, &entry.equipment.index, entry.quantity);
     }
-    c.gold = bg.gold;
+    c.purse = crate::sheet::purse::Purse::from_gold(bg.gold);
     c.background = Some(bg);
 
     // Race traits as prose grants (full corpus rows where available).
@@ -2315,7 +2315,7 @@ pub(crate) mod tests {
         assert!(c.inventory.0.contains_key("Quarterstaff"));
         assert!(c.inventory.0.contains_key("Component pouch"));
         // Background gold.
-        assert_eq!(c.gold, 15);
+        assert_eq!(c.purse.gp, 15);
         // Spell slots exist for a level-1 full caster.
         assert!(c.meters.meters.contains_key("spell_slot_1"));
         // Starting spells: 3 cantrips prepared + 6 spellbook entries

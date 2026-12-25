@@ -1331,8 +1331,8 @@ impl RulesTools {
         }
         if sp.material.is_some() && !c.can_afford_material(sp) {
             reasons.push(format!(
-                "cannot afford the material component (gold: {})",
-                c.gold
+                "cannot afford the material component (purse: {})",
+                c.purse.display()
             ));
         }
         // The sheet copy predates later rulings; surface the corpus row's

@@ -34,6 +34,7 @@ pub mod levelup;
 pub mod lore;
 pub mod meter;
 pub mod proficiencies;
+pub mod purse;
 pub mod race;
 pub mod saving_throws;
 pub mod senses;
@@ -76,8 +77,17 @@ use crate::{
 pub struct Character {
     pub name: String,
     pub race: Option<Race>,
-    /// Gold pieces: pays consumed material component costs.
-    pub gold: i64,
+    /// The purse: coins by denomination, gems/art objects, and the
+    /// transaction ledger. Pays consumed material component costs.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub purse: purse::Purse,
+    /// Pre-purse saves carry `"gold": N`; folded into `purse.gp` by
+    /// `migrate_currency` at every load site, never written back.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing, rename = "gold")
+    )]
+    pub legacy_gold: i64,
     pub classes: Classes,
     pub initiative: Initiative,
     pub armor_class: ArmorClass,
@@ -339,7 +349,8 @@ impl Character {
             meters: Default::default(),
             features: Default::default(),
             race: Some(Race::new("Elf")),
-            gold: 0,
+            purse: purse::Purse::default(),
+            legacy_gold: 0,
             lore: Default::default(),
             walking_speed: Default::default(),
             languages: Default::default(),
@@ -1240,7 +1251,9 @@ impl Character {
     #[must_use]
     pub fn can_afford_material(&self, spell: &spells::Spell) -> bool {
         match &spell.material {
-            Some(m) if m.consumed && m.cost > 0 => self.gold >= m.cost,
+            Some(m) if m.consumed && m.cost > 0 => {
+                self.purse.total_cp() >= m.cost * 100
+            }
             _ => true,
         }
     }
@@ -1250,13 +1263,23 @@ impl Character {
     pub fn pay_material_cost(&mut self, spell: &spells::Spell) -> bool {
         match &spell.material {
             Some(m) if m.consumed && m.cost > 0 => {
-                if self.gold < m.cost {
-                    return false;
-                }
-                self.gold -= m.cost;
-                true
+                self.purse
+                    .pay_cp(m.cost * 100, &format!("Component: {}", spell.name))
+                    .is_ok()
             }
             _ => true,
+        }
+    }
+
+    /// Fold a pre-purse save's `"gold": N` into the purse (load sites
+    /// call this right after deserializing; the compat field is never
+    /// written back).
+    pub fn migrate_currency(&mut self) {
+        if self.legacy_gold != 0 {
+            self.purse.gp += self.legacy_gold;
+            self.purse
+                .push_ledger(self.legacy_gold * 100, "Migrated legacy gold");
+            self.legacy_gold = 0;
         }
     }
 
@@ -1590,7 +1613,8 @@ impl Default for Character {
             #[cfg(feature = "serde")]
             spec: None,
             background: None,
-            gold: 0,
+            purse: purse::Purse::default(),
+            legacy_gold: 0,
             classes: Default::default(),
             initiative: Default::default(),
             armor_class: Default::default(),
@@ -3669,7 +3693,7 @@ mod tests {
     fn test_material_component_costs() {
         use crate::spells::{MaterialComponent, Spell};
         let mut sheet = Character::default();
-        assert_eq!(sheet.gold, 0);
+        assert_eq!(sheet.purse.total_cp(), 0);
 
         // Identify-style: 100 gp pearl, consumed.
         let identify = Spell {
@@ -3683,11 +3707,11 @@ mod tests {
         };
         assert!(!sheet.can_afford_material(&identify));
         assert!(!sheet.pay_material_cost(&identify));
-        assert_eq!(sheet.gold, 0); // failed payment pays nothing
-        sheet.gold = 150;
+        assert_eq!(sheet.purse.total_cp(), 0); // failed payment pays nothing
+        sheet.purse.gp = 150;
         assert!(sheet.can_afford_material(&identify));
         assert!(sheet.pay_material_cost(&identify));
-        assert_eq!(sheet.gold, 50);
+        assert_eq!(sheet.purse.total_cp(), 50 * 100);
 
         // Pouch components (cost 0 / not consumed) are free by design.
         let fireball = Spell {
@@ -3700,6 +3724,24 @@ mod tests {
             ..Spell::default()
         };
         assert!(sheet.pay_material_cost(&fireball));
-        assert_eq!(sheet.gold, 50);
+        assert_eq!(sheet.purse.total_cp(), 50 * 100);
+    }
+
+    #[test]
+    fn legacy_gold_migrates_into_the_purse() {
+        // A pre-purse save: {"gold": 15} with no purse.
+        #[cfg(feature = "serde")]
+        {
+            let mut c: Character =
+                serde_json::from_str(r#"{"name":"Old","gold":15}"#).unwrap();
+            assert_eq!(c.purse.gp, 0);
+            c.migrate_currency();
+            assert_eq!(c.purse.gp, 15);
+            assert_eq!(c.legacy_gold, 0);
+            // The compat field never round-trips back out.
+            let out = serde_json::to_string(&c).unwrap();
+            assert!(!out.contains("legacy_gold"));
+            assert!(out.contains("\"purse\""));
+        }
     }
 }

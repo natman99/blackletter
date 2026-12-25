@@ -153,6 +153,7 @@ pub enum Section {
     Combat,
     Spells,
     Inventory,
+    Purse,
     Companions,
     Features,
     Conditions,
@@ -160,13 +161,14 @@ pub enum Section {
 }
 
 impl Section {
-    const ALL: [Section; 10] = [
+    const ALL: [Section; 11] = [
         Section::Basic,
         Section::Abilities,
         Section::Skills,
         Section::Combat,
         Section::Spells,
         Section::Inventory,
+        Section::Purse,
         Section::Companions,
         Section::Features,
         Section::Conditions,
@@ -181,6 +183,7 @@ impl Section {
             Section::Combat => "Combat",
             Section::Spells => "Spells",
             Section::Inventory => "Inventory",
+            Section::Purse => "Purse",
             Section::Companions => "Companions",
             Section::Features => "Features & Feats",
             Section::Conditions => "Conditions",
@@ -209,6 +212,14 @@ enum FieldTarget {
     NewItem,
     /// Dice-tray roll prompt.
     Roll(RollKind),
+    /// Purse: add coins (credit).
+    PurseAdd,
+    /// Purse: spend coins (smart change).
+    PurseSpend,
+    /// Purse: set one denomination exactly.
+    PurseSet,
+    /// Purse: new gem / art object name.
+    NewGem,
 }
 
 /// What the dice tray is prompting for.
@@ -572,6 +583,7 @@ impl SheetView {
             Section::Spells => self.spell_rows().len(),
             Section::Conditions => self.condition_rows(),
             Section::Inventory => self.doc.character.inventory.0.len() + 1,
+            Section::Purse => self.purse_rows(),
             Section::Companions => self.companion_rows().len() + self.companion_cast_rows().len(),
             Section::Features => self.grant_rows().len(),
             _ => 0,
@@ -625,6 +637,15 @@ impl SheetView {
     }
 
     fn on_tray_attack(&mut self, _: &TrayAttack, _: &mut Window, cx: &mut Context<Self>) {
+        if self.section == Section::Purse {
+            self.field = Some((FieldTarget::PurseAdd, Field::new("")));
+            self.report(
+                "add coins — '50', '15g 5s', or '2p 4g 30cp' (ledger note after ;)",
+                cx,
+            );
+            cx.notify();
+            return;
+        }
         self.open_roll_field(RollKind::Attack, cx);
     }
 
@@ -633,10 +654,24 @@ impl SheetView {
     }
 
     fn on_tray_check(&mut self, _: &TrayCheck, _: &mut Window, cx: &mut Context<Self>) {
+        if self.section == Section::Purse {
+            self.consolidate_purse(cx);
+            cx.notify();
+            return;
+        }
         self.open_roll_field(RollKind::Check, cx);
     }
 
     fn on_tray_damage(&mut self, _: &TrayDamage, _: &mut Window, cx: &mut Context<Self>) {
+        if self.section == Section::Purse {
+            self.field = Some((FieldTarget::PurseSpend, Field::new("")));
+            self.report(
+                "spend — '50' (selected coin) or '15g 5s'; breaks change as needed",
+                cx,
+            );
+            cx.notify();
+            return;
+        }
         self.open_roll_field(RollKind::Damage, cx);
     }
 
@@ -1303,6 +1338,7 @@ impl SheetView {
             }
             Section::Combat => self.combat_adjust(delta, cx),
             Section::Inventory => self.item_adjust(delta, cx),
+            Section::Purse => self.purse_adjust(delta, cx),
             Section::Conditions => self.adjust_condition_duration(delta, cx),
             _ => {}
         }
@@ -1700,6 +1736,11 @@ impl SheetView {
     }
 
     fn on_short_rest(&mut self, _: &ShortRest, _: &mut Window, cx: &mut Context<Self>) {
+        if self.section == Section::Purse {
+            self.sell_gem(cx);
+            cx.notify();
+            return;
+        }
         self.do_short_rest(cx);
     }
 
@@ -1715,6 +1756,7 @@ impl SheetView {
             Section::Spells => self.toggle_spell_row(cx),
             Section::Conditions => self.toggle_condition_row(cx),
             Section::Inventory => self.toggle_item_row(cx),
+            Section::Purse => self.purse_activate(cx),
             Section::Companions => self.toggle_companion_row(cx),
             Section::Features => self.grant_activate(window, cx),
             _ => {}
@@ -1904,8 +1946,14 @@ impl SheetView {
                 self.report(format!("temp HP {}", self.doc.character.health.bonus), cx);
             }
             4 => {
-                self.doc.edit(|c| c.gold = (c.gold + delta).max(0));
-                self.report(format!("gold {}", self.doc.character.gold), cx);
+                self.doc.edit(|c| {
+                    c.purse.gp = (c.purse.gp + delta).max(0);
+                    c.purse.push_ledger(delta * 100, "Combat gold adjust");
+                });
+                self.report(
+                    format!("purse {}", self.doc.character.purse.display()),
+                    cx,
+                );
             }
             5 => {
                 let lvl = (self.doc.character.exhaustion as i64 + delta).clamp(0, 6) as u8;
@@ -2032,6 +2080,136 @@ impl SheetView {
                     _ => self.report("enter a positive whole number", cx),
                 }
             }
+            FieldTarget::PurseAdd | FieldTarget::PurseSpend => {
+                let add = matches!(target, FieldTarget::PurseAdd);
+                let (amount, note) = Self::purse_note(field.text().trim());
+                let default = self
+                    .purse_coin_at(self.sel)
+                    .unwrap_or(blackletter_types::sheet::purse::Coin::Gp);
+                let Some(cp) = Self::parse_purse_amount(amount, default) else {
+                    self.report("e.g. 50, 15g 5s, or 2p 4g 30cp", cx);
+                    cx.notify();
+                    return;
+                };
+                if cp == 0 {
+                    self.report("enter an amount", cx);
+                    cx.notify();
+                    return;
+                }
+                let note = if note.is_empty() {
+                    if add { "Added" } else { "Spent" }
+                } else {
+                    note
+                };
+                if add {
+                    // Credit lands in whole denominations, largest
+                    // first (loot splits like the table hands it out).
+                    self.doc.edit(|c| {
+                        let mut rest = cp;
+                        for coin in blackletter_types::sheet::purse::Coin::DESC {
+                            let n = rest / coin.cp_value();
+                            if n > 0 {
+                                c.purse.set_count(coin, c.purse.count(coin) + n);
+                                rest -= n * coin.cp_value();
+                            }
+                        }
+                        c.purse.push_ledger(cp, note);
+                    });
+                    self.report(
+                        format!("+{} — {}", cp, self.doc.character.purse.display()),
+                        cx,
+                    );
+                } else {
+                    let res = self.doc.try_edit(|c| c.purse.pay_cp(cp, note));
+                    match res {
+                        Ok(pay) => {
+                            let given: Vec<_> = pay
+                                .given
+                                .iter()
+                                .map(|(c, n)| format!("{n}{}", c.label()))
+                                .collect();
+                            let change: Vec<_> = pay
+                                .change
+                                .iter()
+                                .map(|(c, n)| format!("{n}{}", c.label()))
+                                .collect();
+                            let mut msg = format!(
+                                "paid {} ({})",
+                                cp,
+                                given.join("+")
+                            );
+                            if !change.is_empty() {
+                                msg.push_str(&format!(" — change {}", change.join("+")));
+                            }
+                            self.report(msg, cx);
+                        }
+                        Err(e) => self.report(e.to_string(), cx),
+                    }
+                }
+            }
+            FieldTarget::PurseSet => {
+                let text = field.text().trim();
+                let Some(coin) = self.purse_coin_at(self.sel) else {
+                    self.report("select a coin row first", cx);
+                    cx.notify();
+                    return;
+                };
+                match text.parse::<i64>() {
+                    Ok(n) if n >= 0 => {
+                        let before = self.doc.character.purse.count(coin);
+                        self.doc.edit(|c| {
+                            c.purse.set_count(coin, n);
+                            let d = n - before;
+                            if d != 0 {
+                                c.purse.push_ledger(d * coin.cp_value(), "Set exact");
+                            }
+                        });
+                        self.report(
+                            format!("{} {} — {}", coin.label(), n, self.doc.character.purse.display()),
+                            cx,
+                        );
+                    }
+                    _ => self.report("enter a whole number", cx),
+                }
+            }
+            FieldTarget::NewGem => {
+                // 'name 50gp' / 'Bloodstone x2 50gp' — value in the
+                // last token with a coin suffix.
+                let text = field.text().trim().to_string();
+                let mut parts: Vec<&str> = text.split_whitespace().collect();
+                let value = match parts.last() {
+                    Some(t) if matches!(t.chars().last(), Some('g' | 's' | 'c' | 'e' | 'p')) => {
+                        match Self::parse_purse_amount(t, blackletter_types::sheet::purse::Coin::Gp)
+                        {
+                            Some(cp) => {
+                                parts.pop();
+                                cp
+                            }
+                            None => 0,
+                        }
+                    }
+                    _ => 0,
+                };
+                let mut qty = 1i64;
+                if let Some(t) = parts.last().and_then(|t| t.strip_prefix('x'))
+                    && let Ok(q) = t.parse::<i64>()
+                {
+                    qty = q.max(1);
+                    parts.pop();
+                }
+                let name = parts.join(" ");
+                if name.is_empty() || value == 0 {
+                    self.report("name and value needed — 'Bloodstone 50gp'", cx);
+                    cx.notify();
+                    return;
+                }
+                self.doc.edit(|c| {
+                    c.purse.add_treasure(&name, qty, value);
+                    c.purse
+                        .push_ledger(value * qty, &format!("Acquired {qty}x {name}"));
+                });
+                self.report(format!("added {qty}x {name} ({value} cp each)"), cx);
+            }
         }
         cx.notify();
     }
@@ -2109,6 +2287,12 @@ impl SheetView {
     /// Open the custom-entry creation form for the current section's kind
     /// (plan Task 4.3): the menu for adding homebrew content to the library.
     fn on_new_custom(&mut self, _: &NewCustom, window: &mut Window, cx: &mut Context<Self>) {
+        if self.section == Section::Purse {
+            self.field = Some((FieldTarget::NewGem, Field::new("")));
+            self.report("gem / art object — 'name 50gp' (qty xN, value in gp/sp/cp)", cx);
+            cx.notify();
+            return;
+        }
         let Some(kind) = Self::kind_for_section(self.section) else {
             self.report("no custom-entry menu in this section", cx);
             return;
@@ -2790,6 +2974,10 @@ impl SheetView {
             .child(col("PB", format!("+{}", c.skills.proficiency_bonus)))
             .child(col("Passive Perception", senses.perception.to_string()))
             .child(col("Exhaustion", c.exhaustion.to_string()))
+            .child(col(
+                "Purse",
+                format!("{:.1} gp", c.purse.total_cp() as f64 / 100.0),
+            ))
             .child(match &c.concentrating {
                 Some(k) => div()
                     .text_sm()
@@ -2817,6 +3005,7 @@ impl SheetView {
             Section::Spells => self.spells_section(cx),
             Section::Conditions => self.conditions_section(cx),
             Section::Inventory => self.inventory_section(cx),
+            Section::Purse => self.purse_section(cx),
             Section::Companions => self.companions_section(cx),
             Section::Features => self.features_section(cx),
             Section::Notes => self.notes_section(cx),
@@ -2900,6 +3089,13 @@ impl SheetView {
                     prev = Some(*l);
                 }
                 self.sel + headers + self.expanded_before()
+            }
+            // The Purse section's COINS/GEMS group headers are scroll
+            // children too: 2 headers before the first gem row.
+            Section::Purse => {
+                self.sel
+                    + usize::from(self.sel >= Self::COIN_ROWS)
+                    + self.expanded_before()
             }
             Section::Inventory | Section::Companions | Section::Features | Section::Conditions => {
                 self.sel + self.expanded_before()
@@ -3107,6 +3303,20 @@ impl SheetView {
     /// Action row (`+ add …`, design-language.md §4): 1px `border()` top
     /// divider, `subtext()` label, `accent()` `+` glyph. Still a selectable
     /// row — every action stays keyboard-reachable.
+    /// Uppercase group label inside a section (11px/600 muted,
+    /// design-language.md §5).
+    fn group_header(label: &'static str) -> AnyElement {
+        div()
+            .px_2()
+            .pt_2()
+            .pb_1()
+            .text_xs()
+            .font_weight(gpui::FontWeight(600.))
+            .text_color(theme::muted())
+            .child(label)
+            .into_any_element()
+    }
+
     fn action_row(&self, i: usize, label: String, cx: &mut Context<Self>) -> AnyElement {
         let selected = i == self.sel;
         div()
@@ -3879,6 +4089,309 @@ impl SheetView {
             .collect()
     }
 
+    // ---- Purse (currency design 2026-12-13) ----
+
+    /// Five coin rows, then a GEMS & ART OBJECTS group (rows + an add
+    /// action row). Group headers paint as scroll children, counted in
+    /// `scroll_child`.
+    const COIN_ROWS: usize = 5;
+
+    fn purse_rows(&self) -> usize {
+        Self::COIN_ROWS + self.doc.character.purse.treasures.len() + 1
+    }
+
+    /// The coin under a row index (None on gem rows).
+    fn purse_coin_at(&self, sel: usize) -> Option<blackletter_types::sheet::purse::Coin> {
+        use blackletter_types::sheet::purse::Coin;
+        Coin::DESC.get(sel).copied()
+    }
+
+    fn purse_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        use blackletter_types::sheet::purse::Coin;
+        let c = &self.doc.character;
+        let purse = &c.purse;
+        let gp_each = |cp: i64| format!("{:.2} gp", cp as f64 / 100.0);
+        let mut rows: Vec<_> = Vec::new();
+        for (i, coin) in Coin::DESC.iter().enumerate() {
+            let n = purse.count(*coin);
+            let dim = n == 0;
+            let value = if dim {
+                "—".to_string()
+            } else {
+                gp_each(n * coin.cp_value())
+            };
+            let mut trailing = vec![div()
+                .font_family(design::MONO)
+                .text_sm()
+                .text_color(if dim { theme::dim() } else { theme::text() })
+                .w(gpui::px(72.))
+                .text_right()
+                .child(n.to_string())
+                .into_any_element()];
+            trailing.push(
+                div()
+                    .font_family(design::MONO)
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .w(gpui::px(84.))
+                    .text_right()
+                    .child(value)
+                    .into_any_element(),
+            );
+            let mut r = self
+                .row_gutter(
+                    i,
+                    Some((
+                        coin.label(),
+                        if *coin == Coin::Gp {
+                            theme::accent()
+                        } else if dim {
+                            theme::dim()
+                        } else {
+                            theme::muted()
+                        },
+                    )),
+                    coin.name().to_string(),
+                    trailing,
+                    cx,
+                )
+                .into_any_element();
+            if dim {
+                r = div().child(r).text_color(theme::dim()).into_any_element();
+            }
+            rows.push(r);
+        }
+        // GEMS & ART OBJECTS group.
+        rows.push(Self::group_header("GEMS & ART OBJECTS"));
+        for (j, t) in purse.treasures.iter().enumerate() {
+            let i = Self::COIN_ROWS + j;
+            let armed = self.armed_delete == Some(i);
+            let label = format!(
+                "{}{}",
+                t.name,
+                if armed { "  (D again to delete)" } else { "" }
+            );
+            let trailing = vec![
+                div()
+                    .font_family(design::MONO)
+                    .text_sm()
+                    .text_color(theme::text())
+                    .w(gpui::px(72.))
+                    .text_right()
+                    .child(format!("{}x", t.qty))
+                    .into_any_element(),
+                div()
+                    .font_family(design::MONO)
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .w(gpui::px(84.))
+                    .text_right()
+                    .child(gp_each(t.value_cp))
+                    .into_any_element(),
+            ];
+            rows.push(self.row_gutter(i, None, label, trailing, cx));
+        }
+        rows.push(self.action_row(self.purse_rows() - 1, "add gem / art object (n)".into(), cx));
+        // Subheader (mirrors the Spells casting bar): live totals left,
+        // the SRD exchange table right.
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px_2()
+            .py_1()
+            .child(
+                div()
+                    .font_family(design::MONO)
+                    .text_sm()
+                    .child(format!(
+                        "total: {}   coins: {} ({:.1} lb)",
+                        gp_each(purse.total_cp()),
+                        purse.coin_count(),
+                        purse.weight_lb()
+                    )),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .child("1 pp = 10 gp = 2 ep = 10 sp = 100 cp"),
+            );
+        // LEDGER footer: the last transactions (dice-tray log style).
+        let ledger: Vec<_> = purse
+            .ledger
+            .iter()
+            .rev()
+            .take(5)
+            .map(|e| {
+                let (mark, color) = match e.delta_cp.cmp(&0) {
+                    std::cmp::Ordering::Greater => (
+                        format!("+{}", gp_each(e.delta_cp)),
+                        theme::good(),
+                    ),
+                    std::cmp::Ordering::Less => (
+                        format!("-{}", gp_each(-e.delta_cp)),
+                        theme::danger(),
+                    ),
+                    std::cmp::Ordering::Equal => ("⇄".to_string(), theme::muted()),
+                };
+                div()
+                    .flex()
+                    .gap_2()
+                    .font_family(design::MONO)
+                    .text_xs()
+                    .child(div().w(gpui::px(96.)).text_color(color).child(mark))
+                    .child(div().text_color(theme::subtext()).truncate().child(e.note.clone()))
+            })
+            .collect();
+        let footers = if ledger.is_empty() {
+            vec![]
+        } else {
+            vec![div()
+                .border_t_1()
+                .border_color(theme::border())
+                .px_2()
+                .py_1()
+                .flex()
+                .flex_col()
+                .gap_0()
+                .child(div().text_xs().text_color(theme::dim()).child("LEDGER"))
+                .children(ledger)
+                .into_any_element()]
+        };
+        self.section_frame(Some(header.into_any_element()), rows, footers)
+    }
+
+    /// +/- on a coin row nudges that denomination (GM handout); on a
+    /// gem row nudges its quantity; on the add row, no-op.
+    fn purse_adjust(&mut self, delta: i64, cx: &mut Context<Self>) {
+        if let Some(coin) = self.purse_coin_at(self.sel) {
+            self.doc.edit(|c| c.purse.add(coin, delta, "Nudge"));
+            self.report(
+                format!("{} {}", coin.label(), self.doc.character.purse.display()),
+                cx,
+            );
+            return;
+        }
+        let gem_idx = self.sel - Self::COIN_ROWS;
+        if gem_idx < self.doc.character.purse.treasures.len() {
+            let name = self.doc.character.purse.treasures[gem_idx].name.clone();
+            self.doc.edit(|c| c.purse.add_treasure(&name, delta, 0));
+            self.report(format!("{name} x{}", delta.max(0) + 1), cx);
+        }
+    }
+
+    /// space on a coin row breaks one coin down a step (the coinage
+    /// ritual); on a gem add row, opens the gem prompt.
+    fn purse_activate(&mut self, cx: &mut Context<Self>) {
+        if let Some(coin) = self.purse_coin_at(self.sel) {
+            let res = self.doc.try_edit(|c| c.purse.break_down(coin));
+            match res {
+                Ok(()) => self.report(
+                    format!("{} -> {}", coin.label(), self.doc.character.purse.display()),
+                    cx,
+                ),
+                Err(e) => self.report(e.to_string(), cx),
+            }
+            return;
+        }
+        if self.sel == self.purse_rows() - 1 {
+            self.field = Some((FieldTarget::NewGem, Field::new("")));
+            self.report("gem / art object — 'name 50gp' (qty xN, value in gp/sp/cp)", cx);
+        }
+    }
+
+    fn consolidate_purse(&mut self, cx: &mut Context<Self>) {
+        let moved = self.doc.edit_return(|c| c.purse.consolidate_all());
+        if moved > 0 {
+            self.report(
+                format!("consolidated — {}", self.doc.character.purse.display()),
+                cx,
+            );
+        } else {
+            self.report("nothing to consolidate", cx);
+        }
+    }
+
+    fn sell_gem(&mut self, cx: &mut Context<Self>) {
+        let gem_idx = self.sel.saturating_sub(Self::COIN_ROWS);
+        if gem_idx >= self.doc.character.purse.treasures.len() {
+            self.report("s sells a gem / art object row", cx);
+            return;
+        }
+        let sold = self.doc.edit_return(|c| c.purse.sell_treasure(gem_idx));
+        match sold {
+            Some(cp) => self.report(
+                format!("sold for {} — {}", cp as f64 / 100.0, self.doc.character.purse.display()),
+                cx,
+            ),
+            None => self.report("nothing to sell", cx),
+        }
+        if self.sel >= self.purse_rows() {
+            self.sel = self.purse_rows().saturating_sub(1);
+        }
+    }
+
+    fn delete_gem(&mut self, cx: &mut Context<Self>) {
+        let gem_idx = self.sel.saturating_sub(Self::COIN_ROWS);
+        if gem_idx >= self.doc.character.purse.treasures.len() {
+            self.report("D deletes gem / art object rows (twice)", cx);
+            return;
+        }
+        if self.armed_delete != Some(self.sel) {
+            self.armed_delete = Some(self.sel);
+            self.report("D again to delete the gem", cx);
+            return;
+        }
+        self.armed_delete = None;
+        let name = self.doc.character.purse.treasures[gem_idx].name.clone();
+        self.doc.edit(|c| {
+            c.purse.treasures.remove(gem_idx);
+            c.purse.push_ledger(0, &format!("Removed {name}"));
+        });
+        self.report(format!("{name} removed (ctrl-z to undo)"), cx);
+        if self.sel >= self.purse_rows() {
+            self.sel = self.purse_rows().saturating_sub(1);
+        }
+    }
+
+    /// Parse purse shorthand: bare number = the selected coin (or gp
+    /// off the add row); '15g 5s', '2p 4g', '30cp' = explicit coins;
+    /// a ';note' tail rides the ledger.
+    fn parse_purse_amount(text: &str, default: blackletter_types::sheet::purse::Coin) -> Option<i64> {
+        use blackletter_types::sheet::purse::Coin;
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        if let Ok(n) = text.parse::<i64>() {
+            return (n >= 0).then_some(n * default.cp_value());
+        }
+        let mut total = 0i64;
+        let mut seen = false;
+        for tok in text.split_whitespace() {
+            let (num, coin) = match tok.chars().last() {
+                Some('p') => (&tok[..tok.len() - 1], Coin::Pp),
+                Some('g') => (&tok[..tok.len() - 1], Coin::Gp),
+                Some('e') => (&tok[..tok.len() - 1], Coin::Ep),
+                Some('s') => (&tok[..tok.len() - 1], Coin::Sp),
+                Some('c') => (&tok[..tok.len() - 1], Coin::Cp),
+                _ => return None,
+            };
+            let n: i64 = num.parse().ok()?;
+            total += n * coin.cp_value();
+            seen = true;
+        }
+        seen.then_some(total)
+    }
+
+    fn purse_note(text: &str) -> (&str, &str) {
+        match text.split_once(';') {
+            Some((amount, note)) => (amount.trim(), note.trim()),
+            None => (text, ""),
+        }
+    }
+
     fn inventory_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut rows: Vec<_> = Vec::new();
         for (i, (name, qty, equipped)) in self.item_rows().into_iter().enumerate() {
@@ -3911,8 +4424,8 @@ impl SheetView {
                 div()
                     .text_sm()
                     .child(format!(
-                        "gold {}   items {}",
-                        self.doc.character.gold,
+                        "purse {}   items {}",
+                        self.doc.character.purse.display(),
                         self.item_rows().len()
                     ))
                     .into_any_element(),
@@ -5183,6 +5696,14 @@ impl SheetView {
     /// spells, items), open the SRD picker on add rows, and open the
     /// class-detail popup on the Basic tab.
     fn on_expand_row(&mut self, _: &ExpandRow, window: &mut Window, cx: &mut Context<Self>) {
+        if self.section == Section::Purse
+            && let Some(coin) = self.purse_coin_at(self.sel)
+        {
+            self.field = Some((FieldTarget::PurseSet, Field::new("")));
+            self.report(format!("exact {} count — enter applies", coin.label()), cx);
+            cx.notify();
+            return;
+        }
         if self.picker.is_some()
             || self.levelup.is_some()
             || self.form.is_some()
@@ -5415,8 +5936,13 @@ impl SheetView {
             cx.notify();
             return;
         }
+        if self.section == Section::Purse {
+            self.delete_gem(cx);
+            cx.notify();
+            return;
+        }
         if self.section != Section::Features {
-            self.report("D removes entries on the Spells and Features tabs", cx);
+            self.report("D removes entries on the Spells, Purse, and Features tabs", cx);
             return;
         }
         let grants = self.grant_rows().len();
@@ -5579,6 +6105,10 @@ impl SheetView {
                 "space equip/add  +/- quantity (to 0 removes)  enter read\n\
                  / add item (SRD)  n custom item  w look up in wiki"
             }
+            Section::Purse => {
+                "a add coins  x spend (smart change)  c consolidate  s sell gem\n\
+                 space break one coin down  +/- nudge  enter set exact  n add gem  D delete gem (twice)"
+            }
             Section::Companions => {
                 "space summon/dismiss or cast  +/- wound or heal  m/M horde +1/-1\n\
                  t/T cycle spirit type or essence  g/G change form  u/z meter charge  enter read  w wiki"
@@ -5658,7 +6188,7 @@ impl SheetView {
                         Some(v) => format!("  (pinned at {v})"),
                         None => "  (derived)".to_string(),
                     },
-                    4 => format!("  (gold {})", c.gold),
+                    4 => format!("  (gp {})", c.purse.gp),
                     5 => format!("  (level {})", c.exhaustion),
                     8 => {
                         let rem: i64 = c
@@ -7232,7 +7762,7 @@ mod tests {
     #[gpui::test]
     fn wiki_preview_shows_the_item_delta_without_touching_the_sheet(cx: &mut TestAppContext) {
         let (window, root) = open_sheet_with(cx, Some(test_corpus()));
-        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ] ] ] w");
+        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ] ] ] ] w");
         cx.run_until_parked();
         let wiki = cx
             .read(|cx| root.read(cx).wiki().cloned())
@@ -7258,7 +7788,7 @@ mod tests {
     fn wiki_f2_adds_the_entry_to_the_sheet(cx: &mut TestAppContext) {
         let (window, root) = open_sheet_with(cx, Some(test_corpus()));
         // Reach the wiki through the sheet-side jump (Conditions row).
-        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ] ] ] w");
+        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ] ] ] ] w");
         cx.run_until_parked();
         let wiki = cx
             .read(|cx| root.read(cx).wiki().cloned())
@@ -7305,7 +7835,7 @@ mod tests {
         cx.simulate_keystrokes(window.into(), "ctrl-1");
         cx.run_until_parked();
         // Walk to Conditions; the first row is the SRD Blinded condition.
-        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ] ] ]");
+        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ] ] ] ]");
         cx.run_until_parked();
         cx.simulate_keystrokes(window.into(), "w");
         cx.run_until_parked();
@@ -7428,6 +7958,88 @@ mod tests {
             assert_eq!(c.meters.meters["spell_slot_1"].spent, 0, "L1 restored");
             assert_eq!(c.meters.meters["spell_slot_2"].spent, 1, "L2 untouched");
         });
+    }
+
+    #[gpui::test]
+    fn purse_spend_breaks_a_coin_with_smart_change(cx: &mut TestAppContext) {
+        use blackletter_types::sheet::purse::Purse;
+        let (window, root) = open_sheet(cx);
+        let view = sheet(cx, &root);
+        view.update(cx, |v, _| v.doc.edit(|c| c.purse = Purse::from_gold(1)));
+        // Walk to the Purse tab (Basic..Purse = 6 gates).
+        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ]");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).section), Section::Purse);
+        // Spend 1 sp (10 cp): the gp breaks, change comes back in
+        // silver (the user's smart-change ruling).
+        cx.simulate_keystrokes(window.into(), "x 1s enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let p = &view.read(cx).doc().character.purse;
+            assert_eq!(p.gp, 0);
+            assert_eq!(p.sp, 9, "smart change: 9 sp, not 90 cp");
+            assert_eq!(p.ledger.last().unwrap().note, "Spent");
+        });
+        // Spend more than the purse holds: refused, nothing moves.
+        cx.simulate_keystrokes(window.into(), "x 5g enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let p = &view.read(cx).doc().character.purse;
+            assert_eq!(p.sp, 9, "a refused payment pays nothing");
+        });
+    }
+
+    #[gpui::test]
+    fn purse_break_consolidate_and_gem_sale(cx: &mut TestAppContext) {
+        use blackletter_types::sheet::purse::{Coin, Purse};
+        let (window, root) = open_sheet(cx);
+        let view = sheet(cx, &root);
+        view.update(cx, |v, _| {
+            v.doc.edit(|c| {
+                c.purse = Purse {
+                    gp: 2,
+                    sp: 145,
+                    ..Default::default()
+                };
+                c.purse.add_treasure("Bloodstone", 2, 50 * 100);
+            });
+        });
+        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ]");
+        cx.run_until_parked();
+        // Row 3 = sp: space breaks one silver into ten copper.
+        cx.simulate_keystrokes(window.into(), "j j j space");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let p = &view.read(cx).doc().character.purse;
+            assert_eq!(p.sp, 144);
+            assert_eq!(p.cp, 10, "one sp broke into ten cp");
+        });
+        // c consolidates every full stack.
+        cx.simulate_keystrokes(window.into(), "c");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let p = &view.read(cx).doc().character.purse;
+            // Full cascade: 10 cp -> 1 sp; 145 sp -> 14 gp + 5 sp;
+            // 16 gp -> 1 pp + 6 gp. Breaking never changed the value.
+            assert_eq!(p.pp, 1);
+            assert_eq!(p.gp, 6);
+            assert_eq!(p.sp, 5);
+            assert_eq!(p.cp, 0);
+            assert_eq!(p.total_cp(), 2 * 100 + 145 * 10, "value preserved");
+        });
+        // Walk to the Bloodstone row (5 coins + header row index 5 is
+        // the first gem) and sell one with s.
+        cx.simulate_keystrokes(window.into(), "j j");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "s");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let p = &view.read(cx).doc().character.purse;
+            assert_eq!(p.treasures.len(), 1);
+            assert_eq!(p.gp, 56, "50 gp credited onto the 6 gp held");
+            assert_eq!(p.ledger.last().unwrap().note, "Sold 1x Bloodstone");
+        });
+        let _ = Coin::Gp;
     }
 
     #[gpui::test]
@@ -7628,7 +8240,7 @@ mod tests {
     fn conditions_add_tick_and_remove(cx: &mut TestAppContext) {
         let (window, root) = open_sheet(cx);
         let view = sheet(cx, &root);
-        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ] ] ]"); // Conditions
+        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ] ] ] ]"); // Conditions
         cx.run_until_parked();
         assert_eq!(cx.read(|cx| view.read(cx).section()), Section::Conditions);
         // Row 0 is Blinded in the picker: apply it, then set a 2-round timer.
@@ -8180,7 +8792,7 @@ mod tests {
                 });
             });
         });
-        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ] ]"); // Features
+        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ] ] ]"); // Features
         cx.run_until_parked();
         // Row 0 = Test Charge: space spends one charge.
         cx.simulate_keystrokes(window.into(), "space");
@@ -8338,7 +8950,7 @@ mod tests {
     fn conditions_fold_out_their_descriptions(cx: &mut TestAppContext) {
         let (window, root) = open_sheet_with(cx, Some(test_corpus()));
         let view = sheet(cx, &root);
-        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ] ] ]"); // Conditions
+        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ] ] ] ]"); // Conditions
         cx.run_until_parked();
         // Applying a condition stores the SRD text on it (fold-out source).
         cx.simulate_keystrokes(window.into(), "space");

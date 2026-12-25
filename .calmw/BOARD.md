@@ -79,6 +79,13 @@ gui open foot
 - [ ] No — only links/breadcrumbs/pins/w-jumps count as jumps; row clicks stay browsing
 **Response:** Yes — row clicks are entry visits; push them (dedup keeps repeats cheap)
 <!-- /calmw:form -->
+<!-- calmw:form id="purse-payment-model-when-you-buy-a-1-sp" status="answered" anchor="04e1dac" created="1798173485" reversible="true" -->
+### Purse payment model: when you buy a 1 sp club holding exactly one gp, what happens?
+- [ ] Strict: break the gp, leave 90 cp change (coins are physical; convert manually to tidy up)
+- [ ] Smart: break the gp, leave 9 sp (auto-change into the largest coins that fit)
+- [ ] Ledger: track only total cp, display canonically (simplest, but loses 'what's actually in my pouch')
+**Response:** Smart: break the gp, leave 9 sp (auto-change into the largest coins that fit)
+<!-- /calmw:form -->
 <!-- /calmw:section:forms -->
 
 <!-- calmw:section:tests -->

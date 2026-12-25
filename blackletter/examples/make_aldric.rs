@@ -183,7 +183,7 @@ fn main() {
         inv.0.insert(it.name.clone(), it);
     }
     c.inventory = inv;
-    c.gold = 76;
+    c.purse.gp = 76;
 
     c.lore = Lore {
         backstory: "Dreamed of being the greatest wizard; enrolled at Amberglade Academy at nine. Mother Anabelle vanished in an Unknown Magical Phenomenon. Graduated with his friend Eli, who pressed a vial of the headmaster's blood on him. Travels Endara under the banner of House Underwood (wealthy, not noble), feuding with Carden Jirah of House Jirah.".into(),

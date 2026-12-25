@@ -52,10 +52,10 @@ pub fn dump(c: &Character) {
         format!("{}/{}", c.health.current, c.health.max)
     };
     println!(
-        "  HP {hp}  AC {}  speed {} ft  gold {}  XP {}",
+        "  HP {hp}  AC {}  speed {} ft  purse {}  XP {}",
         c.armor_class_total(),
         c.walking_speed.0,
-        c.gold,
+        c.purse.display(),
         c.xp,
     );
     if c.death_saves.failures > 0 || c.death_saves.successes > 0 || c.death_saves.stable {

@@ -169,7 +169,7 @@ fn race() {
     let race = c.race.unwrap();
     assert_eq!(race.name, "elf");
     assert_eq!(race.desc, "fey");
-    assert_eq!(c.gold, 25);
+    assert_eq!(c.purse.gp, 25);
 }
 
 #[test]

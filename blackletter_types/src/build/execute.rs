@@ -2463,7 +2463,7 @@ mod tests {
             }"#,
         );
         let c = execute_build(&test_corpus(), &s, None).expect("builds");
-        assert_eq!(c.gold, 15, "gold {}", c.gold);
+        assert_eq!(c.purse.gp, 15, "purse {}", c.purse.display());
         // Leather (11) + Dex 2 + shield 2; the bought armor wins over
         // the unarmored default.
         assert_eq!(c.armor_class_total(), 15, "ac {}", c.armor_class_total());
