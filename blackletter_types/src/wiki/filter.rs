@@ -42,7 +42,8 @@ pub struct FacetQuery {
     pub weapon_ranges: Vec<String>,
     pub armor_categories: Vec<String>,
     pub properties: Vec<String>,
-    pub max_cost_gp: Option<f64>,
+    /// Max cost, in copper pieces (the DSL parses unit suffixes).
+    pub max_cost_cp: Option<i64>,
     pub max_weight_lb: Option<f64>,
     pub min_ac: Option<i64>,
     // --- magic item ---
@@ -293,8 +294,8 @@ fn matches_parts(kind: WikiKind, hay: &str, facets: &FacetBag, f: &WikiFilter) -
             if !q.properties.is_empty() && !q.properties.iter().all(|p| it.properties.contains(p)) {
                 return false;
             }
-            if let Some(max) = q.max_cost_gp
-                && !it.cost_gp.is_some_and(|c| c <= max)
+            if let Some(max) = q.max_cost_cp
+                && !it.cost_cp.is_some_and(|c| c <= max)
             {
                 return false;
             }

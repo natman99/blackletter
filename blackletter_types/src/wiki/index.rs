@@ -230,7 +230,7 @@ impl<'a> WikiIndex<'a> {
                 weapon_range: e.weapon_range.as_deref().map(lower),
                 armor_category: e.armor_category.as_deref().map(lower),
                 properties: e.properties.iter().map(|p| p.index.clone()).collect(),
-                cost_gp: e.cost.as_ref().map(|c| c.quantity),
+                cost_cp: e.cost.as_ref().and_then(|c| c.to_cp()),
                 weight_lb: e.weight,
                 ac: e.armor_class.as_ref().map(|a| i64::from(a.base)),
                 damage_type: e

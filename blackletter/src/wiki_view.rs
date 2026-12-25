@@ -2951,8 +2951,18 @@ fn stat_strip(
         if let Some(ac) = &x.armor_category {
             out.push(("Type".into(), ac.clone()));
         }
-        if let Some(c) = x.cost_gp {
-            out.push(("Cost".into(), format!("{c} gp")));
+        if let Some(c) = x.cost_cp {
+            // Canonical coin rendering from exact copper: the largest
+            // denomination that divides the value evenly (the SRD's
+            // own unit for that row: 1 sp stays 1 sp, not 0.1 gp).
+            let label = blackletter_types::sheet::purse::Coin::DESC
+                .iter()
+                .find(|coin| c % coin.cp_value() == 0)
+                .map_or_else(
+                    || format!("{c} cp"),
+                    |coin| format!("{} {}", c / coin.cp_value(), coin.label()),
+                );
+            out.push(("Cost".into(), label));
         }
         if let Some(w) = x.weight_lb {
             out.push(("Weight".into(), format!("{w} lb")));

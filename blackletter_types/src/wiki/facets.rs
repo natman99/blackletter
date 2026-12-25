@@ -164,7 +164,10 @@ pub struct ItemFacets {
     pub weapon_range: Option<String>,
     pub armor_category: Option<String>,
     pub properties: Vec<String>,
-    pub cost_gp: Option<f64>,
+    /// Exact cost in copper pieces (the SRD prices items in gp, sp,
+    /// AND cp — storing the raw quantity lost the unit: a 1 cp torch
+    /// and a 1 gp longsword both read as 1).
+    pub cost_cp: Option<i64>,
     pub weight_lb: Option<f64>,
     pub ac: Option<i64>,
     pub damage_type: Option<String>,

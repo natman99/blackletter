@@ -197,7 +197,7 @@ pub fn parse_dsl(s: &str) -> Result<WikiFilter, DslError> {
             "wrange" => push_unique(&mut q.weapon_ranges, lower(val)),
             "armor" => push_unique(&mut q.armor_categories, lower(val)),
             "property" => push_unique(&mut q.properties, lower(val)),
-            "cost" => q.max_cost_gp = Some(parse_max(val)?),
+            "cost" => q.max_cost_cp = Some(parse_cost_cp(val)?),
             "weight" => q.max_weight_lb = Some(parse_max(val)?),
             "ac" => q.min_ac = Some(parse_min(val)?),
             "rarity" => push_unique(&mut q.rarities, lower(val)),
@@ -357,8 +357,14 @@ pub fn print_filter(f: &WikiFilter) -> String {
     for p in &q.properties {
         parts.push(format!("property:{p}"));
     }
-    if let Some(c) = q.max_cost_gp {
-        parts.push(format!("cost:<={}", trim_num(c)));
+    if let Some(c) = q.max_cost_cp {
+        // Mirror in gp when it divides evenly (the common case);
+        // otherwise show the exact copper bound.
+        if c % 100 == 0 {
+            parts.push(format!("cost:<={}", c / 100));
+        } else {
+            parts.push(format!("cost:<={c}cp"));
+        }
     }
     if let Some(w) = q.max_weight_lb {
         parts.push(format!("weight:<={}", trim_num(w)));
@@ -487,6 +493,37 @@ fn parse_cr_range(val: &str) -> Result<(f64, f64), DslError> {
     Ok((n, n))
 }
 
+/// `cost:<=25` (gp, the default unit), `cost:<=50sp`, `cost:<=500cp`,
+/// `cost:<=2pp` — parsed to exact copper. Bare numbers stay gp for
+/// backwards compatibility with existing queries.json saved queries.
+fn parse_cost_cp(val: &str) -> Result<i64, DslError> {
+    // strip_prefix, NOT trim_start_matches: the latter treats "<=" as
+    // a char set and eats leading digits ("<=50sp" -> "0sp").
+    let v = val.trim().strip_prefix("<=").unwrap_or(val.trim()).trim();
+    let (num, rate) = if let Some(n) = v.strip_suffix("pp") {
+        (n, 1000)
+    } else if let Some(n) = v.strip_suffix("gp") {
+        (n, 100)
+    } else if let Some(n) = v.strip_suffix("ep") {
+        (n, 50)
+    } else if let Some(n) = v.strip_suffix("sp") {
+        (n, 10)
+    } else if let Some(n) = v.strip_suffix("cp") {
+        (n, 1)
+    } else {
+        (v, 100)
+    };
+    let n: f64 = num
+        .trim()
+        .parse()
+        .map_err(|_| DslError::new(format!("`{val}` is not a cost (e.g. 25, 25gp, 250sp)")))?;
+    let cp10 = (n * 10.0).round() as i64 * rate;
+    if cp10 % 10 != 0 || cp10 < 0 {
+        return Err(DslError::new(format!("`{val}` is not a whole-coin cost")));
+    }
+    Ok(cp10 / 10)
+}
+
 fn parse_max(val: &str) -> Result<f64, DslError> {
     let v = val.trim().trim_start_matches("<=").trim();
     v.parse()
@@ -549,10 +586,14 @@ mod tests {
         assert_eq!(f.facets.levels, vec![1, 2, 3]);
         let f = parse_dsl("level:3").unwrap();
         assert_eq!(f.facets.levels, vec![3]);
-        let f = parse_dsl("cost:<=25 ac:>=15 speed:30").unwrap();
-        assert_eq!(f.facets.max_cost_gp, Some(25.0));
-        assert_eq!(f.facets.min_ac, Some(15));
-        assert_eq!(f.facets.min_speed, Some(30));
+        let f2 = parse_dsl("cost:<=25 ac:>=15 speed:30").unwrap();
+        assert_eq!(f2.facets.max_cost_cp, Some(2500));
+        let f = parse_dsl("cost:<=50sp").unwrap();
+        assert_eq!(f.facets.max_cost_cp, Some(500));
+        let f = parse_dsl("cost:<=2pp").unwrap();
+        assert_eq!(f.facets.max_cost_cp, Some(2000));
+        assert_eq!(f2.facets.min_ac, Some(15));
+        assert_eq!(f2.facets.min_speed, Some(30));
     }
 
     #[test]
