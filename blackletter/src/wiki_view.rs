@@ -62,7 +62,7 @@ actions!(
         WikiCompare,
         /// `d`: in compare mode, dim (or show) identical rows.
         WikiDiffOnly,
-        /// `b` / `shift-b`: chronological jump history.
+        /// `ctrl-o` / `ctrl-i`: walk the jump list (vim-style).
         WikiBack,
         WikiForward,
         /// `s`: save the current filter as a named smart query.
@@ -202,8 +202,8 @@ pub fn wiki_keys() -> Vec<KeyBinding> {
     kb.push(KeyBinding::new("shift-l", WikiSiblingNext, ctx));
     kb.push(KeyBinding::new("v", WikiCompare, ctx));
     kb.push(KeyBinding::new("d", WikiDiffOnly, ctx));
-    kb.push(KeyBinding::new("b", WikiBack, ctx));
-    kb.push(KeyBinding::new("shift-b", WikiForward, ctx));
+    kb.push(KeyBinding::new("ctrl-o", WikiBack, ctx));
+    kb.push(KeyBinding::new("ctrl-i", WikiForward, ctx));
     kb.push(KeyBinding::new("s", WikiSaveQuery, ctx));
     kb.push(KeyBinding::new("shift-s", WikiSpellList, ctx));
     kb.push(KeyBinding::new("escape", WikiEscape, ctx));
@@ -454,9 +454,12 @@ pub struct WikiView {
     /// Open sibling popover: the breadcrumb segment index whose ▾ menu
     /// is showing (at most one at a time).
     popover: Option<usize>,
-    /// Chronological jump history, separate from structural lineage:
-    /// `b`/`shift-b` walk it, jumps push onto it.
-    history: Vec<WikiRef>,
+    /// The vim-style jump list (`ctrl-o`/`ctrl-i`): chronological,
+    /// separate from structural lineage. Each mark carries the
+    /// subclass overlay that was showing, and a Sheet mark records
+    /// the sheet tab as a w-jump's origin so back/forward hop tabs.
+    /// Capped at 100; persisted to the session file.
+    history: Vec<JumpMark>,
     hist_pos: usize,
     /// Saved smart queries (`~/.config/blackletter/queries.json`), the
     /// rail's SAVED section; `s` saves the current filter.
@@ -470,6 +473,20 @@ pub struct WikiView {
     /// last good filter stays live while this shows.
     dsl_error: Option<String>,
 }
+
+/// One jump-list mark: a wiki entry (with the overlay that was
+/// showing on it) or the sheet tab.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum JumpMark {
+    Entry {
+        target: WikiRef,
+        overlay: Option<String>,
+    },
+    Sheet,
+}
+
+/// Jump-list cap (cheap either way; the session file stays small).
+const JUMP_CAP: usize = 100;
 
 /// One saved smart query: a name and the canonical DSL text it applies.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -883,6 +900,7 @@ impl WikiView {
                 p.tree_armed = None;
             }
             p.detail = d;
+            p.overlay = self.overlay.clone();
             cx.notify();
         });
     }
@@ -1319,10 +1337,33 @@ impl WikiView {
             self.sel = p;
             self.reveal();
         }
+        // The w-jump is a jump: push the mark so ctrl-o hops back to
+        // the sheet (the sheet side pushed the Sheet mark first).
+        let target = (id.kind, id.index.clone());
+        self.push_jump_mark(&target);
         self.sync_detail(cx);
         self.sync_bar(cx);
         cx.notify();
         true
+    }
+
+    /// Push one entry mark (with the current overlay) onto the jump
+    /// list, truncating the forward branch and capping at JUMP_CAP.
+    fn push_jump_mark(&mut self, target: &WikiRef) {
+        self.history.truncate(self.hist_pos + 1);
+        let mark = JumpMark::Entry {
+            target: target.clone(),
+            overlay: self.overlay.clone(),
+        };
+        if self.history.last() != Some(&mark) {
+            self.history.push(mark);
+        }
+        if self.history.len() > JUMP_CAP {
+            let drop = self.history.len() - JUMP_CAP;
+            self.history.drain(0..drop);
+            self.hist_pos = self.hist_pos.saturating_sub(drop);
+        }
+        self.hist_pos = self.history.len().saturating_sub(1);
     }
 
     /// A body `[[wikilink]]` is clickable when it resolves somewhere:
@@ -1448,7 +1489,7 @@ impl WikiView {
     }
 
     /// `v`: toggle comparison mode (needs at least two pins).
-    fn on_wiki_compare(&mut self, _: &WikiCompare, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_wiki_compare(&mut self, _: &WikiCompare, window: &mut Window, cx: &mut Context<Self>) {
         if !self.compare && self.pinned.len() < 2 {
             self.status = Some("compare needs two pins (p on two entries first)".into());
             cx.notify();
@@ -1456,6 +1497,11 @@ impl WikiView {
         }
         self.compare = !self.compare;
         self.popover = None;
+        // The matrix lives in the cached detail panel: a notify alone
+        // leaves the cached subtree painted until the next input
+        // event. window.refresh() ignores caching (the theme path
+        // uses the same hammer).
+        window.refresh();
         cx.notify();
     }
 
@@ -1489,22 +1535,30 @@ impl WikiView {
     fn on_overlay_pick(&mut self, ev: &OverlayPick, _window: &mut Window, cx: &mut Context<Self>) {
         let same = ev.0.is_some() && ev.0 == self.overlay;
         self.overlay = if same { None } else { ev.0.clone() };
+        // The current mark remembers the overlay: ctrl-o back to this
+        // class later restores the same subclass preview.
+        if let Some(JumpMark::Entry { overlay, .. }) = self.history.get_mut(self.hist_pos) {
+            *overlay = self.overlay.clone();
+        }
         self.sync_detail(cx);
         cx.notify();
     }
 
     /// `d`: in compare mode, dim identical rows.
-    fn on_wiki_diff_only(&mut self, _: &WikiDiffOnly, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_wiki_diff_only(&mut self, _: &WikiDiffOnly, window: &mut Window, cx: &mut Context<Self>) {
         if !self.compare {
             return;
         }
         self.diff_only = !self.diff_only;
+        // Cached-panel repaint, as in on_wiki_compare.
+        window.refresh();
         cx.notify();
     }
 
-    /// `b`/`shift-b`: chronological jump history, kept separate from
+    /// `ctrl-o`/`ctrl-i`: walk the jump list, kept separate from
     /// structural lineage so a w-jump from the sheet still steps back.
-    fn history_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+    /// An Entry mark restores its overlay; a Sheet mark hops tabs.
+    fn history_step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         if self.history.is_empty() {
             return;
         }
@@ -1513,9 +1567,82 @@ impl WikiView {
             return;
         }
         self.hist_pos = next as usize;
-        let target = self.history[self.hist_pos].clone();
-        // jump() pushes history; suppress that for history steps.
-        self.jump_inner(&target, true, cx);
+        match self.history[self.hist_pos].clone() {
+            JumpMark::Entry { target, overlay } => {
+                // Resume the exact view: the overlay that was showing.
+                self.overlay = overlay;
+                // jump() pushes history; suppress that for history steps.
+                self.jump_inner(&target, true, cx);
+            }
+            JumpMark::Sheet => {
+                // Hop to the sheet tab. Deferred: the wiki must not
+                // update root mid-update (the w-jump path put root on
+                // the stack once already). active_window() is focus-
+                // based and None in headless tests, so scan the window
+                // list for the RootView window — the sheet's w-jump
+                // uses the same route.
+                let _ = window;
+                cx.defer(|cx| {
+                    if let Some(win) = cx
+                        .windows()
+                        .into_iter()
+                        .find_map(|w| w.downcast::<crate::root::RootView>())
+                    {
+                        let _ = win.update(cx, |root, window, cx| {
+                            root.set_mode(crate::root::Mode::Sheet, window, cx);
+                        });
+                    }
+                });
+                cx.notify();
+            }
+        }
+    }
+
+    /// The sheet side of the w-jump: record the sheet tab as the
+    /// origin mark before the entry push, so `ctrl-o` hops back.
+    pub(crate) fn push_sheet_mark(&mut self) {
+        self.history.truncate(self.hist_pos + 1);
+        if self.history.last() != Some(&JumpMark::Sheet) {
+            self.history.push(JumpMark::Sheet);
+        }
+        if self.history.len() > JUMP_CAP {
+            let drop = self.history.len() - JUMP_CAP;
+            self.history.drain(0..drop);
+            self.hist_pos = self.hist_pos.saturating_sub(drop);
+        }
+        self.hist_pos = self.history.len().saturating_sub(1);
+    }
+
+    /// The jump list in session-file shape: (kind label, index);
+    /// kind "" marks the sheet tab.
+    #[must_use]
+    pub(crate) fn jump_marks_for_session(&self) -> Vec<(String, String)> {
+        self.history
+            .iter()
+            .map(|m| match m {
+                JumpMark::Entry { target, .. } => (target.0.label().to_string(), target.1.clone()),
+                JumpMark::Sheet => (String::new(), String::new()),
+            })
+            .collect()
+    }
+
+    /// Restore a persisted jump list (session load); unresolvable
+    /// kinds are dropped rather than poisoning the list.
+    pub(crate) fn load_jumps(&mut self, marks: &[(String, String)]) {
+        self.history = marks
+            .iter()
+            .filter_map(|(k, idx)| {
+                if k.is_empty() {
+                    return Some(JumpMark::Sheet);
+                }
+                let kind = WikiKind::from_key(k)?;
+                Some(JumpMark::Entry {
+                    target: (kind, idx.clone()),
+                    overlay: None,
+                })
+            })
+            .collect();
+        self.hist_pos = self.history.len().saturating_sub(1);
     }
 
     /// `s`: save the current filter as a named smart query. The name
@@ -1783,12 +1910,7 @@ impl WikiView {
             self.reveal();
         }
         if !from_history {
-            // Truncate any forward branch, then push.
-            self.history.truncate(self.hist_pos + 1);
-            if self.history.last() != Some(target) {
-                self.history.push(target.clone());
-            }
-            self.hist_pos = self.history.len().saturating_sub(1);
+            self.push_jump_mark(target);
         }
         self.popover = None;
         self.sync_detail(cx);
@@ -3448,11 +3570,11 @@ impl Render for WikiView {
             .on_action(cx.listener(|this, _: &WikiSiblingNext, _window, cx| {
                 this.step_sibling(1, cx);
             }))
-            .on_action(cx.listener(|this, _: &WikiBack, _window, cx| {
-                this.history_step(-1, cx);
+            .on_action(cx.listener(|this, _: &WikiBack, window, cx| {
+                this.history_step(-1, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &WikiForward, _window, cx| {
-                this.history_step(1, cx);
+            .on_action(cx.listener(|this, _: &WikiForward, window, cx| {
+                this.history_step(1, window, cx);
             }))
             .on_action(cx.listener(Self::on_save_query))
             .on_action(cx.listener(Self::on_escape))
@@ -3707,7 +3829,7 @@ impl Render for WikiView {
                             .text_xs()
                             .text_color(theme::subtext())
                             .child(format!("Compare ({pins_n}) [v]"))
-                            .on_click(cx.listener(|this, _, _window, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 if !this.compare && this.pinned.len() < 2 {
                                     this.status =
                                         Some("compare needs two pins (p first)".into());
@@ -3716,6 +3838,8 @@ impl Render for WikiView {
                                 }
                                 this.compare = !this.compare;
                                 this.popover = None;
+                                // Cached-panel repaint, as in on_wiki_compare.
+                                window.refresh();
                                 cx.notify();
                             })),
                     ),
@@ -4803,6 +4927,12 @@ impl Render for DetailPanel {
                             let tier_break = matches!(p.level, 5 | 11 | 17);
                             let sheet_here = d.sheet_level == p.level;
                             let mut row = div()
+                                // text_sm at the row: the numbers
+                                // inherited the 16px default while
+                                // features were 12px text_xs — meet
+                                // in the middle at 14px for every
+                                // cell.
+                                .text_sm()
                                 .flex()
                                 .items_center()
                                 .gap_2()
@@ -4813,7 +4943,10 @@ impl Render for DetailPanel {
                                     dd.border_t_1().border_color(theme::border())
                                 })
                                 .when(sheet_here, |dd| {
-                                    dd.border_l_2().border_color(theme::accent())
+                                    dd.border_l_2()
+                                        .border_b_2()
+                                        .border_color(theme::accent())
+                                        .bg(theme::tint(theme::accent(), 0.06))
                                 })
                                 .child(
                                     div()
@@ -5328,6 +5461,64 @@ mod tests {
             assert_eq!(v.field.text(), "fire", "esc leaves insert, keeps text");
             assert!(!v.insert, "esc drops to normal");
         });
+    }
+
+    #[gpui::test]
+    fn jump_list_resumes_the_overlay_and_walks_back(cx: &mut TestAppContext) {
+        let view = cx.add_window(|_window, cx| {
+            let library = cx.new(|_| Library::default());
+            WikiView::new(corpus(), library, None, None, None, cx)
+        });
+        cx.run_until_parked();
+        let _ = view.update(cx, |v, _window, cx| {
+            // Open the paladin class, pick an overlay, then click a
+            // ledger feature (jump to the feature row).
+            assert!(v.open_by_name(Some(WikiKind::Class), "paladin", cx));
+            v.on_overlay_pick(
+                &OverlayPick(Some("oath-of-devotion".to_string())),
+                _window,
+                cx,
+            );
+            assert!(v.open_by_name(Some(WikiKind::Feature), "lay-on-hands", cx));
+            // ctrl-o: back to the paladin WITH the overlay restored —
+            // the exact thing the user was looking at.
+            v.history_step(-1, _window, cx);
+            assert_eq!(
+                v.selected_entry(),
+                Some((WikiKind::Class, "paladin".to_string()))
+            );
+            assert_eq!(
+                v.overlay.as_deref(),
+                Some("oath-of-devotion"),
+                "back resumes the subclass preview"
+            );
+            // ctrl-i: forward to the feature again.
+            v.history_step(1, _window, cx);
+            assert_eq!(
+                v.selected_entry(),
+                Some((WikiKind::Feature, "lay-on-hands".to_string()))
+            );
+            // The list round-trips through the session shape.
+            let marks = v.jump_marks_for_session();
+            v.load_jumps(&marks);
+            assert_eq!(v.history, marks_to_marks(&marks));
+        });
+    }
+
+    fn marks_to_marks(marks: &[(String, String)]) -> Vec<JumpMark> {
+        marks
+            .iter()
+            .map(|(k, idx)| {
+                if k.is_empty() {
+                    JumpMark::Sheet
+                } else {
+                    JumpMark::Entry {
+                        target: (WikiKind::from_key(k).expect("kind"), idx.clone()),
+                        overlay: None,
+                    }
+                }
+            })
+            .collect()
     }
 
     #[gpui::test]

@@ -126,42 +126,67 @@ pub fn render(body: &str) -> Vec<Block> {
             continue;
         }
         // Pipe table: a header row (contains `|`) followed by a
-        // separator row. The table swallows following pipe rows until
-        // a blank or non-pipe line.
-        if t.contains('|')
-            && i + 1 < lines.len()
-            && is_table_sep(lines[i + 1].trim())
-        {
-            flush(&mut para, &mut blocks);
-            let headers = split_cells(t);
-            let aligns: Vec<Align> = split_cells(lines[i + 1].trim())
-                .iter()
-                .map(|c| {
-                    let l = c.starts_with(':');
-                    let r = c.ends_with(':');
-                    match (l, r) {
-                        (true, true) => Align::Center,
-                        (_, true) => Align::Right,
-                        _ => Align::Left,
+        // separator row. SRD `desc` paragraphs join with blank lines,
+        // which split the header from its separator and every row
+        // from the next — so one blank line is tolerated between
+        // header and separator, and blank lines between body rows
+        // keep the table open as long as the next non-blank line is
+        // another pipe row.
+        if t.contains('|') {
+            let sep_at = if i + 1 < lines.len() && is_table_sep(lines[i + 1].trim()) {
+                Some(i + 1)
+            } else if i + 2 < lines.len()
+                && lines[i + 1].trim().is_empty()
+                && is_table_sep(lines[i + 2].trim())
+            {
+                Some(i + 2)
+            } else {
+                None
+            };
+            if let Some(sp) = sep_at {
+                flush(&mut para, &mut blocks);
+                let headers = split_cells(t);
+                let aligns: Vec<Align> = split_cells(lines[sp].trim())
+                    .iter()
+                    .map(|c| {
+                        let l = c.starts_with(':');
+                        let r = c.ends_with(':');
+                        match (l, r) {
+                            (true, true) => Align::Center,
+                            (_, true) => Align::Right,
+                            _ => Align::Left,
+                        }
+                    })
+                    .collect();
+                let mut rows: Vec<Vec<Vec<Inline>>> = Vec::new();
+                i = sp + 1;
+                while i < lines.len() {
+                    let row = lines[i].trim();
+                    if row.is_empty() {
+                        // A blank line only ends the table when the
+                        // next non-blank line is not another row.
+                        if lines
+                            .get(i + 1)
+                            .is_some_and(|n| !n.trim().is_empty() && !n.trim().contains('|'))
+                        {
+                            break;
+                        }
+                        i += 1;
+                        continue;
                     }
-                })
-                .collect();
-            let mut rows: Vec<Vec<Vec<Inline>>> = Vec::new();
-            i += 2;
-            while i < lines.len() {
-                let row = lines[i].trim();
-                if row.is_empty() || !row.contains('|') {
-                    break;
+                    if !row.contains('|') {
+                        break;
+                    }
+                    rows.push(split_cells(row).into_iter().map(|c| inline(&c)).collect());
+                    i += 1;
                 }
-                rows.push(split_cells(row).into_iter().map(|c| inline(&c)).collect());
-                i += 1;
+                blocks.push(Block::Table {
+                    headers: headers.into_iter().map(|h| inline(&h)).collect(),
+                    aligns,
+                    rows,
+                });
+                continue;
             }
-            blocks.push(Block::Table {
-                headers: headers.into_iter().map(|h| inline(&h)).collect(),
-                aligns,
-                rows,
-            });
-            continue;
         }
         // Headings: `#`..`####` followed by a space (a bare `#5` stays
         // literal text).
@@ -443,6 +468,38 @@ mod tests {
         assert!(matches!(&blocks[0], Block::Paragraph { .. }));
         assert!(matches!(&blocks[1], Block::Table { rows, .. } if rows.len() == 1));
         assert!(matches!(&blocks[2], Block::Paragraph { runs } if runs[0].text == "after"));
+    }
+
+    #[test]
+    fn srd_paragraph_joined_table_parses() {
+        // SRD `desc` arrays join paragraphs with blank lines, which
+        // split the header from its separator and every row from the
+        // next (animate-objects, confusion). One blank between header
+        // and separator, and blanks between rows, must still parse.
+        let body = "##### Animated Object Statistics\n\n| Size | HP |\n\n|---|---|\n\n| Tiny | 20 |\n\n| Small | 25 |\n\nAn animated object is a construct.";
+        let blocks = render(body);
+        let heads: Vec<_> = blocks
+            .iter()
+            .filter(|b| matches!(b, Block::Heading { .. }))
+            .collect();
+        assert_eq!(heads.len(), 1, "heading still parses");
+        let table = blocks
+            .iter()
+            .find(|b| matches!(b, Block::Table { .. }))
+            .expect("the blank-line table parses");
+        match table {
+            Block::Table { rows, .. } => {
+                assert_eq!(rows.len(), 2, "both rows: {rows:?}");
+                assert_eq!(rows[0][0][0].text, "Tiny");
+                assert_eq!(rows[1][1][0].text, "25");
+            }
+            _ => unreachable!(),
+        }
+        let prose = blocks
+            .iter()
+            .find(|b| matches!(b, Block::Paragraph { runs } if runs[0].text.starts_with("An animated")))
+            .expect("prose after the table resumes");
+        let _ = prose;
     }
 
     #[test]

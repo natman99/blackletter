@@ -65,6 +65,10 @@ pub struct Session {
     pub theme: crate::theme::ThemeSetting,
     /// Last window size, restored on launch (position stays compositor-chosen).
     pub window_size: Option<(f32, f32)>,
+    /// The wiki's jump list (ctrl-o/ctrl-i), most-recent-last:
+    /// (kind label, index); kind "" marks the sheet tab. Capped at
+    /// 100 by the wiki. serde default keeps old files loading.
+    pub jumps: Vec<(String, String)>,
 }
 
 /// Where the session file lives. `None` when the platform has no config dir.
@@ -147,6 +151,7 @@ mod tests {
             mode: StoredMode::Dungeon,
             theme: crate::theme::ThemeSetting::Gold,
             window_size: Some((1200., 800.)),
+            jumps: vec![("spell".into(), "fire-bolt".into()), (String::new(), String::new())],
         };
         save(&path, &s).unwrap();
         assert_eq!(load(&path), s);

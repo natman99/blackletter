@@ -82,7 +82,7 @@ const WIKI_KEYS: &[(&str, &str)] = &[
     ("f", "facet drawer"),
     ("u", "parent (up one tier)"),
     ("shift-h/l", "sibling step"),
-    ("b/shift-b", "jump history"),
+    ("ctrl-o/i", "jump back/fwd"),
     ("v", "compare pins"),
     ("d", "diff only (in compare)"),
     ("p", "pin"),
@@ -531,7 +531,7 @@ impl RootView {
                         ("f", "filters"),
                         ("u", "parent"),
                         ("shift-h/l", "sibling"),
-                        ("b/shift-b", "history"),
+                        ("ctrl-o/i", "jump back/fwd"),
                         ("v", "compare"),
                         ("p", "pin"),
                         ("s", "save query"),
@@ -617,7 +617,7 @@ impl RootView {
     fn on_cycle_theme(&mut self, _: &CycleTheme, window: &mut Window, cx: &mut Context<Self>) {
         self.session.theme = self.session.theme.next();
         theme::set_theme(self.session.theme, window.appearance());
-        self.save_session();
+        self.save_session(cx);
         let resolved = match self.session.theme {
             crate::theme::ThemeSetting::System => {
                 format!(
@@ -647,7 +647,7 @@ impl RootView {
         self.session.mode = mode.into();
         let b = window.bounds();
         self.session.window_size = Some((f32::from(b.size.width), f32::from(b.size.height)));
-        self.save_session();
+        self.save_session(cx);
         // Focus the incoming view unconditionally (live bug 2026-11-29:
         // clicking the Sheet/Dungeon tab only focused a *newly built*
         // view, so switching back to an existing one left the keyboard
@@ -747,6 +747,10 @@ impl RootView {
             view
         });
         self.wiki = Some(view.clone());
+        // The jump list rides the session file: ctrl-o/ctrl-i survive
+        // a restart.
+        let jumps = self.session.jumps.clone();
+        view.update(cx, |v, _cx| v.load_jumps(&jumps));
         Some(view)
     }
 
@@ -804,7 +808,7 @@ impl RootView {
             self.session.sheets.retain(|p| *p != file);
             self.session.sheets.insert(0, file);
             self.session.sheets.truncate(8);
-            self.save_session();
+            self.save_session(cx);
         }
     }
 
@@ -901,7 +905,7 @@ impl RootView {
         }
         self.mode = Mode::Sheet;
         self.session.mode = StoredMode::Sheet;
-        self.save_session();
+        self.save_session(cx);
         let view = self.open_doc(doc, dir, cx);
         // Focus before releasing the wizard (see the cancel-branch note:
         // dropping the focused entity clears focus after the frame).
@@ -1344,7 +1348,7 @@ impl RootView {
         }
         let campaign = crate::campaign::Campaign { root: path.clone() };
         self.session.campaign = Some(path);
-        self.save_session();
+        self.save_session(cx);
         // The campaign may ship a `corpus/` pack: rebuild the effective
         // corpus (base + campaign layer) before the views come back. A
         // broken pack is reported but never blocks opening the campaign.
@@ -1381,7 +1385,7 @@ impl RootView {
         match crate::campaign::Campaign::create(path.clone()) {
             Ok(campaign) => {
                 self.session.campaign = Some(path);
-                self.save_session();
+                self.save_session(cx);
                 // A fresh campaign has no `corpus/` pack, but dropping
                 // any previous campaign's layer here keeps the
                 // effective corpus honest.
@@ -1392,7 +1396,12 @@ impl RootView {
         }
     }
 
-    fn save_session(&mut self) {
+    fn save_session(&mut self, cx: &mut Context<Self>) {
+        // The wiki's jump list is the live copy; fold it into the
+        // session before writing (no wiki = leave the stored list).
+        if let Some(wiki) = self.wiki.clone() {
+            self.session.jumps = wiki.read(cx).jump_marks_for_session();
+        }
         if let Some(path) = self.session_path.clone() {
             let _ = crate::session::save(&path, &self.session);
         }

@@ -499,6 +499,9 @@ impl SheetView {
         // RootView::render uses for note_sheet.
         let me = cx.entity().downgrade();
         cx.defer(move |cx| {
+            // The sheet tab becomes a jump-list mark BEFORE the entry
+            // push, so ctrl-o from the wiki hops back to the sheet.
+            wiki.update(cx, |view, _cx| view.push_sheet_mark());
             let found = wiki.update(cx, |view, cx| view.open_by_name(kind, &name, cx));
             if !found {
                 let _ = me.update(cx, |sheet, cx| {
