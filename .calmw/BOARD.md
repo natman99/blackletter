@@ -73,6 +73,12 @@ gui open foot
 - [ ] Defer Phase 4b entirely; move to the Phase 4 network transport next
 **Response:** Yes, add rusqlite to blackletter_cli (same version/feature as blackletter_server)
 <!-- /calmw:form -->
+<!-- calmw:form id="should-clicking-a-row-in-the-results-lis" status="answered" anchor="7d70c88" created="1798168324" reversible="true" -->
+### Should clicking a row in the results list push a jump-list mark? (j/k movement I'd keep unrecorded either way.)
+- [ ] Yes — row clicks are entry visits; push them (dedup keeps repeats cheap)
+- [ ] No — only links/breadcrumbs/pins/w-jumps count as jumps; row clicks stay browsing
+**Response:** Yes — row clicks are entry visits; push them (dedup keeps repeats cheap)
+<!-- /calmw:form -->
 <!-- /calmw:section:forms -->
 
 <!-- calmw:section:tests -->

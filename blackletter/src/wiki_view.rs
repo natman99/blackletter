@@ -3580,6 +3580,14 @@ impl Render for WikiView {
             .on_action(cx.listener(Self::on_escape))
             .on_action(cx.listener(|this, ev: &RowSelected, _window, cx| {
                 this.sel = ev.ix.min(this.hits.len().saturating_sub(1));
+                // A row click is an entry visit (user ruling): push
+                // the mark so ctrl-o walks back through click-browsed
+                // entries. Consecutive dedup keeps repeat clicks
+                // cheap; j/k movement stays unrecorded.
+                if let Some(&row_i) = this.hits.get(this.sel) {
+                    let row = this.index.row(row_i);
+                    this.push_jump_mark(&(row.id.kind, row.id.index.clone()));
+                }
                 this.sync_detail(cx);
                 cx.notify();
             }))
@@ -5519,6 +5527,40 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[gpui::test]
+    fn row_clicks_push_marks_and_dedup(cx: &mut TestAppContext) {
+        let view = cx.add_window(|_window, cx| {
+            let library = cx.new(|_| Library::default());
+            WikiView::new(corpus(), library, None, None, None, cx)
+        });
+        cx.run_until_parked();
+        let _ = view.update(cx, |v, window, cx| {
+            // The RowSelected handler's logic (the action dispatch
+            // itself needs focus plumbing headless tests don't have):
+            // select row 1 and push, as the click handler does.
+            let first = v.selected_entry();
+            // The entry the user was on before clicking (e.g. reached
+            // via a link) is already a mark.
+            if let Some((k, idx)) = &first {
+                v.push_jump_mark(&(*k, idx.clone()));
+            }
+            v.sel = 1;
+            let target = {
+                let row = v.index.row(v.hits[1]);
+                (row.id.kind, row.id.index.clone())
+            };
+            v.push_jump_mark(&target);
+            let second = v.selected_entry();
+            assert_ne!(first, second, "the click moved the selection");
+            // Repeat click: dedup collapses it.
+            v.push_jump_mark(&target);
+            assert_eq!(v.history.len(), 2, "repeat click does not double-record");
+            // ctrl-o walks back through the clicked entries.
+            v.history_step(-1, window, cx);
+            assert_eq!(v.selected_entry(), first, "ctrl-o returns to row 0");
+        });
     }
 
     #[gpui::test]
