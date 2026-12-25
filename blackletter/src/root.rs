@@ -62,7 +62,7 @@ const SHEET_KEYS: &[(&str, &str)] = &[
     ("n", "new custom"),
     ("s / shift-s", "short/long rest"),
     ("d/f", "damage/heal"),
-    ("z", "restore slot"),
+    ("z", "restore slot/charge/die"),
     ("a/v/c/x", "attack/save/check/damage roll"),
     ("u", "use charge"),
     ("shift-d", "delete grant"),

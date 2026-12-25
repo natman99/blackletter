@@ -5620,7 +5620,7 @@ impl SheetView {
                         div()
                             .text_xs()
                             .text_color(theme::dim())
-                            .child("a attack   v save   c check   x roll damage   d apply damage   f heal   z restore slot/charge   r death save   s/S rest"),
+                            .child("a attack   v save   c check   x roll damage   d apply damage   f heal   z restore slot/charge/die   r death save   s/S rest"),
                     )
                     .child(
                         div()
