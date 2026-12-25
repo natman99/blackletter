@@ -525,7 +525,9 @@ impl RootView {
                 if insert {
                     vec![("esc", "done"), ("enter", "commit")]
                 } else {
-                    vec![
+                    let compare =
+                        self.wiki.as_ref().is_some_and(|w| w.read(cx).compare_mode());
+                    let mut keys = vec![
                         ("i", "query"),
                         ("j/k", "move"),
                         ("f", "filters"),
@@ -533,13 +535,20 @@ impl RootView {
                         ("shift-h/l", "sibling"),
                         ("ctrl-o/i", "jump back/fwd"),
                         ("v", "compare"),
+                        // `d` only means something while the matrix is
+                        // up: the tray shows it only then.
                         ("p", "pin"),
                         ("s", "save query"),
                         ("shift-s", "spell list"),
                         ("f2", "add"),
                         ("r", "rule"),
                         ("[ ]", "kind"),
-                    ]
+                    ];
+                    if compare {
+                        // Insert after the compare entry it modifies.
+                        keys.insert(7, ("d", "diff"));
+                    }
+                    keys
                 }
             }
         }

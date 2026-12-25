@@ -946,6 +946,12 @@ impl WikiView {
         self.pin_selected(cx);
     }
 
+    /// Compare mode is open (drives the tray's `d diff` entry).
+    #[must_use]
+    pub fn compare_mode(&self) -> bool {
+        self.compare
+    }
+
     /// The entry the cursor sits on: kind + index. Public so callers
     /// (and tests across modules) can see where a jump landed.
     #[must_use]
@@ -1418,6 +1424,16 @@ impl WikiView {
             }
             None => self.pinned.push(id),
         }
+        // The "compare needs two pins" nag dies the moment the second
+        // pin lands — the Compare button's count badge says it live.
+        if self.pinned.len() >= 2
+            && self
+                .status
+                .as_deref()
+                .is_some_and(|st| st.starts_with("compare needs"))
+        {
+            self.status = None;
+        }
         self.sync_detail(cx);
         cx.notify();
     }
@@ -1497,6 +1513,14 @@ impl WikiView {
         }
         self.compare = !self.compare;
         self.popover = None;
+        if self.compare
+            && self
+                .status
+                .as_deref()
+                .is_some_and(|st| st.starts_with("compare needs"))
+        {
+            self.status = None;
+        }
         // The matrix lives in the cached detail panel: a notify alone
         // leaves the cached subtree painted until the next input
         // event. window.refresh() ignores caching (the theme path
@@ -3949,7 +3973,11 @@ impl Render for WikiView {
                                         .children(pin_tabs),
                                 )
                             })
-                            .when(!crumbs.is_empty(), |d| {
+                            // Compare mode hides the breadcrumb bar:
+                            // it tracks the list selection behind the
+                            // matrix, which the matrix has replaced;
+                            // the pin strip sits directly above it.
+                            .when(!crumbs.is_empty() && !compare_on, |d| {
                                 d.child(
                                     div()
                                         .flex()
@@ -4523,7 +4551,9 @@ impl DetailPanel {
             }
         }
         let cols = ds.len();
-        let col_w = px(220.);
+        // Entry columns share the pane equally (flex_1 + min_w_0):
+        // fixed 220px columns clipped long values with ellipses while
+        // the right third of the pane sat empty.
         let header = div()
             .flex()
             .gap_2()
@@ -4531,13 +4561,19 @@ impl DetailPanel {
             .py_1()
             .border_b_1()
             .border_color(theme::border())
-            .child(div().w(px(110.)).text_xs().text_color(theme::dim()).child("field"))
+            .child(
+                div()
+                    .w(px(110.))
+                    .text_xs()
+                    .text_color(theme::dim())
+                    .child("attribute"),
+            )
             .children(ds.iter().map(|d| {
                 div()
-                    .w(col_w)
+                    .flex_1()
+                    .min_w_0()
                     .text_xs()
                     .font_weight(gpui::FontWeight(600.0))
-                    .truncate()
                     .child(d.name.clone())
             }));
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -4569,11 +4605,11 @@ impl DetailPanel {
                     )
                     .children(vals.into_iter().map(|v| {
                         div()
-                            .w(col_w)
+                            .flex_1()
+                            .min_w_0()
                             .text_xs()
                             .font_family(crate::design::MONO)
                             .text_color(theme::text())
-                            .truncate()
                             .child(v)
                     }))
                     .into_any_element(),
@@ -4593,12 +4629,80 @@ impl DetailPanel {
                 .collect();
             row(key, vals, 10 + ki, &mut rows);
         }
-        row(
-            "summary",
-            ds.iter().map(|d| d.summary.clone()).collect(),
-            900,
-            &mut rows,
-        );
+        // Description / effect: the prose body (wrapped), not the
+        // clipped one-liner summary that repeats the rows above.
+        // Rendered through the inline markdown parser so **bold**
+        // subsection leads show as weight, not asterisks.
+        {
+            let bodies: Vec<String> = ds
+                .iter()
+                .map(|d| {
+                    if d.paragraphs.is_empty() {
+                        d.summary.clone()
+                    } else {
+                        d.paragraphs.join(" ")
+                    }
+                })
+                .collect();
+            let any_val = bodies.iter().any(|v| !v.is_empty());
+            if !(self.diff_only && !any_val) {
+                let all_same =
+                    bodies.iter().all(|v| *v == bodies[0]) && !bodies.iter().any(|v| v.is_empty());
+                let diverged = !all_same;
+                let dim = self.diff_only && !diverged;
+                rows.push(
+                    div()
+                        .id(("wiki-mx", 900usize))
+                        .flex()
+                        .gap_2()
+                        .px_2()
+                        .py_0p5()
+                        .border_b_1()
+                        .border_color(theme::border())
+                        .when(diverged, |d| d.border_l_2().border_color(theme::accent()))
+                        .when(dim, |d| d.opacity(0.45))
+                        .child(
+                            div()
+                                .w(px(110.))
+                                .text_xs()
+                                .text_color(theme::dim())
+                                .child("description"),
+                        )
+                        .children(bodies.into_iter().map(|v| {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(theme::text())
+                                .children(blackletter_types::wiki::markdown::inline(&v).into_iter().map(|run| {
+                                    div()
+                                        .when(run.bold, |d| d.font_weight(gpui::FontWeight(600.0)))
+                                        .when(run.italic, |d| d.italic())
+                                        .child(run.text)
+                                }))
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+        // Sheet delta: what adding each entry would do to the open
+        // character (only when a sheet is loaded).
+        if ds.iter().any(|d| d.on_sheet.is_some()) {
+            row(
+                "sheet delta",
+                ds.iter()
+                    .map(|d| {
+                        if d.delta.is_empty() {
+                            String::new()
+                        } else {
+                            d.delta.join("; ")
+                        }
+                    })
+                    .collect(),
+                901,
+                &mut rows,
+            );
+        }
         div()
             .size_full()
             .id("wiki-matrix")
