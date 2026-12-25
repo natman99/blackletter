@@ -314,6 +314,11 @@ pub struct SheetView {
     log_scroll: gpui::ScrollHandle,
     /// Meter name of the slot spent by the most recent cast (for `z`).
     last_cast_slot: Option<String>,
+    /// The last hit die spent: (class slot, HP healed). `z` on the
+    /// Combat hit-die row refunds the die and takes back the heal —
+    /// the tooltip promises z restores, and it now does (user bug
+    /// 2026-12-13).
+    last_hit_die: Option<(usize, i64)>,
     /// Meter name of the grant charge spent most recently (for `z` on
     /// the Features tab, mirroring last_cast_slot; user ask 2026-11-29).
     last_spent_charge: Option<String>,
@@ -355,6 +360,7 @@ impl SheetView {
             roll_log: Vec::new(),
             log_scroll: gpui::ScrollHandle::new(),
             last_cast_slot: None,
+            last_hit_die: None,
             last_spent_charge: None,
             blank: Field::new(""),
             scroll: gpui::ScrollHandle::new(),
@@ -398,6 +404,21 @@ impl SheetView {
     /// so they match by name across kinds.
     fn wiki_row_name(&self) -> Option<(Option<WikiKind>, String)> {
         match self.section {
+            // A Basic-tab class row names a class: w opens its wiki
+            // entry (user ask: class list -> wiki).
+            Section::Basic => self
+                .doc
+                .character
+                .classes
+                .classes
+                .get(self.class_sel)
+                .map(|cl| {
+                    let name = match &cl.class {
+                        blackletter_types::sheet::class::ClassType::Other(n) => n.clone(),
+                        c => format!("{c:?}"),
+                    };
+                    (Some(WikiKind::Class), name)
+                }),
             Section::Spells => self
                 .spell_rows()
                 .get(self.sel)
@@ -1401,6 +1422,27 @@ impl SheetView {
             cx.notify();
             return;
         }
+        // Combat, hit-die row (index 8): z refunds the last die spent
+        // — the die goes back and the heal it granted comes off. The
+        // tooltip has always promised this; it never worked (user bug
+        // 2026-12-13).
+        if self.section == Section::Combat && self.sel == 8 {
+            self.restore_hit_die(cx);
+            cx.notify();
+            return;
+        }
+        // Spells section: z restores one slot from the level section
+        // the cursor sits in, not whatever was cast last (user bug
+        // 2026-12-13). The cursor's spell row names a level; the
+        // slot meter for that level takes the refund.
+        if self.section == Section::Spells
+            && let Some((_, level)) = self.spell_rows().get(self.sel).cloned()
+            && level > 0
+        {
+            self.restore_slot_of_level(level, cx);
+            cx.notify();
+            return;
+        }
         let from_cast = self.last_cast_slot.is_some();
         let Some(name) = self
             .last_cast_slot
@@ -1446,6 +1488,85 @@ impl SheetView {
             Err(e) => self.report(e.to_string(), cx),
         }
         cx.notify();
+    }
+
+    /// z on the Combat hit-die row: refund the last die spent and
+    /// take back the HP it healed (clamped at 1 HP — a refund never
+    /// kills).
+    fn restore_hit_die(&mut self, cx: &mut Context<Self>) {
+        let Some((idx, healed)) = self.last_hit_die else {
+            self.report("no hit die spent to undo", cx);
+            return;
+        };
+        let res: Result<(), anyhow::Error> = self.doc.try_edit(|c| {
+            let cl = c
+                .classes
+                .classes
+                .get_mut(idx)
+                .ok_or_else(|| anyhow::anyhow!("class vanished"))?;
+            if cl.healing_die_remaining >= cl.max_healing_die {
+                anyhow::bail!("all hit dice already back");
+            }
+            cl.healing_die_remaining += 1;
+            c.health.current = (c.health.current - healed).max(1);
+            Ok(())
+        });
+        match res {
+            Ok(()) => {
+                self.last_hit_die = None;
+                let c = &self.doc.character;
+                self.report(
+                    format!(
+                        "hit die refunded ({}/{} left), heal undone — {} HP",
+                        c.classes.classes[idx].healing_die_remaining,
+                        c.classes.classes[idx].max_healing_die,
+                        c.health.current
+                    ),
+                    cx,
+                );
+            }
+            Err(e) => self.report(e.to_string(), cx),
+        }
+    }
+
+    /// z in the Spells section: restore one spent slot of the level
+    /// the cursor's row belongs to (spell_slot_L first, then
+    /// pact_slot_L — the same preference a cast drains).
+    fn restore_slot_of_level(&mut self, level: i64, cx: &mut Context<Self>) {
+        let name = ["spell_slot_", "pact_slot_"]
+            .iter()
+            .map(|p| format!("{p}{level}"))
+            .find(|n| {
+                self.doc
+                    .character
+                    .meters
+                    .meters
+                    .get(n)
+                    .is_some_and(|m| m.spent > 0)
+            });
+        let Some(name) = name else {
+            self.report(format!("no spent L{level} slot to restore"), cx);
+            return;
+        };
+        let res: Result<(), anyhow::Error> = self.doc.try_edit(|c| {
+            let m = c
+                .meters
+                .meters
+                .get_mut(&name)
+                .ok_or_else(|| anyhow::anyhow!("slot meter vanished"))?;
+            m.restore();
+            Ok(())
+        });
+        match res {
+            Ok(()) => {
+                let m = &self.doc.character.meters.meters[&name];
+                self.report(
+                    format!("{name} restored ({}/{} left)", m.slot_number - m.spent, m.slot_number),
+                    cx,
+                );
+            }
+            Err(e) => self.report(e.to_string(), cx),
+        }
     }
 
     fn on_cycle_damage_type(
@@ -1726,6 +1847,7 @@ impl SheetView {
         let healed = self.doc.edit_return(|c| c.spend_hit_die(idx, true));
         match healed {
             Some(amount) => {
+                self.last_hit_die = Some((idx, amount));
                 let c = &self.doc.character;
                 self.report(
                     format!(
@@ -2515,7 +2637,9 @@ impl SheetView {
                     self.report(format!("{name} already granted"), cx);
                     return;
                 }
-                self.doc.edit(|c| c.add_feature(feat));
+                self.doc.edit(|c| {
+                    c.add_feature(feat);
+                });
                 self.report(format!("added feature {name}"), cx);
             }
         }
@@ -6721,6 +6845,7 @@ mod tests {
                     subclass_feature_names: Vec::new(),
                     deltas: Vec::new(),
                     feat: None,
+                    superseded_features: Vec::new(),
                 });
         });
         // `M` with the FIRST class selected: refused, stack intact.
@@ -7161,10 +7286,24 @@ mod tests {
     #[gpui::test]
     fn w_jumps_the_wiki_to_the_row_entry(cx: &mut TestAppContext) {
         let (window, root) = open_sheet_with(cx, Some(test_corpus()));
-        // Basic rows have no wiki entity: status says so, mode stays Sheet.
+        // Basic class rows jump to the class's wiki entry (user ask:
+        // w on the class list opens it in the wiki).
         cx.simulate_keystrokes(window.into(), "w");
         cx.run_until_parked();
-        assert_eq!(cx.read(|cx| root.read(cx).mode()), Mode::Sheet);
+        assert_eq!(cx.read(|cx| root.read(cx).mode()), Mode::Wiki);
+        let wiki = cx
+            .read(|cx| root.read(cx).wiki().cloned())
+            .expect("wiki built");
+        cx.read(|cx| {
+            assert_eq!(
+                wiki.read(cx).selected_entry(),
+                Some((blackletter_types::wiki::WikiKind::Class, "fighter".into())),
+                "the sheet's class row opened its class entry"
+            );
+        });
+        // Back to the sheet for the Conditions leg.
+        cx.simulate_keystrokes(window.into(), "ctrl-1");
+        cx.run_until_parked();
         // Walk to Conditions; the first row is the SRD Blinded condition.
         cx.simulate_keystrokes(window.into(), "] ] ] ] ] ] ] ]");
         cx.run_until_parked();
@@ -7237,6 +7376,58 @@ mod tests {
         // A second z has nothing to undo but must not panic.
         cx.simulate_keystrokes(window.into(), "z");
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn z_in_spells_restores_the_cursors_level_slot(cx: &mut TestAppContext) {
+        use blackletter_types::sheet::meter::Meter;
+        use blackletter_types::sheet::spells::Spell;
+        let (window, root) = open_sheet(cx);
+        let view = sheet(cx, &root);
+        // A level-1 spell on the sheet, one spent L1 slot, and a
+        // remembered L2 meter: z on the L1 row must restore L1 (the
+        // cursor's section), not the remembered L2 (user bug
+        // 2026-12-13: z restored the LAST cast regardless of section).
+        view.update(cx, |v, _cx| {
+            v.doc.edit(|c| {
+                let sp = Spell {
+                    name: "Magic Missile".into(),
+                    level: 1,
+                    ..Default::default()
+                };
+                c.spells.spells.insert("Magic Missile".into(), sp);
+                c.meters.meters.insert(
+                    "spell_slot_1".into(),
+                    Meter {
+                        name: "spell_slot_1".into(),
+                        slot_number: 1,
+                        spent: 1,
+                        ..Default::default()
+                    },
+                );
+                c.meters.meters.insert(
+                    "spell_slot_2".into(),
+                    Meter {
+                        name: "spell_slot_2".into(),
+                        slot_number: 1,
+                        spent: 1,
+                        ..Default::default()
+                    },
+                );
+            });
+            v.last_cast_slot = Some("spell_slot_2".into());
+        });
+        // Walk to the Spells section (Basic..Spells = 4 gates).
+        cx.simulate_keystrokes(window.into(), "] ] ] ]");
+        cx.run_until_parked();
+        // Cursor on the first spell row (row 0 is the L1 spell).
+        cx.simulate_keystrokes(window.into(), "z");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let c = &view.read(cx).doc().character;
+            assert_eq!(c.meters.meters["spell_slot_1"].spent, 0, "L1 restored");
+            assert_eq!(c.meters.meters["spell_slot_2"].spent, 1, "L2 untouched");
+        });
     }
 
     #[gpui::test]
@@ -7374,6 +7565,18 @@ mod tests {
             0,
             "no dice left to spend"
         );
+        // z on the hit-die row refunds the last die and takes back the
+        // heal (user bug 2026-12-13: the tooltip promised this, it
+        // never worked).
+        let healed_hp = cx.read(|cx| view.read(cx).doc().character.health.current);
+        cx.simulate_keystrokes(window.into(), "z");
+        cx.run_until_parked();
+        let (hp2, dice2) = cx.read(|cx| {
+            let c = &view.read(cx).doc().character;
+            (c.health.current, c.classes.classes[0].healing_die_remaining)
+        });
+        assert_eq!(dice2, 1, "the die comes back");
+        assert!(hp2 < healed_hp, "the heal is taken back ({hp2} < {healed_hp})");
         // Row 9 = death save roll. While standing (HP > 0) the roll is
         // REFUSED (2026-11-29: the engine resets pips at HP > 0, which
         // looked like a flip-flopping counter), so pips stay at zero.

@@ -194,6 +194,7 @@ impl Character {
         self.health.current += hp_gain;
 
         let mut granted: Vec<String> = Vec::new();
+        let mut superseded_by_this_level: Vec<Feature> = Vec::new();
         for name in &plan.feature_names {
             let mut effects = plan
                 .feature_meters
@@ -211,12 +212,14 @@ impl Character {
             if self.has_grant(name) {
                 self.merge_feature_meters(name, &effects);
             } else {
-                self.add_feature(Feature { roll_triggers: Vec::new(),
+                let superseded = self.add_feature(Feature {
+                    roll_triggers: Vec::new(),
                     name: name.clone(),
                     source: Some(Source::Single("SRD (2014)".into())),
                     effects,
                 });
                 granted.push(name.clone());
+                superseded_by_this_level.extend(superseded);
             }
         }
         for (score, n) in asi {
@@ -232,6 +235,17 @@ impl Character {
         // not reconstructible from the level number). Re-record (not
         // append) keeps a re-applied level idempotent; the feat tag is
         // patched in by the caller that owns the corpus lookup.
+        // A re-applied level must not lose superseded features recorded
+        // by the entry it replaces (idempotent re-apply): carry the old
+        // entry's superseded list into the new one. Read it BEFORE the
+        // retain drops the old entry.
+        let carried: Vec<Feature> = self
+            .level_grants
+            .iter()
+            .find(|g| g.class_pos == class_pos && g.level == plan.new_level)
+            .into_iter()
+            .flat_map(|g| g.superseded_features.clone())
+            .collect();
         self.level_grants
             .retain(|g| !(g.class_pos == class_pos && g.level == plan.new_level));
         self.level_grants.push(LevelGrant {
@@ -243,6 +257,14 @@ impl Character {
             subclass_feature_names: Vec::new(),
             deltas: asi.to_vec(),
             feat: None,
+            superseded_features: {
+                let mut all = carried;
+                all.retain(|f| {
+                    !superseded_by_this_level.iter().any(|n| n.name == f.name)
+                });
+                all.extend(superseded_by_this_level);
+                all
+            },
         });
         // The sheet's derived numbers ride the new level: proficiency
         // bonus (off total level) and spell-slot tables (off caster
@@ -267,6 +289,7 @@ impl Character {
         level: i64,
     ) {
         let mut at_this_level: Vec<String> = Vec::new();
+        let mut at_this_level_superseded: Vec<Feature> = Vec::new();
         for row in corpus.levels_for(class_index, Some(subclass_index)) {
             if i64::from(row.level) > level {
                 continue;
@@ -286,13 +309,15 @@ impl Character {
                         self.merge_feature_meters(&f.name, &effects);
                         continue;
                     }
-                    self.add_feature(Feature { roll_triggers: Vec::new(),
+                    let superseded = self.add_feature(Feature {
+                        roll_triggers: Vec::new(),
                         name: f.name.clone(),
                         source: Some(Source::Single("SRD (2014)".into())),
                         effects,
                     });
                     if exact {
                         at_this_level.push(f.name.clone());
+                        at_this_level_superseded.extend(superseded);
                     }
                 }
             }
@@ -304,6 +329,7 @@ impl Character {
                 .find(|g| g.class_pos == class_pos && g.level == level)
         {
             g.subclass_feature_names.extend(at_this_level);
+            g.superseded_features.extend(at_this_level_superseded);
         }
     }
 
@@ -833,18 +859,30 @@ mod tests {
         let mut got: Vec<String> = c.features.inner.iter().map(|f| f.name.clone()).collect();
         got.sort();
         got.dedup();
-        // Every Levels.json fighter feature name is granted…
+        // Every Levels.json fighter feature name is granted — except
+        // tiered names a higher tier superseded ("Action Surge (1
+        // use)" is gone at 17, replaced by "(2 uses)"): expect the
+        // highest tier of each tiered base only.
         for name in &expected {
+            if let Some((base, tier)) = crate::sheet::feature_tier(name)
+                && expected.iter().any(|other| {
+                    crate::sheet::feature_tier(other)
+                        .is_some_and(|(b, t)| b == base && t > tier)
+                })
+            {
+                continue;
+            }
             assert!(got.contains(name), "missing grant: {name}");
         }
-        // …and the PHB anchors are all present.
+        // …and the PHB anchors are all present (Action Surge at its
+        // level-17 tier: the 1-use row was superseded).
         for anchor in [
             "Fighting Style",
             "Second Wind",
-            "Action Surge (1 use)",
+            "Action Surge (2 uses)",
             "Martial Archetype",
             "Extra Attack",
-            "Indomitable (1 use)",
+            "Indomitable (3 uses)",
             "Ability Score Improvement",
             // NB: PHB's Brave (9) and Tactical Awareness (13) are not in
             // the SRD's fighter rows — the corpus is a subset (plan risk
@@ -876,6 +914,97 @@ mod tests {
         assert_eq!(p4.asi_points, 2);
         let p5 = plan_level_up(&corpus, &ClassType::Fighter, 4, Some("champion"), 0).unwrap();
         assert_eq!(p5.asi_points, 0);
+    }
+
+    #[test]
+    fn scaling_dice_features_track_levels_bard_rogue() {
+        // Audit: how do scaling dice (bardic inspiration, sneak attack)
+        // appear on a leveled sheet? SRD 2014 models the inspiration die
+        // as separate per-tier features; sneak attack is one feature
+        // with prose-scaled dice.
+        let corpus = corpus();
+        let mut bard = Character::new(
+            "B".into(),
+            1,
+            crate::sheet::HitPoints::new(8),
+            ClassType::Bard,
+            AbilityScores::default(),
+        );
+        bard.classes.classes[0].set_class("bard");
+        // Realistic flow: level-1 features granted at creation (the
+        // sheet's new-class path does this), then level up to 5.
+        for f in corpus.level_features("bard", 1) {
+            if !bard.has_grant(&f.name) {
+                bard.add_feature(Feature {
+                    roll_triggers: Vec::new(),
+                    name: f.name.clone(),
+                    source: None,
+                    effects: Vec::new(),
+                });
+            }
+        }
+        for lvl in 2..=5 {
+            let plan = plan_level_up(&corpus, &ClassType::Bard, lvl - 1, Some(""), 0).unwrap();
+            bard.apply_level_up(0, &plan, plan.hp_fixed, &[], None);
+        }
+        let insp: Vec<_> = bard
+            .features
+            .inner
+            .iter()
+            .filter(|f| f.name.contains("Inspiration"))
+            .map(|f| f.name.clone())
+            .collect();
+        assert!(
+            insp.iter().any(|n| n.contains("d8")) && !insp.iter().any(|n| n.contains("d6")),
+            "level 5 shows the d8 tier, not the stale d6: {insp:?}"
+        );
+        // Level 5 -> 4: the ledger re-adds the superseded d6 tier.
+        bard.revoke_level_grants(0, 5);
+        bard.classes.classes[0].set_level(4);
+        let insp4: Vec<_> = bard
+            .features
+            .inner
+            .iter()
+            .filter(|f| f.name.contains("Inspiration"))
+            .map(|f| f.name.clone())
+            .collect();
+        assert!(
+            insp4.iter().any(|n| n.contains("d6")) && !insp4.iter().any(|n| n.contains("d8")),
+            "level-down restores the d6 tier: {insp4:?}"
+        );
+        let mut rogue = Character::new(
+            "R".into(),
+            1,
+            crate::sheet::HitPoints::new(8),
+            ClassType::Rogue,
+            AbilityScores::default(),
+        );
+        rogue.classes.classes[0].set_class("rogue");
+        for f in corpus.level_features("rogue", 1) {
+            if !rogue.has_grant(&f.name) {
+                rogue.add_feature(Feature {
+                    roll_triggers: Vec::new(),
+                    name: f.name.clone(),
+                    source: None,
+                    effects: Vec::new(),
+                });
+            }
+        }
+        for lvl in 2..=3 {
+            let plan = plan_level_up(&corpus, &ClassType::Rogue, lvl - 1, Some(""), 0).unwrap();
+            rogue.apply_level_up(0, &plan, plan.hp_fixed, &[], None);
+        }
+        let sneak: Vec<_> = rogue
+            .features
+            .inner
+            .iter()
+            .filter(|f| f.name.contains("Sneak"))
+            .map(|f| f.name.clone())
+            .collect();
+        assert!(
+            sneak.iter().any(|n| n == "Sneak Attack"),
+            "one Sneak Attack row (dice scale in prose): {sneak:?}"
+        );
     }
 
     #[test]

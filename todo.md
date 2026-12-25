@@ -28,3 +28,5 @@ gui: remove duplicated theme crate (merge to blackletter_theme)
 Global: fix monolithic files across the codebase
 
 vtt: side portrait bar: single click -> select, double click -> focus camera on target (not the same as DM focus call, same-viewport camera only)
+
+gui: add proper currency support 

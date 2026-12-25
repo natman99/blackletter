@@ -227,7 +227,7 @@ pub struct ExpandedSwap {
 /// Provenance for one class level entered. Keyed by `class_pos` (the
 /// slot in the class stack) because the same class can legitimately
 /// appear twice in a multiclass; `class_index` rides along for display.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
 pub struct LevelGrant {
@@ -247,6 +247,12 @@ pub struct LevelGrant {
     pub deltas: Vec<(Score, i64)>,
     /// Feat name when the ASI was taken as a feat instead.
     pub feat: Option<String>,
+    /// Features this level SUPERSEDED (a tiered grant replacing a
+    /// lower tier: Bardic Inspiration (d6) -> (d8) at 5th). Re-added
+    /// verbatim when this level is revoked, so a level-down never
+    /// strands the sheet without the resource.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub superseded_features: Vec<crate::feature::Feature>,
 }
 
 /// Split a tiered charge-meter name: `"X (4 uses)"` / `"X (2/rest)"`
@@ -262,6 +268,29 @@ fn meter_tier(name: &str) -> Option<(&str, u32)> {
         return None;
     }
     Some((&name[..open], num.parse().ok()?))
+}
+
+/// Tiered SRD feature names: "Bardic Inspiration (d8)",
+/// "Action Surge (1 use)", "Channel Divinity (2/rest)" ->
+/// ("Bardic Inspiration", 8) / ("Action Surge", 1) / ("Channel
+/// Divinity", 2). The SRD 2014 models scaling dice (bardic
+/// inspiration) and scaling use counts as SEPARATE per-tier
+/// features; the sheet keeps only the highest tier granted.
+/// Ordinal: die face for dice, the count otherwise.
+pub(crate) fn feature_tier(name: &str) -> Option<(String, u32)> {
+    if !name.ends_with(')') {
+        return None;
+    }
+    let open = name.rfind(" (")?;
+    let tail = &name[open + 2..name.len() - 1];
+    if let Some(die) = tail.strip_prefix('d')
+        && let Ok(face) = die.parse::<u32>()
+        && matches!(face, 4 | 6 | 8 | 10 | 12)
+    {
+        return Some((name[..open].to_string(), face));
+    }
+    let (base, ord) = meter_tier(name)?;
+    Some((base.to_string(), ord))
 }
 
 impl Character {
@@ -598,9 +627,37 @@ impl Character {
 
     /// Add a feature grant (its `Effect::Meter` grants materialize into
     /// live meters immediately).
-    pub fn add_feature(&mut self, feature: crate::feature::Feature) {
+    /// Add a feature. A TIERED name ("Bardic Inspiration (d8)")
+    /// supersedes lower tiers of the same base ("… (d6)"): the SRD
+    /// grants scaling dice and use counts as separate per-tier
+    /// features, and the sheet shows only the current tier. Returns
+    /// the superseded features so the caller's provenance ledger can
+    /// re-add them on a level-down.
+    pub fn add_feature(
+        &mut self,
+        feature: crate::feature::Feature,
+    ) -> Vec<crate::feature::Feature> {
+        let superseded = match feature_tier(&feature.name) {
+            Some((base, tier)) => {
+                let gone: Vec<_> = self
+                    .features
+                    .inner
+                    .iter()
+                    .filter(|f| {
+                        feature_tier(&f.name).is_some_and(|(b, t)| b == base && t < tier)
+                    })
+                    .cloned()
+                    .collect();
+                self.features.inner.retain(|f| {
+                    !(feature_tier(&f.name).is_some_and(|(b, t)| b == base && t < tier))
+                });
+                gone
+            }
+            None => Vec::new(),
+        };
         self.features.inner.push(feature);
         self.sync_grant_meters();
+        superseded
     }
     /// A re-granted feature name (the paladin class row grants a generic
     /// "Channel Divinity"; the oath row refines it with the metered pool)
@@ -669,6 +726,13 @@ impl Character {
         }
         if let Some(name) = &grant.feat {
             self.feats.retain(|f| &f.name != name);
+        }
+        // The tier this level replaced comes back: level 5 -> 4 puts
+        // "Bardic Inspiration (d6)" back on the sheet.
+        for f in grant.superseded_features.clone() {
+            if !self.features.inner.iter().any(|cur| cur.name == f.name) {
+                self.features.inner.push(f);
+            }
         }
         self.prune_grant_meters();
         self.sync_health_bonuses();
