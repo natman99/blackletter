@@ -4115,21 +4115,30 @@ impl Render for RailPanel {
                 );
             }
         }
+        // The section stacks vertically: the header is its own row
+        // and the queries lay out beneath it like every other rail
+        // row (the header div used to be a horizontal flex, which
+        // drew the queries straight across beside it).
         let saved_header = div()
-            .id("wiki-saved-header")
-            .cursor_pointer()
             .flex()
-            .items_center()
-            .gap_1()
-            .on_click(cx.listener(|this, _, _window, cx| {
-                this.saved_open = !this.saved_open;
-                cx.notify();
-            }))
-            .child(rail_header(format!(
-                "SAVED {} {}",
-                if self.saved_open { "▾" } else { "▸" },
-                self.saved.len()
-            )))
+            .flex_col()
+            .child(
+                div()
+                    .id("wiki-saved-header")
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.saved_open = !this.saved_open;
+                        cx.notify();
+                    }))
+                    .child(rail_header(format!(
+                        "SAVED {} {}",
+                        if self.saved_open { "▾" } else { "▸" },
+                        self.saved.len()
+                    ))),
+            )
             .when(!self.saved.is_empty(), |d| d.children(saved_rows));
         // CORPUS: rules kinds (SRD + packs).
         let buttons: Vec<_> = self
