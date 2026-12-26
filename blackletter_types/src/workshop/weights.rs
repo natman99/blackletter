@@ -111,15 +111,16 @@ pub struct BalanceWeights {
 impl Default for BalanceWeights {
     fn default() -> Self {
         Self {
-            // Fit to the DMG shape: 45hp/AC13 ~ CR 1, 200hp/AC17 ~ CR 7.
-            def_const: -12.75,
-            def_hp: 3.4,
-            def_ac: 0.25,
-            // 15dpr/+5 ~ CR 1, 60dpr/+10 ~ CR 7 (rough prior; the fit
-            // sharpens it).
-            off_const: -17.1,
-            off_dpr: 6.0,
-            off_attack: 0.3,
+            // The prior is in the fit's log space (each half predicts
+            // ln(CR + 0.25)); these approximate the DMG curve shape
+            // and the `monster calibrate` fit replaces them with the
+            // corpus's own numbers in `fitted.rs`.
+            def_const: -3.6,
+            def_hp: 0.88,
+            def_ac: 0.078,
+            off_const: -1.49,
+            off_dpr: 0.674,
+            off_attack: 0.16,
 
             tier_values: DEFAULT_TIER_VALUES,
             immunity_factor: 2.0,

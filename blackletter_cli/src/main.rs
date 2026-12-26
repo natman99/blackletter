@@ -474,7 +474,7 @@ fn main() -> anyhow::Result<()> {
                 let party = blackletter_types::workshop::PartySnapshot::from_characters(&chars);
                 let report = blackletter_types::workshop::evaluate_monster(
                     &spec,
-                    &blackletter_types::workshop::BalanceWeights::default(),
+                    &blackletter_types::workshop::fitted_weights(),
                     &party,
                 );
                 println!(
