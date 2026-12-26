@@ -22,3 +22,9 @@ pub mod wiki;
 // The types compile always (the wiki engine names them); only the
 // rusqlite loader and the SQLite fixture ride the `campaign` feature.
 pub mod campaign;
+
+// Monster Workshop: the GPUI-free editor model and balance evaluator
+// (monster-workshop-plan.md). Rides serde: MonsterSpec round-trips as
+// the editor document, and the SRD importer reads corpus rows.
+#[cfg(feature = "serde")]
+pub mod workshop;
