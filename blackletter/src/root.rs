@@ -137,6 +137,7 @@ pub enum WorkshopTab {
     Planner,
     Inspector,
     Staging,
+    Monsters,
 }
 
 pub struct RootView {
@@ -183,6 +184,7 @@ pub struct RootView {
     wizard: Option<Entity<crate::wizard::WizardView>>,
     workshop_tab: WorkshopTab,
     planner: Option<Entity<crate::planner_view::PlannerView>>,
+    monster_workshop: Option<Entity<crate::monster_workshop::MonsterWorkshopView>>,
     /// The character-switch picker (ctrl-p).
     picker: Option<Entity<crate::picker::Picker>>,
     /// Live OS-appearance follower (system theme); installed once the
@@ -226,6 +228,7 @@ impl RootView {
             wizard: None,
             workshop_tab: WorkshopTab::default(),
             planner: None,
+            monster_workshop: None,
             picker: None,
             _appearance_sub: None,
             help: false,
@@ -504,6 +507,17 @@ impl RootView {
                     ("shift-x", "unpin"),
                     ("[ ]", "sub-tabs"),
                 ],
+                (None, WorkshopTab::Monsters) => vec![
+                    ("1-4", "templates"),
+                    ("/", "clone from SRD"),
+                    ("enter", "edit row"),
+                    ("+/-", "bump"),
+                    ("t", "add trait"),
+                    ("a", "add action"),
+                    ("x", "delete row"),
+                    ("ctrl-s", "export"),
+                    ("[ ]", "sub-tabs"),
+                ],
                 (None, _) => vec![("ctrl-shift-n", "new character"), ("[ ]", "sub-tabs")],
             },
             Mode::Sheet => vec![
@@ -701,6 +715,8 @@ impl RootView {
                     window.focus(&view.read(cx).focus_handle(cx), cx);
                 } else if self.workshop_tab == WorkshopTab::Planner {
                     self.ensure_planner(window, cx);
+                } else if self.workshop_tab == WorkshopTab::Monsters {
+                    self.ensure_monster_workshop(window, cx);
                 } else {
                     window.focus(&self.focus_handle, cx);
                 }
@@ -1204,16 +1220,18 @@ impl RootView {
             WorkshopTab::Planner => 0,
             WorkshopTab::Inspector => 1,
             WorkshopTab::Staging => 2,
+            WorkshopTab::Monsters => 3,
         };
-        self.workshop_tab = match (idx + dir + 3) % 3 {
+        self.workshop_tab = match (idx + dir + 4) % 4 {
             0 => WorkshopTab::Planner,
             1 => WorkshopTab::Inspector,
-            _ => WorkshopTab::Staging,
+            2 => WorkshopTab::Staging,
+            _ => WorkshopTab::Monsters,
         };
-        if self.workshop_tab == WorkshopTab::Planner {
-            self.ensure_planner(window, cx);
-        } else {
-            window.focus(&self.focus_handle, cx);
+        match self.workshop_tab {
+            WorkshopTab::Planner => self.ensure_planner(window, cx),
+            WorkshopTab::Monsters => self.ensure_monster_workshop(window, cx),
+            _ => window.focus(&self.focus_handle, cx),
         }
         cx.notify();
     }
@@ -1251,6 +1269,47 @@ impl RootView {
 
     /// The Planner's commit: the branch character replaces the open
     /// sheet in one undo snapshot (ctrl-z on the sheet reverts).
+    /// Build (if needed) and focus the Monster Workshop. With a
+    /// campaign open it also carries the campaign root (export
+    /// target) and a party snapshot for the matchup rail.
+    pub fn ensure_monster_workshop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.monster_workshop.is_none() {
+            let Some(corpus) = self.corpus.clone() else {
+                window.focus(&self.focus_handle, cx);
+                return;
+            };
+            let view = cx.new(|cx| {
+                let mut v = crate::monster_workshop::MonsterWorkshopView::new(corpus, cx);
+                v.set_entity(cx.entity());
+                v
+            });
+            self.monster_workshop = Some(view.clone());
+        }
+        let view = self.monster_workshop.clone().expect("just built");
+        let root = self.session.campaign.clone();
+        let party: Vec<blackletter_types::sheet::Character> = root
+            .as_ref()
+            .map(|root| {
+                let campaign = crate::campaign::Campaign { root: root.clone() };
+                campaign
+                    .list_characters()
+                    .into_iter()
+                    .filter_map(|path| {
+                        crate::sheet_view::SheetDoc::load(&campaign.characters_dir().join(&path))
+                            .map(|doc| doc.character)
+                            .ok()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        view.update(cx, |v, cx| {
+            v.set_campaign_root(root);
+            v.set_party(blackletter_types::workshop::PartySnapshot::from_characters(&party), cx);
+        });
+        window.focus(&view.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+
     fn on_planner_commit(
         &mut self,
         c: blackletter_types::sheet::Character,
@@ -1459,10 +1518,10 @@ impl RootView {
                 .child(label)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.workshop_tab = tab;
-                    if tab == WorkshopTab::Planner {
-                        this.ensure_planner(window, cx);
-                    } else {
-                        window.focus(&this.focus_handle, cx);
+                    match tab {
+                        WorkshopTab::Planner => this.ensure_planner(window, cx),
+                        WorkshopTab::Monsters => this.ensure_monster_workshop(window, cx),
+                        _ => window.focus(&this.focus_handle, cx),
                     }
                     cx.notify();
                 }))
@@ -1475,6 +1534,7 @@ impl RootView {
             .child(row("Planner", WorkshopTab::Planner))
             .child(row("Inspector", WorkshopTab::Inspector))
             .child(row("Staging", WorkshopTab::Staging))
+            .child(row("Monsters", WorkshopTab::Monsters))
     }
 
     /// Underline tab (design-language.md §2): active = 2px bottom accent
@@ -1623,6 +1683,18 @@ impl Render for RootView {
                                             .child("Planner — needs the SRD corpus"),
                                     )
                                     .into_any_element(),
+                                (None, WorkshopTab::Monsters, _) => div()
+                                    .size_full()
+                                    .flex()
+                                    .flex_col()
+                                    .child(self.workshop_sub_bar(cx))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .child(self.monster_workshop.clone().expect("ensured on entry")),
+                                    )
+                                    .into_any_element(),
                                 (None, tab, _) => div()
                                     .size_full()
                                     .flex()
@@ -1642,6 +1714,7 @@ impl Render for RootView {
                                                 WorkshopTab::Staging => {
                                                     "Staging — what-ifs & prep loadouts (Phase 3)"
                                                 }
+                                                WorkshopTab::Monsters => unreachable!(),
                                                 WorkshopTab::Planner => unreachable!(),
                                             }),
                                     )
@@ -2250,6 +2323,7 @@ mod tests {
             cx.bind_keys(crate::form::form_keys());
             cx.bind_keys(crate::wizard::wizard_keys());
             cx.bind_keys(crate::planner_view::planner_keys());
+            cx.bind_keys(crate::monster_workshop::monster_workshop_keys());
             Autosave::init(cx);
         });
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en");
@@ -2296,6 +2370,13 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             root.read_with(cx, |r, _| r.workshop_tab()),
+            WorkshopTab::Monsters,
+            "] reaches the Monsters sub-tab"
+        );
+        cx.simulate_keystrokes(window.into(), "]");
+        cx.run_until_parked();
+        assert_eq!(
+            root.read_with(cx, |r, _| r.workshop_tab()),
             WorkshopTab::Planner,
             "] wraps back to the Planner"
         );
@@ -2303,7 +2384,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             root.read_with(cx, |r, _| r.workshop_tab()),
-            WorkshopTab::Staging,
+            WorkshopTab::Monsters,
             "[ walks backwards"
         );
     }
@@ -2325,6 +2406,7 @@ mod tests {
             cx.bind_keys(crate::form::form_keys());
             cx.bind_keys(crate::wizard::wizard_keys());
             cx.bind_keys(crate::planner_view::planner_keys());
+            cx.bind_keys(crate::monster_workshop::monster_workshop_keys());
             Autosave::init(cx);
         });
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../srd/2014/en");

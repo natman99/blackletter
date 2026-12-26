@@ -71,6 +71,34 @@ fn srd_trait_levers(name: &str) -> Option<Vec<TraitEffect>> {
     })
 }
 
+/// The Workshop's trait palette: every name the lever table knows,
+/// with its typed effects. The GUI's `+ add trait` picker lists
+/// exactly these, so anything the author can add the engine can price.
+#[must_use]
+pub fn known_traits() -> Vec<(&'static str, Vec<TraitEffect>)> {
+    const NAMES: [&str; 15] = [
+        "Pack Tactics",
+        "Reckless",
+        "Blood Frenzy",
+        "Pounce",
+        "Nimble Escape",
+        "Flyby",
+        "Shadow Stealth",
+        "Misty Escape",
+        "Magic Resistance",
+        "Legendary Resistance",
+        "Regeneration",
+        "Undead Fortitude",
+        "Parry",
+        "Death Burst",
+        "Spider Climb",
+    ];
+    NAMES
+        .into_iter()
+        .filter_map(|n| srd_trait_levers(n).map(|e| (n, e)))
+        .collect()
+}
+
 /// Condition-immunity references (`{"index": "stunned"}`) -> typed.
 fn condition_from_index(index: &str) -> ConditionKind {
     match index {

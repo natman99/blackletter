@@ -10,6 +10,7 @@ mod field;
 mod files;
 mod form;
 mod levelup_view;
+mod monster_workshop;
 mod picker;
 mod planner_view;
 mod root;
@@ -101,6 +102,7 @@ fn main() {
         cx.bind_keys(wizard::wizard_keys());
         cx.bind_keys(levelup_view::levelup_keys());
         cx.bind_keys(planner_view::planner_keys());
+        cx.bind_keys(monster_workshop::monster_workshop_keys());
         cx.bind_keys(class_view::class_keys());
         cx.bind_keys(asi_view::asi_keys());
         cx.bind_keys(wiki_view::wiki_keys());

@@ -1,0 +1,1707 @@
+//! Monster Workshop tab (monster-workshop-plan.md Phase 4): the
+//! three-pane Typeset Ledger from the mockup. Left rail: quick-start
+//! templates and `clone from SRD`. Center: the structured editor — a
+//! flat row list over the `MonsterSpec`, `j/k` cursor, `enter` edits
+//! the cursor row through the shared `Field`, `+/-` bump numeric
+//! rows, `t` adds a priced trait (picker over the lever table), `a`
+//! adds an action, `x` deletes the cursor row. Right rail: BALANCE
+//! TELEMETRY — the `BalanceReport` from the shared evaluator,
+//! re-computed on every edit (pure, ~microseconds, no executor).
+//!
+//! The view owns no balance math: it renders whatever
+//! `blackletter_types::workshop::evaluate_monster` says, with the
+//! fitted weights, so the GUI, `blackletter_cli monster evaluate`,
+//! and MCP can never disagree. Export (`ctrl-s`) writes a valid
+//! `5e-SRD-Monsters.json`-shaped row into the open campaign's
+//! `corpus/` pack, where the wiki, `check --pack`, and MCP pick it
+//! up for free.
+
+use std::sync::Arc;
+
+use blackletter_types::database::corpus::Corpus;
+use blackletter_types::sheet::condition::ConditionKind;
+use blackletter_types::sheet::damage::DamageType;
+use blackletter_types::sheet::roll::Roll;
+use blackletter_types::sheet::Score;
+use blackletter_types::workshop::monster::{
+    ActionKind, BalanceReport, BalanceWarning, DamageDefense, MonsterAction, MonsterSpec,
+    MonsterTrait, TraitEffect,
+};
+use blackletter_types::workshop::{
+    PartySnapshot, evaluate_monster, fitted_weights, spec_from_monster,
+};
+use gpui::{
+    App, Context, Entity, FocusHandle, Focusable, KeyBinding, Render, SharedString, Window,
+    actions, div, prelude::*,
+};
+
+use crate::design;
+use crate::field::{
+    Field, FieldBackspace, FieldCancel, FieldDelete, FieldDeleteWordBack, FieldElement, FieldLeft,
+    FieldOwner, FieldRight, FieldSubmit, field_keys,
+};
+use crate::picker::{PickKind, Picker, PickerOutcome};
+use crate::theme;
+
+pub const MONSTER_CTX: &str = "MonsterWorkshop";
+
+actions!(
+    monster_workshop,
+    [
+        MonsterUp,
+        MonsterDown,
+        MonsterBumpUp,
+        MonsterBumpDown,
+        MonsterAddTrait,
+        MonsterAddAction,
+        MonsterDelete,
+        MonsterClone,
+        MonsterExport,
+        MonsterTemplateBrute,
+        MonsterTemplateSkirmisher,
+        MonsterTemplateController,
+        MonsterTemplateBoss
+    ]
+);
+
+#[must_use]
+pub fn monster_workshop_keys() -> Vec<KeyBinding> {
+    let mut kb = field_keys(MONSTER_CTX);
+    let ctx = Some(MONSTER_CTX);
+    kb.extend([
+        KeyBinding::new("j", MonsterDown, ctx),
+        KeyBinding::new("down", MonsterDown, ctx),
+        KeyBinding::new("k", MonsterUp, ctx),
+        KeyBinding::new("up", MonsterUp, ctx),
+        KeyBinding::new("+", MonsterBumpUp, ctx),
+        KeyBinding::new("=", MonsterBumpUp, ctx),
+        KeyBinding::new("-", MonsterBumpDown, ctx),
+        KeyBinding::new("t", MonsterAddTrait, ctx),
+        KeyBinding::new("a", MonsterAddAction, ctx),
+        KeyBinding::new("x", MonsterDelete, ctx),
+        KeyBinding::new("/", MonsterClone, ctx),
+        KeyBinding::new("ctrl-s", MonsterExport, ctx),
+        KeyBinding::new("1", MonsterTemplateBrute, ctx),
+        KeyBinding::new("2", MonsterTemplateSkirmisher, ctx),
+        KeyBinding::new("3", MonsterTemplateController, ctx),
+        KeyBinding::new("4", MonsterTemplateBoss, ctx),
+    ]);
+    kb
+}
+
+/// What the cursor row edits into. Each variant names one spec slot;
+/// `apply_edit` parses the field text and writes it. Non-editable
+/// rows (trait effect pills) carry `Readonly`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EditTarget {
+    Readonly,
+    Name,
+    Size,
+    Type,
+    TargetCr,
+    Ac,
+    AcSource,
+    HpDice,
+    Speed(usize),
+    Ability(usize),
+    /// Defense list (0 resist, 1 immune, 2 vuln) at an index; a `None`
+    /// index is the "+ add" row.
+    Defense(usize, Option<usize>),
+    ConditionImmunity(Option<usize>),
+    SaveProf(Option<usize>),
+    Action(usize, ActionField),
+    LegendaryActions,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionField {
+    Kind,
+    ToHit,
+    Damage,
+    SaveDc,
+    Recharge,
+    Targets,
+}
+
+/// One rendered center-pane row.
+struct EditorRow {
+    group: &'static str,
+    label: String,
+    value: String,
+    target: EditTarget,
+    /// A warn tint on the value (unpriced trait) — words carry the
+    /// meaning, the tint pairs with it (design-language.md).
+    flagged: bool,
+}
+
+pub struct MonsterWorkshopView {
+    focus_handle: FocusHandle,
+    corpus: Arc<Corpus>,
+    spec: MonsterSpec,
+    report: BalanceReport,
+    party: PartySnapshot,
+    weights: blackletter_types::workshop::BalanceWeights,
+    sel: usize,
+    editing: Option<usize>,
+    field: Field,
+    picker: Option<Entity<Picker>>,
+    /// Where ctrl-s exports to (the open campaign root); None = no
+    /// campaign, and export says so instead of guessing.
+    campaign_root: Option<std::path::PathBuf>,
+    status: SharedString,
+    /// The view's own entity handle, set by the root right after
+    /// creation; needed to hand `FieldElement` an `Entity<Self>`.
+    entity: Option<Entity<Self>>,
+}
+
+impl MonsterWorkshopView {
+    pub fn new(corpus: Arc<Corpus>, cx: &mut Context<Self>) -> Self {
+        let spec = template("Brute");
+        let weights = fitted_weights();
+        let report = evaluate_monster(&spec, &weights, &PartySnapshot::default());
+        Self {
+            focus_handle: cx.focus_handle(),
+            corpus,
+            spec,
+            report,
+            party: PartySnapshot::default(),
+            weights,
+            sel: 0,
+            editing: None,
+            field: Field::new(""),
+            picker: None,
+            campaign_root: None,
+            status: "1-4 templates, / clone from SRD, enter edit, +/- bump, t/a add, x delete, ctrl-s export".into(),
+            entity: None,
+        }
+    }
+
+    pub fn set_entity(&mut self, entity: Entity<Self>) {
+        self.entity = Some(entity);
+    }
+
+    /// Attach the live party (the open campaign's characters) for the
+    /// matchup rail. Non-mutating: the snapshot copies numbers.
+    pub fn set_party(&mut self, party: PartySnapshot, cx: &mut Context<Self>) {
+        self.party = party;
+        self.reevaluate(cx);
+    }
+
+    pub fn set_campaign_root(&mut self, root: Option<std::path::PathBuf>) {
+        self.campaign_root = root;
+    }
+
+    pub fn spec(&self) -> &MonsterSpec {
+        &self.spec
+    }
+
+    pub fn report(&self) -> &BalanceReport {
+        &self.report
+    }
+
+    pub fn status(&self) -> &SharedString {
+        &self.status
+    }
+
+    pub fn load_spec(&mut self, spec: MonsterSpec, cx: &mut Context<Self>) {
+        self.spec = spec;
+        self.sel = 0;
+        self.editing = None;
+        self.reevaluate(cx);
+    }
+
+    fn say(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.status = msg.into();
+        cx.notify();
+    }
+
+    /// The evaluator is pure and ~30 flops: run it inline on every
+    /// edit, no background task, no cache invalidation dance.
+    fn reevaluate(&mut self, cx: &mut Context<Self>) {
+        self.report = evaluate_monster(&self.spec, &self.weights, &self.party);
+        cx.notify();
+    }
+
+    // ---- row model ----
+
+    fn rows(&self) -> Vec<EditorRow> {
+        let mut rows = Vec::new();
+        let s = &self.spec;
+        let mut push = |group, label: String, value: String, target, flagged| {
+            rows.push(EditorRow {
+                group,
+                label,
+                value,
+                target,
+                flagged,
+            });
+        };
+        push("STATS", "name".into(), s.name.clone(), EditTarget::Name, false);
+        push("STATS", "size".into(), s.size.clone(), EditTarget::Size, false);
+        push("STATS", "type".into(), s.creature_type.clone(), EditTarget::Type, false);
+        push("STATS", "target CR".into(), fmt_cr(s.target_cr), EditTarget::TargetCr, false);
+        for (i, name) in ["str", "dex", "con", "int", "wis", "cha"].iter().enumerate() {
+            push("STATS", (*name).into(), s.abilities.iter()[i].base.to_string(), EditTarget::Ability(i), false);
+        }
+        push("DEFENSE", "AC".into(), s.ac.to_string(), EditTarget::Ac, false);
+        push("DEFENSE", "AC from".into(), s.ac_source.clone(), EditTarget::AcSource, false);
+        push("DEFENSE", "HP dice".into(), dice_text(&s.hp_dice), EditTarget::HpDice, false);
+        for (i, name) in ["walk", "climb", "swim", "fly", "burrow"].iter().enumerate() {
+            let ft = match i {
+                0 => s.speeds.walk,
+                1 => s.speeds.climb,
+                2 => s.speeds.swim,
+                3 => s.speeds.fly,
+                _ => s.speeds.burrow,
+            };
+            push("SPEED", (*name).into(), ft.map_or("-".into(), |v| v.to_string()), EditTarget::Speed(i), false);
+        }
+        for (li, (list_name, list)) in [
+            ("resist", &s.defenses.resistances),
+            ("immune", &s.defenses.immunities),
+            ("vuln", &s.defenses.vulnerabilities),
+        ]
+        .iter()
+        .enumerate()
+        {
+            for (i, d) in list.iter().enumerate() {
+                push("DEFENSES", format!("{list_name} #{i}"), defense_text(d), EditTarget::Defense(li, Some(i)), false);
+            }
+            push("DEFENSES", format!("+ {list_name}"), "poison / fire / bps".into(), EditTarget::Defense(li, None), false);
+        }
+        for (i, c) in s.defenses.condition_immunities.iter().enumerate() {
+            push("DEFENSES", format!("cond-imm #{i}"), condition_text(c), EditTarget::ConditionImmunity(Some(i)), false);
+        }
+        push("DEFENSES", "+ cond-imm".into(), "stunned / charmed / ...".into(), EditTarget::ConditionImmunity(None), false);
+        for (i, sv) in s.defenses.save_proficiencies.iter().enumerate() {
+            push("DEFENSES", format!("save #{i}"), format!("{sv:?}").to_lowercase(), EditTarget::SaveProf(Some(i)), false);
+        }
+        push("DEFENSES", "+ save".into(), "str dex con int wis cha".into(), EditTarget::SaveProf(None), false);
+        for t in &s.traits {
+            let pills: Vec<String> = t.effects.iter().map(effect_pill).collect();
+            let flagged = t.effects.iter().any(|e| matches!(e, TraitEffect::CustomProseOnly));
+            push("TRAITS", t.name.clone(), pills.join(" "), EditTarget::Readonly, flagged);
+        }
+        for (i, a) in s.actions.iter().enumerate() {
+            push("ACTIONS", a.name.clone(), kind_label(a.kind).into(), EditTarget::Action(i, ActionField::Kind), false);
+            push("ACTIONS", "  to hit".into(), a.to_hit.map_or("-".into(), |v| v.to_string()), EditTarget::Action(i, ActionField::ToHit), false);
+            push("ACTIONS", "  damage".into(), a.damage.as_ref().map_or("-".into(), |d| dice_text(d)), EditTarget::Action(i, ActionField::Damage), false);
+            push("ACTIONS", "  save DC".into(), a.save.map_or("-".into(), |(ab, dc)| format!("{:?} {dc}", ab).to_lowercase()), EditTarget::Action(i, ActionField::SaveDc), false);
+            push("ACTIONS", "  recharge".into(), a.recharge.map_or("-".into(), |r| r.to_string()), EditTarget::Action(i, ActionField::Recharge), false);
+            push("ACTIONS", "  targets".into(), a.targets_assumed.to_string(), EditTarget::Action(i, ActionField::Targets), false);
+        }
+        push("ACTIONS", "legendary".into(), s.legendary_actions.to_string(), EditTarget::LegendaryActions, false);
+        rows
+    }
+
+    fn move_sel(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.commit_edit(cx);
+        let n = self.rows().len().max(1);
+        self.sel = (self.sel as isize + delta).rem_euclid(n as isize) as usize;
+        cx.notify();
+    }
+
+    fn start_edit(&mut self) {
+        let rows = self.rows();
+        if let Some(row) = rows.get(self.sel)
+            && row.target != EditTarget::Readonly
+        {
+            self.editing = Some(self.sel);
+            self.field = Field::new(&row.value);
+            self.field.caret_to_end();
+        }
+    }
+
+    /// Write the field back into the spec through the row's target.
+    /// A parse failure says so in the status line and leaves the spec
+    /// untouched — the editor never eats a block on a typo.
+    fn commit_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(idx) = self.editing.take() else {
+            return;
+        };
+        let rows = self.rows();
+        let Some(row) = rows.get(idx) else {
+            return;
+        };
+        let target = row.target.clone();
+        let text = self.field.text().trim().to_string();
+        if !self.apply_edit(&target, &text, cx) {
+            self.say(format!("not understood: {text}"), cx);
+        }
+    }
+
+    fn apply_edit(&mut self, target: &EditTarget, text: &str, cx: &mut Context<Self>) -> bool {
+        let s = &mut self.spec;
+        let changed = match target {
+            EditTarget::Readonly => return true,
+            EditTarget::Name => {
+                if text.is_empty() {
+                    return false;
+                }
+                s.name = text.to_string();
+                true
+            }
+            EditTarget::Size => {
+                s.size = text.to_string();
+                true
+            }
+            EditTarget::Type => {
+                s.creature_type = text.to_string();
+                true
+            }
+            EditTarget::TargetCr => match text.parse::<f32>() {
+                Ok(v) if (0.0..=30.0).contains(&v) => {
+                    s.target_cr = v;
+                    true
+                }
+                _ => false,
+            },
+            EditTarget::Ac => match text.parse::<u8>() {
+                Ok(v) if (1..=40).contains(&v) => {
+                    s.ac = v;
+                    true
+                }
+                _ => false,
+            },
+            EditTarget::AcSource => {
+                s.ac_source = text.to_string();
+                true
+            }
+            EditTarget::HpDice => match text.parse::<Roll>() {
+                Ok(r) => {
+                    s.hp_dice = r;
+                    true
+                }
+                Err(_) => false,
+            },
+            EditTarget::Speed(i) => {
+                if text == "-" || text.is_empty() {
+                    match i {
+                        0 => s.speeds.walk = None,
+                        1 => s.speeds.climb = None,
+                        2 => s.speeds.swim = None,
+                        3 => s.speeds.fly = None,
+                        _ => s.speeds.burrow = None,
+                    }
+                    return true;
+                }
+                match text.parse::<i64>() {
+                    Ok(v @ 0..) => {
+                        match i {
+                            0 => s.speeds.walk = Some(v),
+                            1 => s.speeds.climb = Some(v),
+                            2 => s.speeds.swim = Some(v),
+                            3 => s.speeds.fly = Some(v),
+                            _ => s.speeds.burrow = Some(v),
+                        }
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            EditTarget::Ability(i) => match text.parse::<i64>() {
+                Ok(v @ 1..=30) => {
+                    match i {
+                        0 => s.abilities.str.base = v,
+                        1 => s.abilities.dex.base = v,
+                        2 => s.abilities.con.base = v,
+                        3 => s.abilities.int.base = v,
+                        4 => s.abilities.wis.base = v,
+                        _ => s.abilities.cha.base = v,
+                    }
+                    true
+                }
+                _ => false,
+            },
+            EditTarget::Defense(li, idx) => {
+                let Some(d) = DamageDefense::parse_srd(text) else {
+                    return false;
+                };
+                let list = match li {
+                    0 => &mut s.defenses.resistances,
+                    1 => &mut s.defenses.immunities,
+                    _ => &mut s.defenses.vulnerabilities,
+                };
+                match idx {
+                    Some(i) if *i < list.len() => list[*i] = d,
+                    _ => list.push(d),
+                }
+                true
+            }
+            EditTarget::ConditionImmunity(idx) => {
+                let c = condition_from_word(text);
+                match idx {
+                    Some(i) if *i < s.defenses.condition_immunities.len() => {
+                        s.defenses.condition_immunities[*i] = c
+                    }
+                    _ => s.defenses.condition_immunities.push(c),
+                }
+                true
+            }
+            EditTarget::SaveProf(idx) => {
+                let Some(sc) = score_from_word(text) else {
+                    return false;
+                };
+                match idx {
+                    Some(i) if *i < s.defenses.save_proficiencies.len() => {
+                        s.defenses.save_proficiencies[*i] = sc
+                    }
+                    _ => s.defenses.save_proficiencies.push(sc),
+                }
+                true
+            }
+            EditTarget::Action(i, field) => {
+                let Some(a) = s.actions.get_mut(*i) else {
+                    return false;
+                };
+                match field {
+                    ActionField::Kind => {
+                        let Some(k) = kind_from_word(text) else {
+                            return false;
+                        };
+                        a.kind = k;
+                    }
+                    ActionField::ToHit => {
+                        if text == "-" || text.is_empty() {
+                            a.to_hit = None;
+                        } else {
+                            match text.parse::<i8>() {
+                                Ok(v) => a.to_hit = Some(v),
+                                Err(_) => return false,
+                            }
+                        }
+                    }
+                    ActionField::Damage => {
+                        if text == "-" || text.is_empty() {
+                            a.damage = None;
+                        } else {
+                            match text.parse::<Roll>() {
+                                Ok(r) => a.damage = Some(r),
+                                Err(_) => return false,
+                            }
+                        }
+                    }
+                    ActionField::SaveDc => {
+                        if text == "-" || text.is_empty() {
+                            a.save = None;
+                        } else {
+                            let mut parts = text.split_whitespace();
+                            let ab = score_from_word(parts.next().unwrap_or(""));
+                            let dc = parts.next().and_then(|d| d.parse::<u8>().ok());
+                            match (ab, dc) {
+                                (Some(ab), Some(dc)) => a.save = Some((ab, dc)),
+                                _ => return false,
+                            }
+                        }
+                    }
+                    ActionField::Recharge => {
+                        if text == "-" || text.is_empty() {
+                            a.recharge = None;
+                        } else {
+                            match text.parse::<u8>() {
+                                Ok(v @ 2..=6) => a.recharge = Some(v),
+                                _ => return false,
+                            }
+                        }
+                    }
+                    ActionField::Targets => match text.parse::<f32>() {
+                        Ok(v) if (1.0..=8.0).contains(&v) => a.targets_assumed = v,
+                        _ => return false,
+                    },
+                }
+                true
+            }
+            EditTarget::LegendaryActions => match text.parse::<u8>() {
+                Ok(v @ 0..=5) => {
+                    s.legendary_actions = v;
+                    true
+                }
+                _ => false,
+            },
+        };
+        if changed {
+            self.reevaluate(cx);
+        }
+        changed
+    }
+
+    /// `+/-` on a numeric row: bump the value without opening the
+    /// field (the mockup's stepper behavior).
+    fn bump(&mut self, delta: i64, cx: &mut Context<Self>) {
+        let rows = self.rows();
+        let Some(row) = rows.get(self.sel) else {
+            return;
+        };
+        let target = row.target.clone();
+        let text = row.value.clone();
+        let bumped = match &target {
+            EditTarget::TargetCr => text
+                .parse::<f32>()
+                .ok()
+                .map(|v| fmt_cr((v + delta as f32 * 0.5).clamp(0.0, 30.0))),
+            EditTarget::Ac => text
+                .parse::<u8>()
+                .ok()
+                .map(|v| (i64::from(v) + delta).clamp(1, 40).to_string()),
+            EditTarget::Ability(_) => text
+                .parse::<i64>()
+                .ok()
+                .map(|v| (v + delta).clamp(1, 30).to_string()),
+            EditTarget::Speed(_) => text
+                .parse::<i64>()
+                .ok()
+                .map(|v| (v + delta * 5).max(0).to_string()),
+            EditTarget::Action(i, ActionField::ToHit) => self
+                .spec
+                .actions
+                .get(*i)
+                .and_then(|a| a.to_hit)
+                .map(|v| (i64::from(v) + delta).clamp(-10, 30).to_string()),
+            EditTarget::Action(i, ActionField::Recharge) => self
+                .spec
+                .actions
+                .get(*i)
+                .and_then(|a| a.recharge)
+                .map(|v| (i64::from(v) + delta).clamp(2, 6).to_string()),
+            EditTarget::LegendaryActions => text
+                .parse::<u8>()
+                .ok()
+                .map(|v| (i64::from(v) + delta).clamp(0, 5).to_string()),
+            _ => None,
+        };
+        if let Some(new_text) = bumped {
+            self.apply_edit(&target, &new_text, cx);
+        }
+    }
+
+    fn delete_row(&mut self, cx: &mut Context<Self>) {
+        let rows = self.rows();
+        let Some(row) = rows.get(self.sel) else {
+            return;
+        };
+        let removed = match row.target.clone() {
+            EditTarget::Defense(li, Some(i)) => match li {
+                0 if i < self.spec.defenses.resistances.len() => {
+                    self.spec.defenses.resistances.remove(i);
+                    true
+                }
+                1 if i < self.spec.defenses.immunities.len() => {
+                    self.spec.defenses.immunities.remove(i);
+                    true
+                }
+                2 if i < self.spec.defenses.vulnerabilities.len() => {
+                    self.spec.defenses.vulnerabilities.remove(i);
+                    true
+                }
+                _ => false,
+            },
+            EditTarget::ConditionImmunity(Some(i)) if i < self.spec.defenses.condition_immunities.len() => {
+                self.spec.defenses.condition_immunities.remove(i);
+                true
+            }
+            EditTarget::SaveProf(Some(i)) if i < self.spec.defenses.save_proficiencies.len() => {
+                self.spec.defenses.save_proficiencies.remove(i);
+                true
+            }
+            EditTarget::Action(i, _) if i < self.spec.actions.len() => {
+                self.spec.actions.remove(i);
+                true
+            }
+            _ => false,
+        };
+        if removed && self.sel > 0 {
+            self.sel -= 1;
+        }
+        if removed {
+            self.reevaluate(cx);
+        }
+    }
+
+    // ---- pickers (the planner's weak-handle pattern: the callback
+    // holds a downgrade, never the view itself) ----
+
+    fn show_picker(&mut self, picker: Entity<Picker>, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker = Some(picker.clone());
+        window.focus(&picker.read(cx).focus_handle(cx), cx);
+        self.say("type to filter · j/k move · enter picks · esc closes", cx);
+        cx.notify();
+    }
+
+    /// Focus the view *before* the closing picker entity is released
+    /// (the wizard's picker-close finding: gpui clears window focus
+    /// when the focused entity is dropped, and the drop lands after
+    /// the update frame).
+    fn on_picker_done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        self.picker = None;
+        cx.notify();
+    }
+
+    fn add_trait_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows: Vec<(String, String, String)> =
+            blackletter_types::workshop::from_srd::known_traits()
+                .into_iter()
+                .map(|(name, effects)| {
+                    (
+                        name.to_string(),
+                        name.to_string(),
+                        effects.iter().map(effect_pill).collect::<Vec<_>>().join(" "),
+                    )
+                })
+                .collect();
+        let view = cx.entity().downgrade();
+        let picker = cx.new(|cx| {
+            Picker::with_rows(PickKind::Trait, rows, move |outcome, window, cx| match outcome {
+                PickerOutcome::Chosen(name) => {
+                    view.update(cx, |v, cx| v.apply_trait_choice(&name, cx)).ok();
+                    view.update(cx, |v, cx| v.on_picker_done(window, cx)).ok();
+                }
+                PickerOutcome::Cancelled => {
+                    view.update(cx, |v, cx| v.on_picker_done(window, cx)).ok();
+                }
+            }, cx)
+        });
+        self.show_picker(picker, window, cx);
+    }
+
+    fn apply_trait_choice(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Some((_, effects)) = blackletter_types::workshop::from_srd::known_traits()
+            .into_iter()
+            .find(|(n, _)| *n == name)
+        {
+            self.spec.traits.push(MonsterTrait {
+                name: name.to_string(),
+                desc: String::new(),
+                effects,
+            });
+            self.say(format!("added trait {name}"), cx);
+            self.reevaluate(cx);
+        }
+    }
+
+    fn add_action(&mut self, cx: &mut Context<Self>) {
+        self.spec.actions.push(MonsterAction {
+            name: "New Attack".into(),
+            kind: ActionKind::MeleeAttack,
+            to_hit: Some(3),
+            save: None,
+            damage: "1d8+2".parse().ok(),
+            damage_type: Some(DamageType::Slashing),
+            recharge: None,
+            targets_assumed: 1.0,
+            rider: None,
+            components: Vec::new(),
+        });
+        self.reevaluate(cx);
+    }
+
+    fn clone_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows: Vec<(String, String, String)> = self
+            .corpus
+            .monsters
+            .iter()
+            .map(|m| {
+                (
+                    m.index.clone(),
+                    m.name.clone(),
+                    format!(
+                        "CR {} · {} hp · AC {}",
+                        fmt_cr(m.challenge_rating as f32),
+                        m.hit_points,
+                        m.armor_class.iter().map(|a| a.value).max().unwrap_or(10)
+                    ),
+                )
+            })
+            .collect();
+        let view = cx.entity().downgrade();
+        let picker = cx.new(|cx| {
+            Picker::with_rows(PickKind::Character, rows, move |outcome, window, cx| match outcome {
+                PickerOutcome::Chosen(index) => {
+                    view.update(cx, |v, cx| v.apply_clone(&index, cx)).ok();
+                    view.update(cx, |v, cx| v.on_picker_done(window, cx)).ok();
+                }
+                PickerOutcome::Cancelled => {
+                    view.update(cx, |v, cx| v.on_picker_done(window, cx)).ok();
+                }
+            }, cx)
+        });
+        self.show_picker(picker, window, cx);
+    }
+
+    fn apply_clone(&mut self, index: &str, cx: &mut Context<Self>) {
+        if let Some(m) = self.corpus.monster(index) {
+            let spec = spec_from_monster(m);
+            self.say(format!("cloned {} from the SRD", spec.name), cx);
+            self.load_spec(spec, cx);
+        }
+    }
+
+    fn export(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.campaign_root.clone() else {
+            self.say("no campaign open — export needs a campaign folder", cx);
+            return;
+        };
+        let dir = crate::session::campaign_corpus_dir(&root);
+        let path = dir.join("5e-SRD-Monsters.json");
+        let row = workshop_export_row(&self.spec);
+        let result = (|| -> anyhow::Result<()> {
+            std::fs::create_dir_all(&dir)?;
+            let mut rows: Vec<serde_json::Value> = match std::fs::read_to_string(&path) {
+                Ok(text) => serde_json::from_str(&text)?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(e) => return Err(e.into()),
+            };
+            let index = row["index"].as_str().unwrap_or("").to_string();
+            rows.retain(|r| r.get("index").and_then(|i| i.as_str()) != Some(&index));
+            rows.push(row);
+            rows.sort_by_key(|r| {
+                r.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string()
+            });
+            std::fs::write(&path, serde_json::to_string_pretty(&rows)?)?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => self.say(format!("exported {} to {}", self.spec.name, path.display()), cx),
+            Err(e) => self.say(format!("export failed: {e}"), cx),
+        }
+    }
+}
+
+// ---- display helpers ----
+
+fn fmt_cr(cr: f32) -> String {
+    if cr == cr.trunc() {
+        format!("{}", cr as i64)
+    } else {
+        format!("{cr}")
+    }
+}
+
+fn dice_text(roll: &Roll) -> String {
+    // Display prints "6d10 + 12"; the ledger shows the compact form.
+    roll.to_string().trim().replace(' ', "")
+}
+
+fn defense_text(d: &DamageDefense) -> String {
+    match d {
+        DamageDefense::NonmagicalBps => "bps (nonmagical)".into(),
+        DamageDefense::NonmagicalBpsUnsilvered => "bps (nonmagical, no silver)".into(),
+        DamageDefense::NonmagicalBpsUnadamantine => "bps (nonmagical, no adamantine)".into(),
+        DamageDefense::DamageFromSpells => "damage from spells".into(),
+        DamageDefense::Type(t) => format!("{t:?}").to_lowercase(),
+    }
+}
+
+fn condition_text(c: &ConditionKind) -> String {
+    match c {
+        ConditionKind::Custom(s) => s.clone(),
+        other => format!("{other:?}").to_lowercase(),
+    }
+}
+
+fn condition_from_word(text: &str) -> ConditionKind {
+    let w = text.to_lowercase();
+    match w.as_str() {
+        "blinded" => ConditionKind::Blinded,
+        "charmed" => ConditionKind::Charmed,
+        "deafened" => ConditionKind::Deafened,
+        "exhaustion" | "exhausted" => ConditionKind::Exhaustion,
+        "frightened" => ConditionKind::Frightened,
+        "grappled" => ConditionKind::Grappled,
+        "incapacitated" => ConditionKind::Incapacitated,
+        "invisible" => ConditionKind::Invisible,
+        "paralyzed" => ConditionKind::Paralyzed,
+        "petrified" => ConditionKind::Petrified,
+        "poisoned" => ConditionKind::Poisoned,
+        "prone" => ConditionKind::Prone,
+        "restrained" => ConditionKind::Restrained,
+        "stunned" => ConditionKind::Stunned,
+        "unconscious" => ConditionKind::Unconscious,
+        _ => ConditionKind::Custom(w),
+    }
+}
+
+fn score_from_word(text: &str) -> Option<Score> {
+    match text.to_lowercase().as_str() {
+        "str" | "strength" => Some(Score::Str),
+        "dex" | "dexterity" => Some(Score::Dex),
+        "con" | "constitution" => Some(Score::Con),
+        "int" | "intelligence" => Some(Score::Int),
+        "wis" | "wisdom" => Some(Score::Wis),
+        "cha" | "charisma" => Some(Score::Cha),
+        _ => None,
+    }
+}
+
+fn kind_from_word(text: &str) -> Option<ActionKind> {
+    match text.to_lowercase().as_str() {
+        "melee" | "meleeattack" | "melee attack" => Some(ActionKind::MeleeAttack),
+        "ranged" | "rangedattack" | "ranged attack" => Some(ActionKind::RangedAttack),
+        "save" | "saveaoe" | "save aoe" => Some(ActionKind::SaveAoe),
+        "multiattack" => Some(ActionKind::Multiattack),
+        "control" => Some(ActionKind::Control),
+        _ => None,
+    }
+}
+
+fn kind_label(k: ActionKind) -> &'static str {
+    match k {
+        ActionKind::MeleeAttack => "melee",
+        ActionKind::RangedAttack => "ranged",
+        ActionKind::SaveAoe => "save aoe",
+        ActionKind::Multiattack => "multiattack",
+        ActionKind::Control => "control",
+    }
+}
+
+fn effect_pill(e: &TraitEffect) -> String {
+    match e {
+        TraitEffect::AdvantageOnAttacks => "adv-on-attacks".into(),
+        TraitEffect::EffectiveAcBonus(b) => format!("eff AC {b:+}"),
+        TraitEffect::MagicResistance => "magic-resist".into(),
+        TraitEffect::LegendaryResistance(n) => format!("leg-res x{n}"),
+        TraitEffect::Regeneration { hp_per_round, .. } => format!("regen {hp_per_round}/rd"),
+        TraitEffect::DeathBurst { dice, .. } => format!("death burst {}", dice_text(dice)),
+        TraitEffect::Flight => "flight".into(),
+        TraitEffect::Burrow => "burrow".into(),
+        TraitEffect::Swim => "swim".into(),
+        TraitEffect::HardControlRider => "hard rider".into(),
+        TraitEffect::CustomProseOnly => "UNPRICED".into(),
+    }
+}
+
+/// Quick-start templates (the mockup's left rail). Each is a legal
+/// block the author mutates; the numbers are starting points, not
+/// claims — the telemetry rail grades them immediately.
+#[must_use]
+pub fn template(name: &str) -> MonsterSpec {
+    use blackletter_types::sheet::ability_score::AbilityScore;
+    let mut spec = MonsterSpec {
+        index: format!("workshop-{}", name.to_lowercase()),
+        name: format!("New {name}"),
+        target_cr: 3.0,
+        size: "Medium".into(),
+        creature_type: "beast".into(),
+        abilities: blackletter_types::sheet::AbilityScores {
+            str: AbilityScore::new(16, 0),
+            dex: AbilityScore::new(12, 0),
+            con: AbilityScore::new(14, 0),
+            int: AbilityScore::new(6, 0),
+            wis: AbilityScore::new(10, 0),
+            cha: AbilityScore::new(8, 0),
+        },
+        ac: 14,
+        ac_source: "natural armor".into(),
+        hp_dice: "6d10+12".parse().unwrap_or_default(),
+        speeds: blackletter_types::workshop::monster::Speeds {
+            walk: Some(30),
+            climb: None,
+            swim: None,
+            fly: None,
+            burrow: None,
+            hover: false,
+        },
+        defenses: blackletter_types::workshop::monster::DefenseProfile::default(),
+        traits: Vec::new(),
+        actions: vec![MonsterAction {
+            name: "Claw".into(),
+            kind: ActionKind::MeleeAttack,
+            to_hit: Some(5),
+            save: None,
+            damage: "1d8+3".parse().ok(),
+            damage_type: Some(DamageType::Slashing),
+            recharge: None,
+            targets_assumed: 1.0,
+            rider: None,
+            components: Vec::new(),
+        }],
+        legendary_actions: 0,
+    };
+    match name {
+        "Skirmisher" => {
+            spec.target_cr = 2.0;
+            spec.ac = 13;
+            spec.abilities.dex.base = 16;
+            spec.abilities.str.base = 12;
+            spec.hp_dice = "5d8+5".parse().unwrap_or_default();
+            spec.speeds.walk = Some(40);
+            spec.actions[0].damage = "1d6+3".parse().ok();
+            spec.traits.push(MonsterTrait {
+                name: "Nimble Escape".into(),
+                desc: String::new(),
+                effects: vec![TraitEffect::EffectiveAcBonus(2.0)],
+            });
+        }
+        "Controller" => {
+            spec.target_cr = 4.0;
+            spec.abilities.con.base = 16;
+            spec.abilities.cha.base = 16;
+            spec.abilities.str.base = 12;
+            spec.hp_dice = "7d8+14".parse().unwrap_or_default();
+            spec.ac = 13;
+            spec.actions.push(MonsterAction {
+                name: "Command Pulse".into(),
+                kind: ActionKind::SaveAoe,
+                to_hit: None,
+                save: Some((Score::Wis, 13)),
+                damage: "2d6".parse().ok(),
+                damage_type: Some(DamageType::Psychic),
+                recharge: None,
+                targets_assumed: 2.0,
+                rider: Some(ConditionKind::Frightened),
+                components: Vec::new(),
+            });
+        }
+        "Boss" => {
+            spec.target_cr = 8.0;
+            spec.size = "Large".into();
+            spec.ac = 17;
+            spec.abilities.str.base = 20;
+            spec.abilities.con.base = 18;
+            spec.hp_dice = "14d12+42".parse().unwrap_or_default();
+            spec.legendary_actions = 3;
+            spec.defenses.save_proficiencies = vec![Score::Str, Score::Con];
+            spec.traits.push(MonsterTrait {
+                name: "Legendary Resistance".into(),
+                desc: String::new(),
+                effects: vec![TraitEffect::LegendaryResistance(3)],
+            });
+        }
+        _ => {} // Brute is the base shape.
+    }
+    spec
+}
+
+/// The spec as a `5e-SRD-Monsters.json`-shaped row (plan Phase 5):
+/// the subset the importer round-trips. The campaign `corpus/` merge
+/// upserts by index, so re-exporting the same monster replaces it.
+#[must_use]
+pub fn workshop_export_row(spec: &MonsterSpec) -> serde_json::Value {
+    fn defense_line(list: &[DamageDefense]) -> Vec<String> {
+        list.iter().map(defense_text).collect()
+    }
+    let d = &spec.defenses;
+    let dice = |r: &Roll| r.to_string().trim().replace(' ', "");
+    let mut speeds = serde_json::Map::new();
+    speeds.insert("walk".into(), serde_json::json!(format!("{} ft.", spec.speeds.walk.unwrap_or(0))));
+    for (key, ft) in [
+        ("climb", spec.speeds.climb),
+        ("swim", spec.speeds.swim),
+        ("fly", spec.speeds.fly),
+        ("burrow", spec.speeds.burrow),
+    ] {
+        if let Some(ft) = ft {
+            speeds.insert(key.into(), serde_json::json!(format!("{ft} ft.")));
+        }
+    }
+    serde_json::json!({
+        "index": spec.index,
+        "name": spec.name,
+        "size": spec.size,
+        "type": spec.creature_type,
+        "subtype": "",
+        "alignment": "",
+        "armor_class": [{"type": spec.ac_source, "value": spec.ac, "desc": ""}],
+        "hit_points": spec.average_hp().round() as i64,
+        "hit_dice": dice(&spec.hp_dice),
+        "hit_points_roll": dice(&spec.hp_dice),
+        "speed": serde_json::Value::Object(speeds),
+        "strength": spec.abilities.str.base,
+        "dexterity": spec.abilities.dex.base,
+        "constitution": spec.abilities.con.base,
+        "intelligence": spec.abilities.int.base,
+        "wisdom": spec.abilities.wis.base,
+        "charisma": spec.abilities.cha.base,
+        "challenge_rating": spec.target_cr,
+        "proficiency_bonus": 2 + (spec.target_cr / 4.0) as i64,
+        "damage_resistances": defense_line(&d.resistances),
+        "damage_immunities": defense_line(&d.immunities),
+        "damage_vulnerabilities": defense_line(&d.vulnerabilities),
+        "condition_immunities": d.condition_immunities.iter().map(|c| {
+            serde_json::json!({"index": condition_text(c), "name": condition_text(c), "url": ""})
+        }).collect::<Vec<_>>(),
+        "special_abilities": spec.traits.iter().map(|t| {
+            serde_json::json!({"name": t.name, "desc": t.desc})
+        }).collect::<Vec<_>>(),
+        "actions": spec.actions.iter().map(|a| {
+            serde_json::json!({
+                "name": a.name,
+                "desc": "",
+                "attack_bonus": a.to_hit.map(i64::from),
+                "damage": a.damage.as_ref().map(|d| vec![serde_json::json!({
+                    "damage_type": {"index": format!("{:?}", d).to_lowercase(), "name": "", "url": ""},
+                    "damage_dice": dice(d),
+                })]).unwrap_or_default(),
+                "dc": a.save.map(|(ab, dc)| serde_json::json!({
+                    "dc_type": {"index": format!("{ab:?}").to_lowercase(), "name": "", "url": ""},
+                    "dc_value": i64::from(dc),
+                    "success_type": "none",
+                })),
+                "usage": a.recharge.map(|r| serde_json::json!({
+                    "type": "recharge on roll", "dice": "1d6", "min_value": i64::from(r),
+                })),
+            })
+        }).collect::<Vec<_>>(),
+        "legendary_actions": [],
+        "url": format!("/api/2014/monsters/{}", spec.index),
+    })
+}
+
+impl FieldOwner for MonsterWorkshopView {
+    fn field(&self) -> &Field {
+        &self.field
+    }
+    fn field_mut(&mut self) -> &mut Field {
+        &mut self.field
+    }
+    fn family(&self) -> SharedString {
+        design::MONO.into()
+    }
+    fn size(&self) -> f32 {
+        12.0
+    }
+    fn focus(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl gpui::EntityInputHandler for MonsterWorkshopView {
+    fn text_for_range(
+        &mut self,
+        range_utf16: std::ops::Range<usize>,
+        actual_range: &mut Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let (text, used) = self.field.text_in_utf16(range_utf16);
+        actual_range.replace(used);
+        Some(text)
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<gpui::UTF16Selection> {
+        Some(self.field.caret_selection())
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<std::ops::Range<usize>> {
+        None
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: std::ops::Range<usize>,
+        _bounds: gpui::Bounds<gpui::Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        None
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: gpui::Point<gpui::Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.field.replace_utf16(range_utf16, new_text);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<std::ops::Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_text_in_range(range_utf16, new_text, window, cx);
+    }
+}
+
+impl Focusable for MonsterWorkshopView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+/// `$after` hook for `field_key_actions!`: the view commits edits
+/// through its own row machinery, so the macro's text-change hook is
+/// a no-op (same shape as the form's).
+fn after_monster_change(_v: &mut MonsterWorkshopView, _cx: &mut Context<MonsterWorkshopView>) {}
+
+impl Render for MonsterWorkshopView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(entity) = self.entity.clone() else {
+            return div()
+                .child("monster workshop: internal error (no entity handle)")
+                .into_any_element();
+        };
+        let rows = self.rows();
+
+        let template_button =
+            |this: &mut MonsterWorkshopView,
+             cx: &mut Context<Self>,
+             key: &'static str,
+             label: &'static str,
+             name: &'static str| {
+                div()
+                    .id(SharedString::from(format!("tpl-{name}")))
+                    .h(gpui::px(design::ROW))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_sm()
+                    .bg(theme::surface_alt())
+                    .px_2()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.load_spec(template(name), cx);
+                    }))
+                    .child(div().text_xs().text_color(theme::faint()).child(key.to_string()))
+                    .child(div().child(label.to_string()))
+            };
+
+        let left_rail = div()
+            .w(gpui::px(200.))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .bg(theme::surface())
+            .child(div().text_xs().text_color(theme::faint()).child("QUICK START"))
+            .child(template_button(self, cx, "1", "Brute", "Brute"))
+            .child(template_button(self, cx, "2", "Skirmisher", "Skirmisher"))
+            .child(template_button(self, cx, "3", "Controller", "Controller"))
+            .child(template_button(self, cx, "4", "Boss", "Boss"))
+            .child(
+                div()
+                    .id("clone-open")
+                    .mt_2()
+                    .h(gpui::px(design::ROW))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_sm()
+                    .bg(theme::surface_alt())
+                    .px_2()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.clone_picker(window, cx);
+                    }))
+                    .child(div().text_xs().text_color(theme::faint()).child("/"))
+                    .child(div().child("clone from SRD")),
+            );
+
+        let center_rows: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let selected = i == self.sel;
+                let base = div()
+                    .id(SharedString::from(format!("mw-row-{i}")))
+                    .h(gpui::px(design::ROW))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .bg(if selected { theme::surface() } else { theme::surface_alt() })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.commit_edit(cx);
+                        this.sel = i;
+                    }));
+                let value_cell = if self.editing == Some(i) {
+                    div()
+                        .w(gpui::px(240.))
+                        .child(FieldElement::new(Entity::clone(&entity)))
+                        .into_any_element()
+                } else {
+                    div()
+                        .w(gpui::px(240.))
+                        .text_ellipsis()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_color(if row.flagged { theme::warn() } else { theme::subtext() })
+                        .child(row.value.clone())
+                        .into_any_element()
+                };
+                base.child(
+                    div()
+                        .w(gpui::px(64.))
+                        .text_xs()
+                        .text_color(theme::faint())
+                        .child(row.group.to_string()),
+                )
+                .child(
+                    div()
+                        .w(gpui::px(150.))
+                        .text_color(theme::text())
+                        .child(row.label.clone()),
+                )
+                .child(value_cell)
+                .into_any_element()
+            })
+            .collect();
+
+        let center = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .bg(theme::bg())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(div().text_lg().child(self.spec.name.clone()))
+                    .child(div().text_sm().text_color(theme::faint()).child(format!(
+                        "CR {} · {} hp",
+                        fmt_cr(self.spec.target_cr),
+                        self.spec.average_hp() as i64
+                    ))),
+            )
+            .child(
+                div()
+                    .id("mw-editor")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(center_rows),
+            );
+
+        let r = &self.report;
+        let cr_line = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child("TARGET CR"),
+            )
+            .child(
+                div()
+                    .font_family(design::MONO)
+                    .text_lg()
+                    .child(fmt_cr(self.spec.target_cr)),
+            )
+            .child(div().text_xs().text_color(theme::faint()).child("COMPUTED"))
+            .child(
+                div()
+                    .font_family(design::MONO)
+                    .text_lg()
+                    .child(fmt_cr(r.computed_cr)),
+            );
+        let split = div()
+            .flex()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .bg(theme::surface())
+                    .rounded_sm()
+                    .px_2()
+                    .py_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::faint())
+                            .child("OFFENSIVE CR"),
+                    )
+                    .child(
+                        div()
+                            .font_family(design::MONO)
+                            .text_lg()
+                            .child(fmt_cr(r.offensive_cr)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .bg(theme::surface())
+                    .rounded_sm()
+                    .px_2()
+                    .py_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::faint())
+                            .child("DEFENSIVE CR"),
+                    )
+                    .child(
+                        div()
+                            .font_family(design::MONO)
+                            .text_lg()
+                            .child(fmt_cr(r.defensive_cr)),
+                    ),
+            );
+        let stat = |label: &'static str, raw: String, eff: String| {
+            div()
+                .h(gpui::px(design::ROW))
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .w(gpui::px(110.))
+                        .text_xs()
+                        .text_color(theme::faint())
+                        .child(label.to_string()),
+                )
+                .child(div().font_family(design::MONO).child(raw))
+                .child(div().text_xs().text_color(theme::faint()).child("->"))
+                .child(div().font_family(design::MONO).child(eff))
+        };
+        let mut tele_rows = vec![
+            stat("HP", (r.raw_hp as i64).to_string(), (r.effective_hp as i64).to_string()),
+            stat("AC", self.spec.ac.to_string(), format!("{:.0}", r.effective_ac)),
+            stat("DPR (3-rd)", format!("{:.1}", r.dpr_3_round), String::new()),
+            stat("Atk/DC eff", String::new(), format!("{:.1}", r.effective_attack_or_dc)),
+            stat("traits adj", String::new(), format!("{:+.1}", r.trait_cr_adjust)),
+        ];
+        for w in &r.warnings {
+            let (label, danger) = match w {
+                BalanceWarning::Skew { delta } => (format!("skew {delta:.0} CR"), *delta > 8.0),
+                BalanceWarning::UnpricedTrait { name } => (format!("{name} unpriced"), false),
+                BalanceWarning::TargetMiss { delta } => {
+                    (format!("CR off {delta:+.1}"), delta.abs() > 4.0)
+                }
+                BalanceWarning::HardRider { name } => (format!("{name}: hard rider"), false),
+                BalanceWarning::PartyOneShotRisk {
+                    character,
+                    hit_avg,
+                    max_hp,
+                } => (
+                    format!("one-shot {character} ({hit_avg:.0} > {max_hp})"),
+                    true,
+                ),
+                BalanceWarning::PartyResistanceReality {
+                    defense,
+                    paper_pct,
+                    party_pct,
+                } => (
+                    format!("{defense}: {paper_pct:.0}% -> {party_pct:.0}% vs party"),
+                    false,
+                ),
+            };
+            tele_rows.push(
+                div()
+                    .h(gpui::px(design::ROW))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_1()
+                    .rounded_sm()
+                    .bg(if danger {
+                        theme::danger().opacity(0.15)
+                    } else {
+                        theme::warn().opacity(0.12)
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(if danger { theme::danger() } else { theme::warn() })
+                            .child(label),
+                    ),
+            );
+        }
+        if !self.party.members.is_empty() {
+            let bps = self.party.bps_value(&self.spec, &self.weights);
+            tele_rows.push(
+                div()
+                    .h(gpui::px(design::ROW))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_xs().text_color(theme::faint()).child("PARTY"))
+                    .child(div().font_family(design::MONO).text_xs().child(format!(
+                        "bps worth {bps:+.0}% vs {} members",
+                        self.party.members.len()
+                    ))),
+            );
+        }
+        let right_rail = div()
+            .w(gpui::px(280.))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .bg(theme::surface())
+            .child(div().text_xs().text_color(theme::faint()).child("BALANCE TELEMETRY"))
+            .child(cr_line)
+            .child(split)
+            .child(div().flex().flex_col().gap_1().children(tele_rows));
+
+        let base = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .track_focus(&self.focus_handle)
+            .key_context(MONSTER_CTX)
+            .on_action(cx.listener(|this, _: &MonsterUp, _, cx| this.move_sel(-1, cx)))
+            .on_action(cx.listener(|this, _: &MonsterDown, _, cx| this.move_sel(1, cx)))
+            .on_action(cx.listener(|this, _: &MonsterBumpUp, _, cx| this.bump(1, cx)))
+            .on_action(cx.listener(|this, _: &MonsterBumpDown, _, cx| this.bump(-1, cx)))
+            .on_action(cx.listener(|this, _: &FieldSubmit, _window, cx| {
+                if this.editing.is_some() {
+                    this.commit_edit(cx);
+                } else {
+                    this.start_edit();
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FieldCancel, _window, cx| {
+                if this.editing.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            // The full FieldOwner handler set (picker lesson): an
+            // unwired action fires into the void.
+            .on_action(cx.listener(|this, _: &FieldBackspace, _window, cx| {
+                this.field.backspace();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &FieldDelete, _window, cx| {
+                this.field.delete_forward();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &FieldDeleteWordBack, _window, cx| {
+                this.field.delete_word_back();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &FieldLeft, _window, cx| {
+                this.field.step_caret(-1);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &FieldRight, _window, cx| {
+                this.field.step_caret(1);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &MonsterAddTrait, window, cx| {
+                this.add_trait_picker(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MonsterAddAction, _, cx| this.add_action(cx)))
+            .on_action(cx.listener(|this, _: &MonsterDelete, _, cx| this.delete_row(cx)))
+            .on_action(cx.listener(|this, _: &MonsterClone, window, cx| {
+                this.clone_picker(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MonsterExport, _, cx| this.export(cx)))
+            .on_action(cx.listener(|this, _: &MonsterTemplateBrute, _, cx| {
+                this.load_spec(template("Brute"), cx)
+            }))
+            .on_action(cx.listener(|this, _: &MonsterTemplateSkirmisher, _, cx| {
+                this.load_spec(template("Skirmisher"), cx)
+            }))
+            .on_action(cx.listener(|this, _: &MonsterTemplateController, _, cx| {
+                this.load_spec(template("Controller"), cx)
+            }))
+            .on_action(cx.listener(|this, _: &MonsterTemplateBoss, _, cx| {
+                this.load_spec(template("Boss"), cx)
+            }))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .child(div().text_sm().text_color(theme::faint()).child(self.status.clone())),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .gap_2()
+                    .child(left_rail)
+                    .child(center)
+                    .child(right_rail),
+            );
+
+        div()
+            .relative()
+            .size_full()
+            .child(base)
+            .when_some(self.picker.clone(), |d, p| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(theme::scrim())
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .pt(gpui::px(56.))
+                        .child(p),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    fn corpus() -> Arc<Corpus> {
+        Arc::new(Corpus::load_vendored().expect("vendored SRD"))
+    }
+
+    fn view(cx: &mut TestAppContext) -> gpui::WindowHandle<MonsterWorkshopView> {
+        cx.update(|cx| {
+            cx.bind_keys(monster_workshop_keys());
+            cx.bind_keys(crate::picker::picker_keys());
+        });
+        let window = cx.add_window({
+            let corpus = corpus();
+            move |_, cx| MonsterWorkshopView::new(corpus.clone(), cx)
+        });
+        let entity = window.root(cx).unwrap();
+        window
+            .update(cx, |v, _, _| v.set_entity(entity))
+            .unwrap();
+        window
+            .update(cx, |v, window, cx| window.focus(&v.focus_handle(cx), cx))
+            .unwrap();
+        window
+    }
+
+    #[gpui::test]
+    fn view_starts_with_a_template_and_telemetry(cx: &mut TestAppContext) {
+        let view = view(cx);
+        view.update(cx, |v, _, _| {
+            assert_eq!(v.spec.name, "New Brute");
+            assert!(v.report.computed_cr > 0.0);
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn editing_hp_moves_the_computed_cr(cx: &mut TestAppContext) {
+        let view = view(cx);
+        let before = view.read_with(cx, |v, _| v.report.computed_cr).unwrap();
+        view.update(cx, |v, _, cx| {
+            assert!(v.apply_edit(&EditTarget::HpDice, "20d10+60", cx));
+        })
+        .unwrap();
+        let after = view.read_with(cx, |v, _| v.report.computed_cr).unwrap();
+        // The blend halves the defensive log move; ~1 CR is the right
+        // order for quadrupling HP, and it must be clearly positive.
+        assert!(after > before + 0.5, "{before} -> {after}");
+    }
+
+    #[gpui::test]
+    fn a_bad_edit_is_refused_and_leaves_the_spec_alone(cx: &mut TestAppContext) {
+        let view = view(cx);
+        view.update(cx, |v, _, cx| {
+            assert!(!v.apply_edit(&EditTarget::HpDice, "tough hide", cx));
+            assert_eq!(dice_text(&v.spec.hp_dice), "6d10+12");
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn cloning_an_srd_row_loads_the_imported_spec(cx: &mut TestAppContext) {
+        let view = view(cx);
+        view.update(cx, |v, _, cx| {
+            v.apply_clone("aboleth", cx);
+            assert_eq!(v.spec.name, "Aboleth");
+            assert_eq!(v.spec.target_cr, 10.0);
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn export_writes_a_row_the_corpus_type_parses(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!(
+            "blackletter-export-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let view = view(cx);
+        view.update(cx, |v, _, cx| {
+            v.set_campaign_root(Some(dir.clone()));
+            assert!(v.apply_edit(&EditTarget::Name, "Test Golem", cx));
+            v.export(cx);
+        })
+        .unwrap();
+        let path = dir.join("corpus/5e-SRD-Monsters.json");
+        let text = std::fs::read_to_string(&path).expect("exported file");
+        let rows: Vec<blackletter_types::database::monster::DatabaseMonster> =
+            serde_json::from_str(&text).expect("rows parse as the corpus type");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "Test Golem");
+        // The exported row must survive the importer round-trip.
+        let spec = spec_from_monster(&rows[0]);
+        assert_eq!(spec.name, "Test Golem");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn templates_are_all_legal_and_grade_differently(cx: &mut TestAppContext) {
+        let view = view(cx);
+        view.update(cx, |v, _, cx| {
+            let mut crs = Vec::new();
+            for name in ["Brute", "Skirmisher", "Controller", "Boss"] {
+                v.load_spec(template(name), cx);
+                crs.push(v.report.computed_cr);
+            }
+            // Each template grades differently (they are different
+            // blocks, not one block renamed).
+            assert!(crs.windows(2).all(|w| w[0] != w[1]), "{crs:?}");
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn trait_picker_choice_adds_a_priced_trait(cx: &mut TestAppContext) {
+        let view = view(cx);
+        view.update(cx, |v, _, cx| {
+            let before = v.spec.traits.len();
+            v.apply_trait_choice("Pack Tactics", cx);
+            assert_eq!(v.spec.traits.len(), before + 1);
+            assert!(
+                v.spec
+                    .traits
+                    .last()
+                    .unwrap()
+                    .effects
+                    .iter()
+                    .any(|e| matches!(e, TraitEffect::AdvantageOnAttacks))
+            );
+        })
+        .unwrap();
+    }
+}
