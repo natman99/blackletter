@@ -94,6 +94,14 @@ pub struct BalanceWeights {
     pub tag_burrow: f32,
     pub tag_swim: f32,
     pub tag_hard_rider: f32,
+    /// Defense-side stage-2 budgets: per-line CR for resistances and
+    /// immunities (the fit learns one per damage class), condition
+    /// immunities, and save proficiencies.
+    pub tag_resist_common: f32,
+    pub tag_resist_rare: f32,
+    pub tag_resist_bps: f32,
+    pub tag_condition_immunity: f32,
+    pub tag_save_prof: f32,
 
     // ---- warning thresholds ----
     pub skew_warn: f32,
@@ -143,6 +151,11 @@ impl Default for BalanceWeights {
             tag_burrow: 0.15,
             tag_swim: 0.05,
             tag_hard_rider: 0.4,
+            tag_resist_common: 0.2,
+            tag_resist_rare: 0.1,
+            tag_resist_bps: 0.5,
+            tag_condition_immunity: 0.15,
+            tag_save_prof: 0.1,
 
             skew_warn: 2.5,
             target_miss_warn: 1.5,
@@ -191,31 +204,57 @@ impl BalanceWeights {
         self.tier_values[row][tier]
     }
 
-    /// The stage-1 core curve: defensive and offensive CR from raw
-    /// stats alone, before any tag adjustment.
+    /// The stage-2 CR budget for one resistance line (an immunity is
+    /// priced by its own fit column; a vulnerability is the negative
+    /// of the resistance budget).
     #[must_use]
-    pub fn core_cr(
-        &self,
-        hp: f32,
-        ac: f32,
-        dpr: f32,
-        eff_attack_or_dc: f32,
-    ) -> CoreCr {
-        let defensive = self.def_const + self.def_hp * (hp + 1.0).ln() + self.def_ac * (ac - 10.0);
-        let offensive =
+    pub fn tag_resistance(&self, defense: &DamageDefense) -> f32 {
+        match defense {
+            DamageDefense::NonmagicalBps => self.tag_resist_bps,
+            DamageDefense::NonmagicalBpsUnsilvered | DamageDefense::NonmagicalBpsUnadamantine => {
+                self.tag_resist_bps * self.bps_conditional_discount
+            }
+            DamageDefense::DamageFromSpells => self.tag_resist_bps,
+            DamageDefense::Type(t) => match t {
+                DamageType::Poison | DamageType::Psychic => self.tag_resist_rare,
+                _ => self.tag_resist_common,
+            },
+        }
+    }
+
+    /// The stage-2 CR budget for one immunity line.
+    #[must_use]
+    pub fn tag_immunity(&self, defense: &DamageDefense) -> f32 {
+        self.tag_resistance(defense) * self.immunity_factor
+    }
+
+    /// The stage-1 core curve, in the SAME functional form the
+    /// calibration fit uses: each half predicts `ln(CR + 0.25)` from
+    /// raw stats. The values returned are the LOG predictions — the
+    /// evaluator adds tag budgets in that space and exponentiates
+    /// once, exactly as the fit's report card does. (Round-tripping
+    /// through CR units between the stages is not identity under the
+    /// `+0.25` shift and silently inflates the error.)
+    #[must_use]
+    pub fn core_cr(&self, hp: f32, ac: f32, dpr: f32, eff_attack_or_dc: f32) -> CoreCr {
+        let def_log = self.def_const + self.def_hp * (hp + 1.0).ln() + self.def_ac * (ac - 10.0);
+        let off_log =
             self.off_const + self.off_dpr * (dpr + 1.0).ln() + self.off_attack * eff_attack_or_dc;
         CoreCr {
-            defensive: defensive.max(0.0),
-            offensive: offensive.max(0.0),
+            offensive_log: off_log,
+            defensive_log: def_log,
+            combined_log: (def_log + off_log) / 2.0,
         }
     }
 }
 
-/// The two halves of the core curve (the telemetry rail shows both).
+/// The core curve's log-space predictions (ln(CR + 0.25)); the rail
+/// exponentiates them back for display.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CoreCr {
-    pub offensive: f32,
-    pub defensive: f32,
+    pub offensive_log: f32,
+    pub defensive_log: f32,
+    pub combined_log: f32,
 }
 
 #[cfg(test)]
@@ -223,14 +262,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dmg_shape_holds() {
+    fn core_curve_is_monotonic_and_blends_in_log_space() {
         let w = BalanceWeights::default();
-        // 45hp / AC 13 ~ CR 1 on the defensive curve.
-        let core = w.core_cr(45.0, 13.0, 0.0, 0.0);
-        assert!((core.defensive - 1.0).abs() < 0.3, "got {}", core.defensive);
-        // 200hp / AC 17 ~ CR 7.
-        let beefy = w.core_cr(200.0, 17.0, 0.0, 0.0);
-        assert!((beefy.defensive - 7.0).abs() < 0.6, "got {}", beefy.defensive);
+        let small = w.core_cr(45.0, 13.0, 10.0, 5.0);
+        let beefy = w.core_cr(200.0, 17.0, 40.0, 9.0);
+        assert!(beefy.combined_log > small.combined_log);
+        assert!(beefy.defensive_log > small.defensive_log);
+        assert!(beefy.offensive_log > small.offensive_log);
+        // combined is the mean of the halves' log predictions — the
+        // same blend the calibration fit optimizes.
+        let mean = (small.defensive_log + small.offensive_log) / 2.0;
+        assert!((small.combined_log - mean).abs() < 1e-5);
     }
 
     #[test]

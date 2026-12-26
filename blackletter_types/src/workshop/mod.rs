@@ -10,11 +10,13 @@
 //! live `Character` sheets, so a matchup check never touches campaign
 //! state.
 
+pub mod fitted;
 pub mod from_srd;
 pub mod monster;
 pub mod party;
 pub mod weights;
 
+pub use fitted::fitted_weights;
 pub use from_srd::spec_from_monster;
 pub use monster::{BalanceReport, BalanceWarning, MonsterSpec, evaluate_monster};
 pub use party::{PartyMember, PartySnapshot};

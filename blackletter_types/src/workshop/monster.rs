@@ -479,6 +479,15 @@ pub enum BalanceWarning {
 
 /// Evaluate the spec against the baked weights, optionally overlaid
 /// with the live party. Pure and cheap — call it on every keystroke.
+///
+/// The CR math mirrors the calibration fit exactly (plan Phase 2):
+/// stage 1 predicts `ln(CR + 0.25)` from the RAW block stats, stage 2
+/// adds the learned per-tag budgets in log space. Effective stats
+/// (EHP, effective AC) are the ledger's DISPLAY of what the defenses
+/// are worth and the party overlay's input — they do not feed the CR
+/// curve, because the fit already priced those tags once. Pricing a
+/// mechanism twice (effective stats AND the tag budget) is the one
+/// sin this evaluator must never commit.
 #[must_use]
 pub fn evaluate_monster(
     spec: &MonsterSpec,
@@ -487,7 +496,7 @@ pub fn evaluate_monster(
 ) -> BalanceReport {
     let mut warnings = Vec::new();
 
-    // ---- Defensive side: raw HP -> EHP, AC -> effective AC ----
+    // ---- Display side: raw HP -> EHP, AC -> effective AC ----
     let raw_hp = spec.average_hp();
     let tier = cr_to_tier(spec.target_cr);
 
@@ -503,26 +512,15 @@ pub fn evaluate_monster(
     }
 
     let mut eff_ac = f32::from(spec.ac);
-    let mut eff_attack = 0.0f32;
-    let mut save_defense_cr = 0.0f32;
-
+    let mut eff_attack_bonus = 0.0f32;
     for effect in spec.effects() {
         match effect {
-            TraitEffect::AdvantageOnAttacks => eff_attack += weights.advantage_attack_bonus,
+            TraitEffect::AdvantageOnAttacks => eff_attack_bonus += weights.advantage_attack_bonus,
             TraitEffect::EffectiveAcBonus(bump) => eff_ac += bump,
-            TraitEffect::MagicResistance => save_defense_cr += weights.magic_resistance_cr,
-            TraitEffect::LegendaryResistance(n) => {
-                save_defense_cr += f32::from(*n) * weights.legendary_resistance_cr[tier];
-            }
             TraitEffect::Regeneration { hp_per_round, .. } => {
-                // 3 rounds of sustain against the raw pool.
                 ehp_mult *= 1.0 + (3.0 * f32::from(*hp_per_round)) / raw_hp.max(1.0);
             }
-            TraitEffect::DeathBurst {
-                dice,
-                dc,
-                targets_assumed,
-            } => {
+            TraitEffect::DeathBurst { dice, dc, targets_assumed } => {
                 let avg = average_roll(dice);
                 let p_fail = 1.0 - save_chance(*dc, 3.0);
                 let payload = avg * (p_fail + 0.5 * (1.0 - p_fail)) * targets_assumed.max(1.0);
@@ -531,46 +529,30 @@ pub fn evaluate_monster(
             TraitEffect::Flight => eff_ac += weights.flight_ac_bonus[tier],
             TraitEffect::Burrow => eff_ac += weights.burrow_ac_bonus[tier],
             TraitEffect::Swim => eff_ac += weights.swim_ac_bonus[tier],
-            TraitEffect::HardControlRider => save_defense_cr += weights.hard_rider_cr,
-            TraitEffect::CustomProseOnly => {}
+            _ => {}
         }
     }
-
-    // Condition immunities: hard conditions are worth a save-defense
-    // bump; soft ones (Prone, Grappled) a smaller one.
-    for condition in &spec.defenses.condition_immunities {
-        save_defense_cr += match condition {
-            ConditionKind::Stunned
-            | ConditionKind::Paralyzed
-            | ConditionKind::Petrified
-            | ConditionKind::Restrained
-            | ConditionKind::Incapacitated
-            | ConditionKind::Unconscious => weights.hard_condition_immunity_cr,
-            _ => weights.soft_condition_immunity_cr,
-        };
-    }
-
-    // Save proficiencies: +prof on a save is a partial dodge of save
-    // effects; priced small and per-save.
-    save_defense_cr +=
-        f32::from(spec.defenses.save_proficiencies.len() as u8) * weights.save_prof_cr;
-
     let effective_hp = raw_hp * ehp_mult;
 
     // ---- Offensive side ----
     let (dpr, best_attack, best_dc) = core_offense(spec);
-    let effective_attack_or_dc = best_attack.max(best_dc - 8.0) + eff_attack;
+    let effective_attack_or_dc = best_attack.max(best_dc - 8.0) + eff_attack_bonus;
 
-    // ---- Two-stage CR: the fitted core curve, then the learned
-    // trait residual ----
-    let core_cr = weights.core_cr(raw_hp, f32::from(spec.ac), dpr, effective_attack_or_dc);
-    let offensive_cr = core_cr.offensive + eff_attack * weights.offense_accuracy_cr;
-    let defensive_cr =
-        core_cr.defensive + save_defense_cr + (ehp_mult - 1.0) * weights.defense_ehp_cr;
+    // ---- CR: the fitted core curve on raw stats, plus the learned
+    // tag budgets in log space (the same two stages, the same form).
+    // Stage 2 regressed the tags against the FULL blended residual,
+    // so the combined prediction is blend + (off_adj + def_adj); the
+    // halves each carry their own group's budget. ----
+    let core = weights.core_cr(raw_hp, f32::from(spec.ac), dpr, best_attack.max(best_dc - 8.0));
+    let (off_log_adj, def_log_adj) = spec.tag_log_adjustments(weights);
+    let offensive_cr = (core.offensive_log + off_log_adj).exp() - 0.25;
+    let defensive_cr = (core.defensive_log + def_log_adj).exp() - 0.25;
+    let combined_cr = (core.combined_log + off_log_adj + def_log_adj).exp() - 0.25;
+    // What the tags moved the core, in CR units (the rail's "+traits"
+    // line): the difference between blended-with-tags and the core.
+    let trait_cr_adjust = combined_cr - (core.combined_log.exp() - 0.25);
 
-    let trait_cr_adjust = spec.trait_cr_adjust(weights);
-    let mut computed_cr = (offensive_cr + defensive_cr) / 2.0 + trait_cr_adjust;
-    computed_cr = computed_cr.clamp(0.0, 30.0);
+    let computed_cr = combined_cr.clamp(0.0, 30.0);
 
     // ---- Warnings ----
     let skew = (offensive_cr - defensive_cr).abs();
@@ -605,41 +587,91 @@ pub fn evaluate_monster(
 
     BalanceReport {
         computed_cr,
-        offensive_cr,
-        defensive_cr,
+        offensive_cr: offensive_cr.max(0.0),
+        defensive_cr: defensive_cr.max(0.0),
         raw_hp,
         effective_hp,
         effective_ac: eff_ac,
         dpr_3_round: dpr,
-        effective_attack_or_dc: effective_attack_or_dc.max(eff_attack),
+        effective_attack_or_dc,
         trait_cr_adjust,
         warnings,
     }
 }
 
 impl MonsterSpec {
-    /// The stage-2 learned adjustment: sum the fitted coefficient for
-    /// every tag the spec carries. Counts, not booleans — two legendary
-    /// resistances are worth twice one.
+    /// The stage-2 learned adjustment: the fitted CR budget for every
+    /// tag the spec carries, split into the offensive and defensive
+    /// log-space halves. Counts, not booleans — two legendary
+    /// resistances are worth twice one. Defense tags (resistances,
+    /// immunities, condition immunities, save profs) ride the
+    /// defensive half; action/trait tags ride the offensive half.
     #[must_use]
-    pub fn trait_cr_adjust(&self, weights: &crate::workshop::weights::BalanceWeights) -> f32 {
-        let mut adjust = 0.0f32;
+    pub fn tag_log_adjustments(
+        &self,
+        weights: &crate::workshop::weights::BalanceWeights,
+    ) -> (f32, f32) {
+        let mut off = 0.0f32;
+        let mut def = 0.0f32;
+        // Mobility tags count once per monster: the max of the trait
+        // count and the speed flag, matching the calibration
+        // extractor (Spider Climb + a burrow speed is one burrow tag,
+        // not two).
+        let mut fly_tags = 0.0f32;
+        let mut burrow_tags = 0.0f32;
+        let mut swim_tags = 0.0f32;
         for effect in self.effects() {
-            adjust += match effect {
+            off += match effect {
                 TraitEffect::AdvantageOnAttacks => weights.tag_advantage,
-                TraitEffect::EffectiveAcBonus(_) => 0.0, // priced in eff AC
-                TraitEffect::MagicResistance => 0.0,     // priced in save defense
                 TraitEffect::LegendaryResistance(n) => f32::from(*n) * weights.tag_legendary_res,
                 TraitEffect::Regeneration { .. } => weights.tag_regeneration,
                 TraitEffect::DeathBurst { .. } => weights.tag_death_burst,
-                TraitEffect::Flight => weights.tag_flight,
-                TraitEffect::Burrow => weights.tag_burrow,
-                TraitEffect::Swim => weights.tag_swim,
+                TraitEffect::Flight => {
+                    fly_tags += 1.0;
+                    0.0
+                }
+                TraitEffect::Burrow => {
+                    burrow_tags += 1.0;
+                    0.0
+                }
+                TraitEffect::Swim => {
+                    swim_tags += 1.0;
+                    0.0
+                }
                 TraitEffect::HardControlRider => weights.tag_hard_rider,
-                TraitEffect::CustomProseOnly => 0.0,
+                _ => 0.0,
             };
         }
-        adjust
+        // Defense tags: the corpus fit prices them per line.
+        for d in &self.defenses.resistances {
+            def += weights.tag_resistance(d);
+        }
+        for d in &self.defenses.immunities {
+            def += weights.tag_immunity(d);
+        }
+        for d in &self.defenses.vulnerabilities {
+            def -= weights.tag_resistance(d);
+        }
+        def += f32::from(self.defenses.condition_immunities.len() as u8)
+            * weights.tag_condition_immunity;
+        def += f32::from(self.defenses.save_proficiencies.len() as u8) * weights.tag_save_prof;
+        // Mobility tags come from SPEEDS as well as trait prose — the
+        // same rule the calibration extractor uses (a flying block
+        // pays the flight budget whether or not it names a "Flight"
+        // trait), and the same max(): one tag per monster.
+        if self.speeds.fly.is_some() {
+            fly_tags = fly_tags.max(1.0);
+        }
+        if self.speeds.burrow.is_some() {
+            burrow_tags = burrow_tags.max(1.0);
+        }
+        if self.speeds.swim.is_some() {
+            swim_tags = swim_tags.max(1.0);
+        }
+        off += fly_tags * weights.tag_flight
+            + burrow_tags * weights.tag_burrow
+            + swim_tags * weights.tag_swim;
+        (off, def)
     }
 }
 
@@ -836,5 +868,59 @@ mod tests {
         let a = evaluate_monster(&always, &w, &p);
         let b = evaluate_monster(&recharge, &w, &p);
         assert!(b.dpr_3_round < a.dpr_3_round);
+    }
+}
+
+#[cfg(all(test, feature = "serde"))]
+mod fitted_tests {
+    use super::*;
+    use crate::database::corpus::Corpus;
+    use crate::workshop::from_srd::spec_from_monster;
+    use crate::workshop::party::PartySnapshot;
+    use crate::workshop::{fitted_weights, weights::BalanceWeights};
+
+    /// The fit's acceptance gate: with the baked table, importing an
+    /// SRD row and re-evaluating it must land near the row's printed
+    /// CR. The corpus is the oracle (rule-verification skill: never
+    /// from memory).
+    #[test]
+    fn fitted_weights_recover_srd_crs() {
+        let corpus = Corpus::load_vendored().expect("vendored SRD");
+        let w = fitted_weights();
+        let party = PartySnapshot::default();
+        let mut worst = (String::new(), 0.0f32);
+        let mut total = 0.0f32;
+        for m in &corpus.monsters {
+            let spec = spec_from_monster(m);
+            let r = evaluate_monster(&spec, &w, &party);
+            let err = (r.computed_cr - m.challenge_rating as f32).abs();
+            total += err;
+            if err > worst.1 {
+                worst = (m.index.clone(), err);
+            }
+        }
+        let mae = total / corpus.monsters.len() as f32;
+        assert!(mae < 1.5, "fitted MAE {mae:.2}, worst {} ({:.1})", worst.0, worst.1);
+    }
+
+    #[test]
+    fn fitted_beats_the_hand_prior_on_the_corpus() {
+        let corpus = Corpus::load_vendored().expect("vendored SRD");
+        let party = PartySnapshot::default();
+        let err = |w: &BalanceWeights| -> f32 {
+            corpus
+                .monsters
+                .iter()
+                .map(|m| {
+                    let spec = spec_from_monster(m);
+                    (evaluate_monster(&spec, w, &party).computed_cr
+                        - m.challenge_rating as f32)
+                        .abs()
+                })
+                .sum()
+        };
+        let fitted = err(&fitted_weights()) / corpus.monsters.len() as f32;
+        let prior = err(&BalanceWeights::default()) / corpus.monsters.len() as f32;
+        assert!(fitted < prior, "fitted {fitted:.2} vs prior {prior:.2}");
     }
 }

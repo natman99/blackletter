@@ -4,6 +4,7 @@
 //! JSON validation (`check`), and end-to-end character builds (`build`).
 
 mod build_cmd;
+mod calibrate;
 mod check;
 mod kinds;
 mod ledger;
@@ -218,6 +219,31 @@ enum Command {
         #[arg(long)]
         pack: Vec<PathBuf>,
     },
+    /// Monster Workshop surfaces (monster-workshop-plan.md): the
+    /// offline balance fit and the headless evaluator.
+    Monster {
+        #[command(subcommand)]
+        action: MonsterAction,
+    },
+}
+
+#[derive(clap::Subcommand)]
+enum MonsterAction {
+    /// Fit the balance weights over the SRD monster corpus (two-stage
+    /// ridge, offline, deterministic) and print the report card; with
+    /// --emit, write the generated `workshop/fitted.rs`.
+    Calibrate {
+        #[arg(long)]
+        emit: Option<PathBuf>,
+    },
+    /// Evaluate a MonsterSpec JSON (the Workshop editor's document)
+    /// and print the BalanceReport the telemetry rail shows. With
+    /// --sheet, overlay that character as the party.
+    Evaluate {
+        spec: PathBuf,
+        #[arg(long)]
+        sheet: Vec<PathBuf>,
+    },
 }
 
 #[derive(clap::Subcommand)]
@@ -413,6 +439,63 @@ fn main() -> anyhow::Result<()> {
             print::dump(&c);
             Ok(())
         }
+        Command::Monster { action } => match action {
+            MonsterAction::Calibrate { emit } => {
+                let corpus = blackletter_types::database::corpus::Corpus::load_vendored()?;
+                let f = calibrate::fit(&corpus)?;
+                println!(
+                    "fit over {} monster rows: def = {:+.3} + {:+.3}*ln(hp) + {:+.3}*AC, \
+                     off = {:+.3} + {:+.3}*ln(dpr) + {:+.3}*atk",
+                    corpus.monsters.len(),
+                    f.def_const,
+                    f.def_hp,
+                    f.def_ac,
+                    f.off_const,
+                    f.off_dpr,
+                    f.off_attack
+                );
+                println!("tag budgets (CR): adv={:+.2} legres={:+.2} regen={:+.2} burst={:+.2} fly={:+.2} burrow={:+.2} swim={:+.2} rider={:+.2}",
+                    f.tags[0], f.tags[1], f.tags[2], f.tags[3], f.tags[4], f.tags[5], f.tags[6],
+                    f.tags[7]);
+                println!("corpus MAE: {:.2} CR", f.mae);
+                if let Some(path) = emit {
+                    std::fs::write(&path, calibrate::emit_fitted_rs(&f))
+                        .with_context(|| format!("writing {}", path.display()))?;
+                    println!("emitted {}", path.display());
+                }
+                Ok(())
+            }
+            MonsterAction::Evaluate { spec, sheet } => {
+                let spec: blackletter_types::workshop::MonsterSpec =
+                    serde_json::from_str(&std::fs::read_to_string(&spec)?)
+                        .with_context(|| format!("parsing {}", spec.display()))?;
+                let chars: Vec<blackletter_types::sheet::Character> =
+                    sheet.iter().map(read_sheet).collect::<anyhow::Result<Vec<_>>>()?;
+                let party = blackletter_types::workshop::PartySnapshot::from_characters(&chars);
+                let report = blackletter_types::workshop::evaluate_monster(
+                    &spec,
+                    &blackletter_types::workshop::BalanceWeights::default(),
+                    &party,
+                );
+                println!(
+                    "{}: CR {:.1} (target {:.1}) = off {:.1} / def {:.1}, trait adj {:+.1}",
+                    spec.name, report.computed_cr, spec.target_cr, report.offensive_cr,
+                    report.defensive_cr, report.trait_cr_adjust
+                );
+                println!(
+                    "HP {} -> {} EHP, AC {} eff, DPR {dpr:.1}/rd, Atk/DC {atk:.1} eff",
+                    report.raw_hp,
+                    report.effective_hp,
+                    report.effective_ac,
+                    dpr = report.dpr_3_round,
+                    atk = report.effective_attack_or_dc
+                );
+                for w in report.warnings {
+                    println!("warn: {w:?}");
+                }
+                Ok(())
+            }
+        },
     }
 }
 
