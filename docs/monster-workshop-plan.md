@@ -1,7 +1,16 @@
 # Monster Workshop — plan
 
-Status: **in progress.** Mockup: `BALANCE TELEMETRY` right rail, three-pane
-Typeset Ledger, `Monsters` sub-tab under Workshop (`ctrl-4`, `[`/`]` sub-tabs).
+Status: **complete** (Phases 1-5 + Step A bands; commits 40cd968..d4df05c).
+Mockup: `BALANCE TELEMETRY` right rail, three-pane Typeset Ledger,
+`Monsters` sub-tab under Workshop (`ctrl-4`, `[`/`]` sub-tabs).
+
+Shipped: `workshop/{monster,weights,from_srd,party,fitted}.rs` (pure, GPUI-free);
+`blackletter_cli monster calibrate --emit` (two-stage ridge over the 334-row
+SRD, corpus MAE 1.40 CR, per-CR median/IQR bands baked into `fitted.rs`);
+`blackletter_cli monster evaluate [--sheet]`; the GUI `Monsters` sub-tab
+(templates, SRD clone picker, row editor, live telemetry, `ctrl-s` export to
+`<campaign>/corpus/` — validated by `check --pack` and the importer
+round-trip).
 
 ## Shape of the feature
 
