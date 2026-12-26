@@ -832,6 +832,7 @@ impl SheetView {
             Section::Abilities
             | Section::Combat
             | Section::Inventory
+            | Section::Purse
             | Section::Companions
             | Section::Conditions => {
                 self.on_adjust(1, cx);
@@ -7957,6 +7958,27 @@ mod tests {
             let c = &view.read(cx).doc().character;
             assert_eq!(c.meters.meters["spell_slot_1"].spent, 0, "L1 restored");
             assert_eq!(c.meters.meters["spell_slot_2"].spent, 1, "L2 untouched");
+        });
+    }
+
+    #[gpui::test]
+    fn purse_plus_minus_nudge_the_selected_coin(cx: &mut TestAppContext) {
+        // Regression (user bug 2026-12-13): +/- did nothing on the
+        // Purse tab — on_level_up's section whitelist predated the
+        // section and fell through to "+ does nothing on this tab".
+        use blackletter_types::sheet::purse::Purse;
+        let (window, root) = open_sheet(cx);
+        let view = sheet(cx, &root);
+        view.update(cx, |v, _| v.doc.edit(|c| c.purse = Purse::from_gold(10)));
+        cx.simulate_keystrokes(window.into(), "] ] ] ] ] ]");
+        cx.run_until_parked();
+        // Down to the gp row (pp, gp), then nudge.
+        cx.simulate_keystrokes(window.into(), "j + + -");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let p = &view.read(cx).doc().character.purse;
+            assert_eq!(p.gp, 11, "+ + - on the gp row: 10 -> 11");
+            assert_eq!(p.pp, 0, "the cursor is on gp, not pp");
         });
     }
 
