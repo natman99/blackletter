@@ -112,7 +112,10 @@ fn extract(corpus: &Corpus) -> Vec<Row> {
         .iter()
         .map(|m| {
             let spec = spec_from_monster(m);
-            let (dpr, best_attack, best_dc) = core_offense(&spec);
+            // The fit sees the generic baseline: an empty snapshot
+            // means AC 15 / +0 saves inside core_offense.
+            let (dpr, best_attack, best_dc) =
+                core_offense(&spec, &blackletter_types::workshop::PartySnapshot::default());
             let mut counts = [0.0f64; 8];
             for effect in spec.effects() {
                 match effect {

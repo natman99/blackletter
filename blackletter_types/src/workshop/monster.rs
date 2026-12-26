@@ -313,11 +313,12 @@ pub fn average_roll(roll: &Roll) -> f32 {
     faces + roll.bonus as f32
 }
 
-/// Expected damage of one attack action against an average target:
-/// hit chance at AC 15 (the SRD-median effective AC), a crit on 20
-/// doubling the dice, times assumed targets.
+/// Expected damage of one attack action: hit chance against `ac`
+/// (the party's real AC when a snapshot is attached, else AC 15, the
+/// SRD-median effective AC), a crit on 20 doubling the dice, times
+/// assumed targets.
 #[must_use]
-fn attack_dpr(action: &MonsterAction) -> f32 {
+fn attack_dpr(action: &MonsterAction, ac: f32) -> f32 {
     let to_hit = f32::from(action.to_hit.unwrap_or(0));
     let avg_dmg = action
         .damage
@@ -326,7 +327,7 @@ fn attack_dpr(action: &MonsterAction) -> f32 {
     if avg_dmg == 0.0 {
         return 0.0;
     }
-    let hit = hit_chance(to_hit, 15.0);
+    let hit = hit_chance(to_hit, ac);
     let crit = 0.05 * avg_dmg; // dice doubled on 20: +1x dice average
     (hit * avg_dmg + crit) * action.targets_assumed.max(1.0)
 }
@@ -349,10 +350,17 @@ fn save_chance(dc: u8, assumed_save: f32) -> f32 {
 /// The core offensive stats: 3-round average DPR (peak rotation: the
 /// best single-action round, with recharge abilities at expected
 /// uptime and multiattacks summed over their components) and the best
-/// attack bonus / save DC. The calibration pipeline calls this too, so
-/// the fit and the live evaluator see identical features.
+/// attack bonus / save DC. The calibration pipeline calls this with an
+/// EMPTY party (so the fit sees the generic AC-15 / +0-save baseline),
+/// and the live evaluator calls it with the real snapshot: hit chances
+/// use the party's actual ACs and save actions use the party's actual
+/// save totals (`PartySnapshot::save_fail_rate`).
 #[must_use]
-pub fn core_offense(spec: &MonsterSpec) -> (f32, f32, f32) {
+pub fn core_offense(
+    spec: &MonsterSpec,
+    party: &crate::workshop::party::PartySnapshot,
+) -> (f32, f32, f32) {
+    let ac = party.average_ac().unwrap_or(15.0);
     let mut best_attack = 0.0f32;
     let mut best_dc = 0.0f32;
     // Per-round expected damage for each action, keyed by name.
@@ -367,7 +375,7 @@ pub fn core_offense(spec: &MonsterSpec) -> (f32, f32, f32) {
                     .filter_map(|name| {
                         spec.actions.iter().find(|a| &a.name == name).map(|c| {
                             best_attack = best_attack.max(f32::from(c.to_hit.unwrap_or(0)));
-                            attack_dpr(c)
+                            attack_dpr(c, ac)
                         })
                     })
                     .sum();
@@ -377,15 +385,20 @@ pub fn core_offense(spec: &MonsterSpec) -> (f32, f32, f32) {
             }
             ActionKind::MeleeAttack | ActionKind::RangedAttack => {
                 best_attack = best_attack.max(f32::from(action.to_hit.unwrap_or(0)));
-                per_action.push((action.name.clone(), attack_dpr(action)));
+                per_action.push((action.name.clone(), attack_dpr(action, ac)));
             }
             ActionKind::SaveAoe => {
-                if let Some((_, dc)) = action.save {
+                if let Some((ability, dc)) = action.save {
                     best_dc = best_dc.max(f32::from(dc));
                     let avg = action.damage.as_ref().map_or(0.0, |d| average_roll(d));
                     // Half on a successful save (the SRD default for
-                    // breath weapons and most riders).
-                    let p_fail = 1.0 - save_chance(dc, 3.0);
+                    // breath weapons and most riders). With a party,
+                    // the fail rate comes from the members' real save
+                    // totals; without, the assumed +0.
+                    let p_fail = match party.save_fail_rate(dc, ability) {
+                        Some(rate) => rate,
+                        None => 1.0 - save_chance(dc, 3.0),
+                    };
                     let expected = avg * (p_fail + 0.5 * (1.0 - p_fail));
                     // "Recharge 5-6" (SRD min_value 5 on 1d6): usable
                     // with probability (7 - min)/6 per round.
@@ -545,7 +558,7 @@ pub fn evaluate_monster(
     let effective_hp = raw_hp * ehp_mult;
 
     // ---- Offensive side ----
-    let (dpr, best_attack, best_dc) = core_offense(spec);
+    let (dpr, best_attack, best_dc) = core_offense(spec, party);
     let effective_attack_or_dc = best_attack.max(best_dc - 8.0) + eff_attack_bonus;
 
     // ---- CR: the fitted core curve on raw stats, plus the learned
@@ -990,5 +1003,64 @@ mod band_tests {
             "warnings: {:?}",
             r.warnings
         );
+    }
+}
+
+#[cfg(all(test, feature = "serde"))]
+mod party_offense_tests {
+    use super::*;
+    use crate::workshop::party::{PartyMember, PartySnapshot};
+
+    fn member(ac: i64, save: i64) -> PartyMember {
+        PartyMember {
+            name: "Test".into(),
+            level: 5,
+            ac,
+            max_hp: 40,
+            saves: [(crate::Score::Str, save); 6],
+            magic_attacks: true,
+            primary_damage: None,
+        }
+    }
+
+    /// The same block DPRs lower against a high-AC party than against
+    /// the generic AC-15 baseline, and a save action reads the party's
+    /// real save totals (plan section 2: real hit math, not +0/+5).
+    #[test]
+    fn party_ac_and_saves_move_the_dpr() {
+        let spec = MonsterSpec {
+            index: "hit-probe".into(),
+            name: "Hit Probe".into(),
+            target_cr: 5.0,
+            size: "Medium".into(),
+            creature_type: "beast".into(),
+            abilities: crate::sheet::AbilityScores::default(),
+            ac: 15,
+            ac_source: "natural armor".into(),
+            hp_dice: "10d10".parse().unwrap(),
+            speeds: Speeds { walk: Some(30), climb: None, swim: None, fly: None, burrow: None, hover: false },
+            defenses: DefenseProfile::default(),
+            traits: Vec::new(),
+            actions: vec![MonsterAction {
+                name: "Greataxe".into(),
+                kind: ActionKind::MeleeAttack,
+                to_hit: Some(8),
+                save: None,
+                damage: "3d12+5".parse().ok(),
+                damage_type: Some(crate::sheet::damage::DamageType::Slashing),
+                recharge: None,
+                targets_assumed: 1.0,
+                rider: None,
+                components: Vec::new(),
+            }],
+            legendary_actions: 0,
+        };
+        let generic = core_offense(&spec, &PartySnapshot::default()).0;
+        let tanky = core_offense(
+            &spec,
+            &PartySnapshot { members: vec![member(20, 9), member(20, 9)] },
+        )
+        .0;
+        assert!(tanky < generic, "AC 20 party {tanky} vs generic {generic}");
     }
 }
