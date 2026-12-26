@@ -1406,6 +1406,10 @@ impl Render for MonsterWorkshopView {
                     format!("one-shot {character} ({hit_avg:.0} > {max_hp})"),
                     true,
                 ),
+                BalanceWarning::OutOfBand { cr, which, value, band } => (
+                    format!("{which} {value:.0} outside CR {cr} band {:.0}-{:.0}", band[0], band[2]),
+                    false,
+                ),
                 BalanceWarning::PartyResistanceReality {
                     defense,
                     paper_pct,

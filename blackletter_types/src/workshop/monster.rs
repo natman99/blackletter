@@ -475,6 +475,16 @@ pub enum BalanceWarning {
     TargetMiss {
         delta: f32,
     },
+    /// A raw stat sits outside the corpus's interquartile band for
+    /// the target CR (plan Step A): e.g. a CR 5 monster in the top
+    /// quartile for damage. `which` names the stat, `value` the raw
+    /// number, `band` the corpus's [q1, median, q3].
+    OutOfBand {
+        cr: f32,
+        which: &'static str,
+        value: f32,
+        band: [f32; 3],
+    },
 }
 
 /// Evaluate the spec against the baked weights, optionally overlaid
@@ -583,6 +593,27 @@ pub fn evaluate_monster(
     let delta = computed_cr - spec.target_cr;
     if delta.abs() > weights.target_miss_warn {
         warnings.push(BalanceWarning::TargetMiss { delta });
+    }
+
+    // Empirical bands (plan Step A): flag raw stats outside the
+    // corpus's interquartile range at the target CR. Only when the
+    // fitted table carries bands (the hand prior stays quiet).
+    if let Some(band) = weights.band_at(spec.target_cr) {
+        for (which, value) in [("hp", raw_hp), ("ac", f32::from(spec.ac)), ("dpr", dpr)] {
+            let b = match which {
+                "hp" => band.hp,
+                "ac" => band.ac,
+                _ => band.dpr,
+            };
+            if value < b[0] || value > b[2] {
+                warnings.push(BalanceWarning::OutOfBand {
+                    cr: band.cr,
+                    which,
+                    value,
+                    band: b,
+                });
+            }
+        }
     }
 
     BalanceReport {
@@ -922,5 +953,42 @@ mod fitted_tests {
         let fitted = err(&fitted_weights()) / corpus.monsters.len() as f32;
         let prior = err(&BalanceWeights::default()) / corpus.monsters.len() as f32;
         assert!(fitted < prior, "fitted {fitted:.2} vs prior {prior:.2}");
+    }
+}
+
+#[cfg(all(test, feature = "serde"))]
+mod band_tests {
+    use super::*;
+    use crate::workshop::PartySnapshot;
+
+    /// A CR 5 block with 300 HP sits far above the corpus's CR-5 HP
+    /// band (q3 ~114): the telemetry must say so (plan Step A).
+    #[test]
+    fn out_of_band_hp_is_flagged_with_the_fitted_bands() {
+        let w = crate::workshop::fitted_weights();
+        assert!(!w.cr_bands.is_empty(), "fitted table carries bands");
+        let mut spec = MonsterSpec {
+            index: "band-probe".into(),
+            name: "Band Probe".into(),
+            target_cr: 5.0,
+            size: "Medium".into(),
+            creature_type: "beast".into(),
+            abilities: crate::sheet::AbilityScores::default(),
+            ac: 15,
+            ac_source: "natural armor".into(),
+            hp_dice: "30d10+90".parse().unwrap(),
+            speeds: Speeds { walk: Some(30), climb: None, swim: None, fly: None, burrow: None, hover: false },
+            defenses: DefenseProfile::default(),
+            traits: Vec::new(),
+            actions: Vec::new(),
+            legendary_actions: 0,
+        };
+        let _ = &mut spec;
+        let r = evaluate_monster(&spec, &w, &PartySnapshot::default());
+        assert!(
+            r.warnings.iter().any(|x| matches!(x, BalanceWarning::OutOfBand { which: "hp", .. })),
+            "warnings: {:?}",
+            r.warnings
+        );
     }
 }

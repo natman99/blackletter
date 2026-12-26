@@ -106,6 +106,24 @@ pub struct BalanceWeights {
     // ---- warning thresholds ----
     pub skew_warn: f32,
     pub target_miss_warn: f32,
+
+    /// Empirical per-CR bands from the corpus (plan Step A): median
+    /// and interquartile range for HP, AC, and DPR at each printed
+    /// CR. The evaluator flags a spec whose raw stats sit outside the
+    /// band for its target CR ("95th percentile damage" reads as
+    /// above the band). Empty in the hand prior; `calibrate --emit`
+    /// bakes the corpus's own bands.
+    pub cr_bands: &'static [CrBand],
+}
+
+/// One CR's empirical band. `hp`/`ac`/`dpr` are `[q1, median, q3]`
+/// over the corpus rows printed at that CR.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CrBand {
+    pub cr: f32,
+    pub hp: [f32; 3],
+    pub ac: [f32; 3],
+    pub dpr: [f32; 3],
 }
 
 impl Default for BalanceWeights {
@@ -158,6 +176,7 @@ impl Default for BalanceWeights {
             tag_condition_immunity: 0.15,
             tag_save_prof: 0.1,
 
+            cr_bands: &[],
             skew_warn: 2.5,
             target_miss_warn: 1.5,
         }
@@ -203,6 +222,17 @@ impl BalanceWeights {
             DamageType::None => return 0.0,
         };
         self.tier_values[row][tier]
+    }
+
+    /// The corpus band printed for `cr` (exact match; the fitted
+    /// table carries one row per printed CR). None when the weights
+    /// carry no bands (the hand prior) or the CR is off-table.
+    #[must_use]
+    pub fn band_at(&self, cr: f32) -> Option<CrBand> {
+        self.cr_bands
+            .iter()
+            .find(|b| (b.cr - cr).abs() < 0.01)
+            .copied()
     }
 
     /// The stage-2 CR budget for one resistance line (an immunity is
