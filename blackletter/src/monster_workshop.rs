@@ -945,7 +945,7 @@ fn fmt_cr(cr: f32) -> String {
     if cr == cr.trunc() {
         format!("{}", cr as i64)
     } else {
-        format!("{cr}")
+        format!("{cr:.1}")
     }
 }
 
