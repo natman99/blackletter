@@ -1271,7 +1271,8 @@ impl SheetView {
                     .map_or_else(Vec::new, |m| {
                         vec![blackletter_types::feature::Effect::Meter(m)]
                     });
-                    c.add_feature(blackletter_types::feature::Feature { roll_triggers: Vec::new(),
+                    c.add_feature(blackletter_types::feature::Feature {
+                        roll_triggers: Vec::new(),
                         name: f.name.clone(),
                         source: Some(blackletter_types::sheet::source::Source::Single(
                             "SRD (2014)".into(),
@@ -1598,7 +1599,11 @@ impl SheetView {
             Ok(()) => {
                 let m = &self.doc.character.meters.meters[&name];
                 self.report(
-                    format!("{name} restored ({}/{} left)", m.slot_number - m.spent, m.slot_number),
+                    format!(
+                        "{name} restored ({}/{} left)",
+                        m.slot_number - m.spent,
+                        m.slot_number
+                    ),
                     cx,
                 );
             }
@@ -1951,10 +1956,7 @@ impl SheetView {
                     c.purse.gp = (c.purse.gp + delta).max(0);
                     c.purse.push_ledger(delta * 100, "Combat gold adjust");
                 });
-                self.report(
-                    format!("purse {}", self.doc.character.purse.display()),
-                    cx,
-                );
+                self.report(format!("purse {}", self.doc.character.purse.display()), cx);
             }
             5 => {
                 let lvl = (self.doc.character.exhaustion as i64 + delta).clamp(0, 6) as u8;
@@ -2134,11 +2136,7 @@ impl SheetView {
                                 .iter()
                                 .map(|(c, n)| format!("{n}{}", c.label()))
                                 .collect();
-                            let mut msg = format!(
-                                "paid {} ({})",
-                                cp,
-                                given.join("+")
-                            );
+                            let mut msg = format!("paid {} ({})", cp, given.join("+"));
                             if !change.is_empty() {
                                 msg.push_str(&format!(" — change {}", change.join("+")));
                             }
@@ -2166,7 +2164,12 @@ impl SheetView {
                             }
                         });
                         self.report(
-                            format!("{} {} — {}", coin.label(), n, self.doc.character.purse.display()),
+                            format!(
+                                "{} {} — {}",
+                                coin.label(),
+                                n,
+                                self.doc.character.purse.display()
+                            ),
                             cx,
                         );
                     }
@@ -2290,7 +2293,10 @@ impl SheetView {
     fn on_new_custom(&mut self, _: &NewCustom, window: &mut Window, cx: &mut Context<Self>) {
         if self.section == Section::Purse {
             self.field = Some((FieldTarget::NewGem, Field::new("")));
-            self.report("gem / art object — 'name 50gp' (qty xN, value in gp/sp/cp)", cx);
+            self.report(
+                "gem / art object — 'name 50gp' (qty xN, value in gp/sp/cp)",
+                cx,
+            );
             cx.notify();
             return;
         }
@@ -2411,7 +2417,8 @@ impl SheetView {
                 if let Some(m) = meter {
                     effects.push(blackletter_types::sheet::feature::Effect::Meter(m));
                 }
-                let feat = blackletter_types::feature::Feature { roll_triggers: Vec::new(),
+                let feat = blackletter_types::feature::Feature {
+                    roll_triggers: Vec::new(),
                     name: name.clone(),
                     source: None,
                     effects,
@@ -2584,7 +2591,8 @@ impl SheetView {
             }
             PickKind::Feature => {
                 let db = corpus.feature(index)?;
-                c.add_feature(blackletter_types::feature::Feature { roll_triggers: Vec::new(),
+                c.add_feature(blackletter_types::feature::Feature {
+                    roll_triggers: Vec::new(),
                     name: db.name.clone(),
                     source: None,
                     effects: vec![],
@@ -2714,7 +2722,8 @@ impl SheetView {
                     self.report("corpus entry vanished", cx);
                     return;
                 };
-                let feat = blackletter_types::feature::Feature { roll_triggers: Vec::new(),
+                let feat = blackletter_types::feature::Feature {
+                    roll_triggers: Vec::new(),
                     name: db.name.clone(),
                     source: Some(srd()),
                     effects: vec![],
@@ -3094,9 +3103,7 @@ impl SheetView {
             // The Purse section's COINS/GEMS group headers are scroll
             // children too: 2 headers before the first gem row.
             Section::Purse => {
-                self.sel
-                    + usize::from(self.sel >= Self::COIN_ROWS)
-                    + self.expanded_before()
+                self.sel + usize::from(self.sel >= Self::COIN_ROWS) + self.expanded_before()
             }
             Section::Inventory | Section::Companions | Section::Features | Section::Conditions => {
                 self.sel + self.expanded_before()
@@ -4121,14 +4128,16 @@ impl SheetView {
             } else {
                 gp_each(n * coin.cp_value())
             };
-            let mut trailing = vec![div()
-                .font_family(design::MONO)
-                .text_sm()
-                .text_color(if dim { theme::dim() } else { theme::text() })
-                .w(gpui::px(72.))
-                .text_right()
-                .child(n.to_string())
-                .into_any_element()];
+            let mut trailing = vec![
+                div()
+                    .font_family(design::MONO)
+                    .text_sm()
+                    .text_color(if dim { theme::dim() } else { theme::text() })
+                    .w(gpui::px(72.))
+                    .text_right()
+                    .child(n.to_string())
+                    .into_any_element(),
+            ];
             trailing.push(
                 div()
                     .font_family(design::MONO)
@@ -4201,17 +4210,12 @@ impl SheetView {
             .justify_between()
             .px_2()
             .py_1()
-            .child(
-                div()
-                    .font_family(design::MONO)
-                    .text_sm()
-                    .child(format!(
-                        "total: {}   coins: {} ({:.1} lb)",
-                        gp_each(purse.total_cp()),
-                        purse.coin_count(),
-                        purse.weight_lb()
-                    )),
-            )
+            .child(div().font_family(design::MONO).text_sm().child(format!(
+                "total: {}   coins: {} ({:.1} lb)",
+                gp_each(purse.total_cp()),
+                purse.coin_count(),
+                purse.weight_lb()
+            )))
             .child(
                 div()
                     .text_xs()
@@ -4226,14 +4230,12 @@ impl SheetView {
             .take(5)
             .map(|e| {
                 let (mark, color) = match e.delta_cp.cmp(&0) {
-                    std::cmp::Ordering::Greater => (
-                        format!("+{}", gp_each(e.delta_cp)),
-                        theme::good(),
-                    ),
-                    std::cmp::Ordering::Less => (
-                        format!("-{}", gp_each(-e.delta_cp)),
-                        theme::danger(),
-                    ),
+                    std::cmp::Ordering::Greater => {
+                        (format!("+{}", gp_each(e.delta_cp)), theme::good())
+                    }
+                    std::cmp::Ordering::Less => {
+                        (format!("-{}", gp_each(-e.delta_cp)), theme::danger())
+                    }
                     std::cmp::Ordering::Equal => ("⇄".to_string(), theme::muted()),
                 };
                 div()
@@ -4242,23 +4244,30 @@ impl SheetView {
                     .font_family(design::MONO)
                     .text_xs()
                     .child(div().w(gpui::px(96.)).text_color(color).child(mark))
-                    .child(div().text_color(theme::subtext()).truncate().child(e.note.clone()))
+                    .child(
+                        div()
+                            .text_color(theme::subtext())
+                            .truncate()
+                            .child(e.note.clone()),
+                    )
             })
             .collect();
         let footers = if ledger.is_empty() {
             vec![]
         } else {
-            vec![div()
-                .border_t_1()
-                .border_color(theme::border())
-                .px_2()
-                .py_1()
-                .flex()
-                .flex_col()
-                .gap_0()
-                .child(div().text_xs().text_color(theme::dim()).child("LEDGER"))
-                .children(ledger)
-                .into_any_element()]
+            vec![
+                div()
+                    .border_t_1()
+                    .border_color(theme::border())
+                    .px_2()
+                    .py_1()
+                    .flex()
+                    .flex_col()
+                    .gap_0()
+                    .child(div().text_xs().text_color(theme::dim()).child("LEDGER"))
+                    .children(ledger)
+                    .into_any_element(),
+            ]
         };
         self.section_frame(Some(header.into_any_element()), rows, footers)
     }
@@ -4298,7 +4307,10 @@ impl SheetView {
         }
         if self.sel == self.purse_rows() - 1 {
             self.field = Some((FieldTarget::NewGem, Field::new("")));
-            self.report("gem / art object — 'name 50gp' (qty xN, value in gp/sp/cp)", cx);
+            self.report(
+                "gem / art object — 'name 50gp' (qty xN, value in gp/sp/cp)",
+                cx,
+            );
         }
     }
 
@@ -4323,7 +4335,11 @@ impl SheetView {
         let sold = self.doc.edit_return(|c| c.purse.sell_treasure(gem_idx));
         match sold {
             Some(cp) => self.report(
-                format!("sold for {} — {}", cp as f64 / 100.0, self.doc.character.purse.display()),
+                format!(
+                    "sold for {} — {}",
+                    cp as f64 / 100.0,
+                    self.doc.character.purse.display()
+                ),
                 cx,
             ),
             None => self.report("nothing to sell", cx),
@@ -4359,7 +4375,10 @@ impl SheetView {
     /// Parse purse shorthand: bare number = the selected coin (or gp
     /// off the add row); '15g 5s', '2p 4g', '30cp' = explicit coins;
     /// a ';note' tail rides the ledger.
-    fn parse_purse_amount(text: &str, default: blackletter_types::sheet::purse::Coin) -> Option<i64> {
+    fn parse_purse_amount(
+        text: &str,
+        default: blackletter_types::sheet::purse::Coin,
+    ) -> Option<i64> {
         use blackletter_types::sheet::purse::Coin;
         let text = text.trim();
         if text.is_empty() {
@@ -5943,7 +5962,10 @@ impl SheetView {
             return;
         }
         if self.section != Section::Features {
-            self.report("D removes entries on the Spells, Purse, and Features tabs", cx);
+            self.report(
+                "D removes entries on the Spells, Purse, and Features tabs",
+                cx,
+            );
             return;
         }
         let grants = self.grant_rows().len();
@@ -8210,7 +8232,10 @@ mod tests {
             (c.health.current, c.classes.classes[0].healing_die_remaining)
         });
         assert_eq!(dice2, 1, "the die comes back");
-        assert!(hp2 < healed_hp, "the heal is taken back ({hp2} < {healed_hp})");
+        assert!(
+            hp2 < healed_hp,
+            "the heal is taken back ({hp2} < {healed_hp})"
+        );
         // Row 9 = death save roll. While standing (HP > 0) the roll is
         // REFUSED (2026-11-29: the engine resets pips at HP > 0, which
         // looked like a flip-flopping counter), so pips stay at zero.
@@ -8807,7 +8832,8 @@ mod tests {
                         },
                     ),
                 );
-                c.features.inner.push(Feature { roll_triggers: Vec::new(),
+                c.features.inner.push(Feature {
+                    roll_triggers: Vec::new(),
                     name: "Test Charge".into(),
                     source: None,
                     effects: vec![Effect::Meter(c.meters.meters["test_charge"].clone())],

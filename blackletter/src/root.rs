@@ -539,8 +539,10 @@ impl RootView {
                 if insert {
                     vec![("esc", "done"), ("enter", "commit")]
                 } else {
-                    let compare =
-                        self.wiki.as_ref().is_some_and(|w| w.read(cx).compare_mode());
+                    let compare = self
+                        .wiki
+                        .as_ref()
+                        .is_some_and(|w| w.read(cx).compare_mode());
                     let mut keys = vec![
                         ("i", "query"),
                         ("j/k", "move"),
@@ -1304,7 +1306,10 @@ impl RootView {
             .unwrap_or_default();
         view.update(cx, |v, cx| {
             v.set_campaign_root(root);
-            v.set_party(blackletter_types::workshop::PartySnapshot::from_characters(&party), cx);
+            v.set_party(
+                blackletter_types::workshop::PartySnapshot::from_characters(&party),
+                cx,
+            );
         });
         window.focus(&view.read(cx).focus_handle(cx), cx);
         cx.notify();
@@ -1688,12 +1693,9 @@ impl Render for RootView {
                                     .flex()
                                     .flex_col()
                                     .child(self.workshop_sub_bar(cx))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_h_0()
-                                            .child(self.monster_workshop.clone().expect("ensured on entry")),
-                                    )
+                                    .child(div().flex_1().min_h_0().child(
+                                        self.monster_workshop.clone().expect("ensured on entry"),
+                                    ))
                                     .into_any_element(),
                                 (None, tab, _) => div()
                                     .size_full()
@@ -2461,8 +2463,8 @@ mod tests {
         let focused = window
             .update(cx, |_, window, cx| window.focused(cx))
             .unwrap();
-        let wizard_handle = root
-            .read_with(cx, |r, cx| r.wizard().unwrap().read(cx).focus_handle(cx));
+        let wizard_handle =
+            root.read_with(cx, |r, cx| r.wizard().unwrap().read(cx).focus_handle(cx));
         assert_eq!(
             focused.as_ref(),
             Some(&wizard_handle),

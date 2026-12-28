@@ -151,7 +151,10 @@ mod tests {
             mode: StoredMode::Dungeon,
             theme: crate::theme::ThemeSetting::Gold,
             window_size: Some((1200., 800.)),
-            jumps: vec![("spell".into(), "fire-bolt".into()), (String::new(), String::new())],
+            jumps: vec![
+                ("spell".into(), "fire-bolt".into()),
+                (String::new(), String::new()),
+            ],
         };
         save(&path, &s).unwrap();
         assert_eq!(load(&path), s);

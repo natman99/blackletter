@@ -19,10 +19,10 @@
 use std::sync::Arc;
 
 use blackletter_types::database::corpus::Corpus;
+use blackletter_types::sheet::Score;
 use blackletter_types::sheet::condition::ConditionKind;
 use blackletter_types::sheet::damage::DamageType;
 use blackletter_types::sheet::roll::Roll;
-use blackletter_types::sheet::Score;
 use blackletter_types::workshop::monster::{
     ActionKind, BalanceReport, BalanceWarning, DamageDefense, MonsterAction, MonsterSpec,
     MonsterTrait, TraitEffect,
@@ -236,17 +236,71 @@ impl MonsterWorkshopView {
                 flagged,
             });
         };
-        push("STATS", "name".into(), s.name.clone(), EditTarget::Name, false);
-        push("STATS", "size".into(), s.size.clone(), EditTarget::Size, false);
-        push("STATS", "type".into(), s.creature_type.clone(), EditTarget::Type, false);
-        push("STATS", "target CR".into(), fmt_cr(s.target_cr), EditTarget::TargetCr, false);
-        for (i, name) in ["str", "dex", "con", "int", "wis", "cha"].iter().enumerate() {
-            push("STATS", (*name).into(), s.abilities.iter()[i].base.to_string(), EditTarget::Ability(i), false);
+        push(
+            "STATS",
+            "name".into(),
+            s.name.clone(),
+            EditTarget::Name,
+            false,
+        );
+        push(
+            "STATS",
+            "size".into(),
+            s.size.clone(),
+            EditTarget::Size,
+            false,
+        );
+        push(
+            "STATS",
+            "type".into(),
+            s.creature_type.clone(),
+            EditTarget::Type,
+            false,
+        );
+        push(
+            "STATS",
+            "target CR".into(),
+            fmt_cr(s.target_cr),
+            EditTarget::TargetCr,
+            false,
+        );
+        for (i, name) in ["str", "dex", "con", "int", "wis", "cha"]
+            .iter()
+            .enumerate()
+        {
+            push(
+                "STATS",
+                (*name).into(),
+                s.abilities.iter()[i].base.to_string(),
+                EditTarget::Ability(i),
+                false,
+            );
         }
-        push("DEFENSE", "AC".into(), s.ac.to_string(), EditTarget::Ac, false);
-        push("DEFENSE", "AC from".into(), s.ac_source.clone(), EditTarget::AcSource, false);
-        push("DEFENSE", "HP dice".into(), dice_text(&s.hp_dice), EditTarget::HpDice, false);
-        for (i, name) in ["walk", "climb", "swim", "fly", "burrow"].iter().enumerate() {
+        push(
+            "DEFENSE",
+            "AC".into(),
+            s.ac.to_string(),
+            EditTarget::Ac,
+            false,
+        );
+        push(
+            "DEFENSE",
+            "AC from".into(),
+            s.ac_source.clone(),
+            EditTarget::AcSource,
+            false,
+        );
+        push(
+            "DEFENSE",
+            "HP dice".into(),
+            dice_text(&s.hp_dice),
+            EditTarget::HpDice,
+            false,
+        );
+        for (i, name) in ["walk", "climb", "swim", "fly", "burrow"]
+            .iter()
+            .enumerate()
+        {
             let ft = match i {
                 0 => s.speeds.walk,
                 1 => s.speeds.climb,
@@ -254,7 +308,13 @@ impl MonsterWorkshopView {
                 3 => s.speeds.fly,
                 _ => s.speeds.burrow,
             };
-            push("SPEED", (*name).into(), ft.map_or("-".into(), |v| v.to_string()), EditTarget::Speed(i), false);
+            push(
+                "SPEED",
+                (*name).into(),
+                ft.map_or("-".into(), |v| v.to_string()),
+                EditTarget::Speed(i),
+                false,
+            );
         }
         for (li, (list_name, list)) in [
             ("resist", &s.defenses.resistances),
@@ -265,32 +325,121 @@ impl MonsterWorkshopView {
         .enumerate()
         {
             for (i, d) in list.iter().enumerate() {
-                push("DEFENSES", format!("{list_name} #{i}"), defense_text(d), EditTarget::Defense(li, Some(i)), false);
+                push(
+                    "DEFENSES",
+                    format!("{list_name} #{i}"),
+                    defense_text(d),
+                    EditTarget::Defense(li, Some(i)),
+                    false,
+                );
             }
-            push("DEFENSES", format!("+ {list_name}"), "poison / fire / bps".into(), EditTarget::Defense(li, None), false);
+            push(
+                "DEFENSES",
+                format!("+ {list_name}"),
+                "poison / fire / bps".into(),
+                EditTarget::Defense(li, None),
+                false,
+            );
         }
         for (i, c) in s.defenses.condition_immunities.iter().enumerate() {
-            push("DEFENSES", format!("cond-imm #{i}"), condition_text(c), EditTarget::ConditionImmunity(Some(i)), false);
+            push(
+                "DEFENSES",
+                format!("cond-imm #{i}"),
+                condition_text(c),
+                EditTarget::ConditionImmunity(Some(i)),
+                false,
+            );
         }
-        push("DEFENSES", "+ cond-imm".into(), "stunned / charmed / ...".into(), EditTarget::ConditionImmunity(None), false);
+        push(
+            "DEFENSES",
+            "+ cond-imm".into(),
+            "stunned / charmed / ...".into(),
+            EditTarget::ConditionImmunity(None),
+            false,
+        );
         for (i, sv) in s.defenses.save_proficiencies.iter().enumerate() {
-            push("DEFENSES", format!("save #{i}"), format!("{sv:?}").to_lowercase(), EditTarget::SaveProf(Some(i)), false);
+            push(
+                "DEFENSES",
+                format!("save #{i}"),
+                format!("{sv:?}").to_lowercase(),
+                EditTarget::SaveProf(Some(i)),
+                false,
+            );
         }
-        push("DEFENSES", "+ save".into(), "str dex con int wis cha".into(), EditTarget::SaveProf(None), false);
+        push(
+            "DEFENSES",
+            "+ save".into(),
+            "str dex con int wis cha".into(),
+            EditTarget::SaveProf(None),
+            false,
+        );
         for t in &s.traits {
             let pills: Vec<String> = t.effects.iter().map(effect_pill).collect();
-            let flagged = t.effects.iter().any(|e| matches!(e, TraitEffect::CustomProseOnly));
-            push("TRAITS", t.name.clone(), pills.join(" "), EditTarget::Readonly, flagged);
+            let flagged = t
+                .effects
+                .iter()
+                .any(|e| matches!(e, TraitEffect::CustomProseOnly));
+            push(
+                "TRAITS",
+                t.name.clone(),
+                pills.join(" "),
+                EditTarget::Readonly,
+                flagged,
+            );
         }
         for (i, a) in s.actions.iter().enumerate() {
-            push("ACTIONS", a.name.clone(), kind_label(a.kind).into(), EditTarget::Action(i, ActionField::Kind), false);
-            push("ACTIONS", "  to hit".into(), a.to_hit.map_or("-".into(), |v| v.to_string()), EditTarget::Action(i, ActionField::ToHit), false);
-            push("ACTIONS", "  damage".into(), a.damage.as_ref().map_or("-".into(), |d| dice_text(d)), EditTarget::Action(i, ActionField::Damage), false);
-            push("ACTIONS", "  save DC".into(), a.save.map_or("-".into(), |(ab, dc)| format!("{:?} {dc}", ab).to_lowercase()), EditTarget::Action(i, ActionField::SaveDc), false);
-            push("ACTIONS", "  recharge".into(), a.recharge.map_or("-".into(), |r| r.to_string()), EditTarget::Action(i, ActionField::Recharge), false);
-            push("ACTIONS", "  targets".into(), a.targets_assumed.to_string(), EditTarget::Action(i, ActionField::Targets), false);
+            push(
+                "ACTIONS",
+                a.name.clone(),
+                kind_label(a.kind).into(),
+                EditTarget::Action(i, ActionField::Kind),
+                false,
+            );
+            push(
+                "ACTIONS",
+                "  to hit".into(),
+                a.to_hit.map_or("-".into(), |v| v.to_string()),
+                EditTarget::Action(i, ActionField::ToHit),
+                false,
+            );
+            push(
+                "ACTIONS",
+                "  damage".into(),
+                a.damage.as_ref().map_or("-".into(), |d| dice_text(d)),
+                EditTarget::Action(i, ActionField::Damage),
+                false,
+            );
+            push(
+                "ACTIONS",
+                "  save DC".into(),
+                a.save.map_or("-".into(), |(ab, dc)| {
+                    format!("{:?} {dc}", ab).to_lowercase()
+                }),
+                EditTarget::Action(i, ActionField::SaveDc),
+                false,
+            );
+            push(
+                "ACTIONS",
+                "  recharge".into(),
+                a.recharge.map_or("-".into(), |r| r.to_string()),
+                EditTarget::Action(i, ActionField::Recharge),
+                false,
+            );
+            push(
+                "ACTIONS",
+                "  targets".into(),
+                a.targets_assumed.to_string(),
+                EditTarget::Action(i, ActionField::Targets),
+                false,
+            );
         }
-        push("ACTIONS", "legendary".into(), s.legendary_actions.to_string(), EditTarget::LegendaryActions, false);
+        push(
+            "ACTIONS",
+            "legendary".into(),
+            s.legendary_actions.to_string(),
+            EditTarget::LegendaryActions,
+            false,
+        );
         rows
     }
 
@@ -595,7 +744,9 @@ impl MonsterWorkshopView {
                 }
                 _ => false,
             },
-            EditTarget::ConditionImmunity(Some(i)) if i < self.spec.defenses.condition_immunities.len() => {
+            EditTarget::ConditionImmunity(Some(i))
+                if i < self.spec.defenses.condition_immunities.len() =>
+            {
                 self.spec.defenses.condition_immunities.remove(i);
                 true
             }
@@ -645,21 +796,31 @@ impl MonsterWorkshopView {
                     (
                         name.to_string(),
                         name.to_string(),
-                        effects.iter().map(effect_pill).collect::<Vec<_>>().join(" "),
+                        effects
+                            .iter()
+                            .map(effect_pill)
+                            .collect::<Vec<_>>()
+                            .join(" "),
                     )
                 })
                 .collect();
         let view = cx.entity().downgrade();
         let picker = cx.new(|cx| {
-            Picker::with_rows(PickKind::Trait, rows, move |outcome, window, cx| match outcome {
-                PickerOutcome::Chosen(name) => {
-                    view.update(cx, |v, cx| v.apply_trait_choice(&name, cx)).ok();
-                    view.update(cx, |v, cx| v.on_picker_done(window, cx)).ok();
-                }
-                PickerOutcome::Cancelled => {
-                    view.update(cx, |v, cx| v.on_picker_done(window, cx)).ok();
-                }
-            }, cx)
+            Picker::with_rows(
+                PickKind::Trait,
+                rows,
+                move |outcome, window, cx| match outcome {
+                    PickerOutcome::Chosen(name) => {
+                        view.update(cx, |v, cx| v.apply_trait_choice(&name, cx))
+                            .ok();
+                        view.update(cx, |v, cx| v.on_picker_done(window, cx)).ok();
+                    }
+                    PickerOutcome::Cancelled => {
+                        view.update(cx, |v, cx| v.on_picker_done(window, cx)).ok();
+                    }
+                },
+                cx,
+            )
         });
         self.show_picker(picker, window, cx);
     }
@@ -715,15 +876,20 @@ impl MonsterWorkshopView {
             .collect();
         let view = cx.entity().downgrade();
         let picker = cx.new(|cx| {
-            Picker::with_rows(PickKind::Character, rows, move |outcome, window, cx| match outcome {
-                PickerOutcome::Chosen(index) => {
-                    view.update(cx, |v, cx| v.apply_clone(&index, cx)).ok();
-                    view.update(cx, |v, cx| v.on_picker_done(window, cx)).ok();
-                }
-                PickerOutcome::Cancelled => {
-                    view.update(cx, |v, cx| v.on_picker_done(window, cx)).ok();
-                }
-            }, cx)
+            Picker::with_rows(
+                PickKind::Character,
+                rows,
+                move |outcome, window, cx| match outcome {
+                    PickerOutcome::Chosen(index) => {
+                        view.update(cx, |v, cx| v.apply_clone(&index, cx)).ok();
+                        view.update(cx, |v, cx| v.on_picker_done(window, cx)).ok();
+                    }
+                    PickerOutcome::Cancelled => {
+                        view.update(cx, |v, cx| v.on_picker_done(window, cx)).ok();
+                    }
+                },
+                cx,
+            )
         });
         self.show_picker(picker, window, cx);
     }
@@ -755,13 +921,19 @@ impl MonsterWorkshopView {
             rows.retain(|r| r.get("index").and_then(|i| i.as_str()) != Some(&index));
             rows.push(row);
             rows.sort_by_key(|r| {
-                r.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string()
+                r.get("name")
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("")
+                    .to_string()
             });
             std::fs::write(&path, serde_json::to_string_pretty(&rows)?)?;
             Ok(())
         })();
         match result {
-            Ok(()) => self.say(format!("exported {} to {}", self.spec.name, path.display()), cx),
+            Ok(()) => self.say(
+                format!("exported {} to {}", self.spec.name, path.display()),
+                cx,
+            ),
             Err(e) => self.say(format!("export failed: {e}"), cx),
         }
     }
@@ -983,7 +1155,10 @@ pub fn workshop_export_row(spec: &MonsterSpec) -> serde_json::Value {
     let d = &spec.defenses;
     let dice = |r: &Roll| r.to_string().trim().replace(' ', "");
     let mut speeds = serde_json::Map::new();
-    speeds.insert("walk".into(), serde_json::json!(format!("{} ft.", spec.speeds.walk.unwrap_or(0))));
+    speeds.insert(
+        "walk".into(),
+        serde_json::json!(format!("{} ft.", spec.speeds.walk.unwrap_or(0))),
+    );
     for (key, ft) in [
         ("climb", spec.speeds.climb),
         ("swim", spec.speeds.swim),
@@ -1159,27 +1334,31 @@ impl Render for MonsterWorkshopView {
         };
         let rows = self.rows();
 
-        let template_button =
-            |this: &mut MonsterWorkshopView,
-             cx: &mut Context<Self>,
-             key: &'static str,
-             label: &'static str,
-             name: &'static str| {
-                div()
-                    .id(SharedString::from(format!("tpl-{name}")))
-                    .h(gpui::px(design::ROW))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .rounded_sm()
-                    .bg(theme::surface_alt())
-                    .px_2()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.load_spec(template(name), cx);
-                    }))
-                    .child(div().text_xs().text_color(theme::faint()).child(key.to_string()))
-                    .child(div().child(label.to_string()))
-            };
+        let template_button = |this: &mut MonsterWorkshopView,
+                               cx: &mut Context<Self>,
+                               key: &'static str,
+                               label: &'static str,
+                               name: &'static str| {
+            div()
+                .id(SharedString::from(format!("tpl-{name}")))
+                .h(gpui::px(design::ROW))
+                .flex()
+                .items_center()
+                .gap_2()
+                .rounded_sm()
+                .bg(theme::surface_alt())
+                .px_2()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.load_spec(template(name), cx);
+                }))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::faint())
+                        .child(key.to_string()),
+                )
+                .child(div().child(label.to_string()))
+        };
 
         let left_rail = div()
             .w(gpui::px(200.))
@@ -1189,7 +1368,12 @@ impl Render for MonsterWorkshopView {
             .px_2()
             .py_1()
             .bg(theme::surface())
-            .child(div().text_xs().text_color(theme::faint()).child("QUICK START"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child("QUICK START"),
+            )
             .child(template_button(self, cx, "1", "Brute", "Brute"))
             .child(template_button(self, cx, "2", "Skirmisher", "Skirmisher"))
             .child(template_button(self, cx, "3", "Controller", "Controller"))
@@ -1224,7 +1408,11 @@ impl Render for MonsterWorkshopView {
                     .items_center()
                     .gap_2()
                     .px_2()
-                    .bg(if selected { theme::surface() } else { theme::surface_alt() })
+                    .bg(if selected {
+                        theme::surface()
+                    } else {
+                        theme::surface_alt()
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.commit_edit(cx);
                         this.sel = i;
@@ -1240,7 +1428,11 @@ impl Render for MonsterWorkshopView {
                         .text_ellipsis()
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .text_color(if row.flagged { theme::warn() } else { theme::subtext() })
+                        .text_color(if row.flagged {
+                            theme::warn()
+                        } else {
+                            theme::subtext()
+                        })
                         .child(row.value.clone())
                         .into_any_element()
                 };
@@ -1384,11 +1576,27 @@ impl Render for MonsterWorkshopView {
                 .child(div().font_family(design::MONO).child(eff))
         };
         let mut tele_rows = vec![
-            stat("HP", (r.raw_hp as i64).to_string(), (r.effective_hp as i64).to_string()),
-            stat("AC", self.spec.ac.to_string(), format!("{:.0}", r.effective_ac)),
+            stat(
+                "HP",
+                (r.raw_hp as i64).to_string(),
+                (r.effective_hp as i64).to_string(),
+            ),
+            stat(
+                "AC",
+                self.spec.ac.to_string(),
+                format!("{:.0}", r.effective_ac),
+            ),
             stat("DPR (3-rd)", format!("{:.1}", r.dpr_3_round), String::new()),
-            stat("Atk/DC eff", String::new(), format!("{:.1}", r.effective_attack_or_dc)),
-            stat("traits adj", String::new(), format!("{:+.1}", r.trait_cr_adjust)),
+            stat(
+                "Atk/DC eff",
+                String::new(),
+                format!("{:.1}", r.effective_attack_or_dc),
+            ),
+            stat(
+                "traits adj",
+                String::new(),
+                format!("{:+.1}", r.trait_cr_adjust),
+            ),
         ];
         for w in &r.warnings {
             let (label, danger) = match w {
@@ -1406,8 +1614,16 @@ impl Render for MonsterWorkshopView {
                     format!("one-shot {character} ({hit_avg:.0} > {max_hp})"),
                     true,
                 ),
-                BalanceWarning::OutOfBand { cr, which, value, band } => (
-                    format!("{which} {value:.0} outside CR {cr} band {:.0}-{:.0}", band[0], band[2]),
+                BalanceWarning::OutOfBand {
+                    cr,
+                    which,
+                    value,
+                    band,
+                } => (
+                    format!(
+                        "{which} {value:.0} outside CR {cr} band {:.0}-{:.0}",
+                        band[0], band[2]
+                    ),
                     false,
                 ),
                 BalanceWarning::PartyResistanceReality {
@@ -1435,7 +1651,11 @@ impl Render for MonsterWorkshopView {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(if danger { theme::danger() } else { theme::warn() })
+                            .text_color(if danger {
+                                theme::danger()
+                            } else {
+                                theme::warn()
+                            })
                             .child(label),
                     ),
             );
@@ -1463,7 +1683,12 @@ impl Render for MonsterWorkshopView {
             .px_2()
             .py_1()
             .bg(theme::surface())
-            .child(div().text_xs().text_color(theme::faint()).child("BALANCE TELEMETRY"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child("BALANCE TELEMETRY"),
+            )
             .child(cr_line)
             .child(split)
             .child(div().flex().flex_col().gap_1().children(tele_rows));
@@ -1518,9 +1743,9 @@ impl Render for MonsterWorkshopView {
             }))
             .on_action(cx.listener(|this, _: &MonsterAddAction, _, cx| this.add_action(cx)))
             .on_action(cx.listener(|this, _: &MonsterDelete, _, cx| this.delete_row(cx)))
-            .on_action(cx.listener(|this, _: &MonsterClone, window, cx| {
-                this.clone_picker(window, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &MonsterClone, window, cx| this.clone_picker(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &MonsterExport, _, cx| this.export(cx)))
             .on_action(cx.listener(|this, _: &MonsterTemplateBrute, _, cx| {
                 this.load_spec(template("Brute"), cx)
@@ -1535,12 +1760,12 @@ impl Render for MonsterWorkshopView {
                 this.load_spec(template("Boss"), cx)
             }))
             .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .child(div().text_sm().text_color(theme::faint()).child(self.status.clone())),
+                div().flex().gap_2().px_2().py_1().child(
+                    div()
+                        .text_sm()
+                        .text_color(theme::faint())
+                        .child(self.status.clone()),
+                ),
             )
             .child(
                 div()
@@ -1593,9 +1818,7 @@ mod tests {
             move |_, cx| MonsterWorkshopView::new(corpus.clone(), cx)
         });
         let entity = window.root(cx).unwrap();
-        window
-            .update(cx, |v, _, _| v.set_entity(entity))
-            .unwrap();
+        window.update(cx, |v, _, _| v.set_entity(entity)).unwrap();
         window
             .update(cx, |v, window, cx| window.focus(&v.focus_handle(cx), cx))
             .unwrap();
@@ -1649,10 +1872,8 @@ mod tests {
 
     #[gpui::test]
     fn export_writes_a_row_the_corpus_type_parses(cx: &mut TestAppContext) {
-        let dir = std::env::temp_dir().join(format!(
-            "blackletter-export-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("blackletter-export-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let view = view(cx);
         view.update(cx, |v, _, cx| {

@@ -1187,11 +1187,7 @@ impl WikiView {
                 // bar clears when one of its endpoint chips is clicked.
                 let want = parse_cr(value).unwrap_or(0.0);
                 q.cr = match q.cr {
-                    Some((lo, hi))
-                        if (lo - want).abs() < 0.01 || (hi - want).abs() < 0.01 =>
-                    {
-                        None
-                    }
+                    Some((lo, hi)) if (lo - want).abs() < 0.01 || (hi - want).abs() < 0.01 => None,
                     _ => Some((want, want)),
                 };
             }
@@ -1310,7 +1306,11 @@ impl WikiView {
     /// (campaign-layer kinds). Tests assert campaign rows reach the
     /// rail; the rail renders them under `VAULT: <CAMPAIGN>`.
     pub fn rail_counts(&self) -> Vec<(WikiKind, usize)> {
-        self.counts.iter().chain(self.vault_counts.iter()).copied().collect()
+        self.counts
+            .iter()
+            .chain(self.vault_counts.iter())
+            .copied()
+            .collect()
     }
 
     pub fn open_by_name(
@@ -1459,12 +1459,14 @@ impl WikiView {
     fn current_siblings(&self) -> Option<(usize, Vec<WikiRef>)> {
         let row = self.sel_row()?;
         let segs = &self.index.row(row).lineage;
-        segs.iter().enumerate().rev().find(|(_, s)| !s.siblings.is_empty()).map(
-            |(tier, s)| {
+        segs.iter()
+            .enumerate()
+            .rev()
+            .find(|(_, s)| !s.siblings.is_empty())
+            .map(|(tier, s)| {
                 let sibs = s.siblings.clone();
                 (tier, sibs)
-            },
-        )
+            })
     }
 
     /// `shift-h`/`shift-l`: step to the previous/next sibling in the
@@ -1477,7 +1479,10 @@ impl WikiView {
             return;
         };
         let Some(row) = self.sel_row() else { return };
-        let me = (self.index.row(row).id.kind, self.index.row(row).id.index.clone());
+        let me = (
+            self.index.row(row).id.kind,
+            self.index.row(row).id.index.clone(),
+        );
         let cur = sibs.iter().position(|s| *s == me).unwrap_or(0);
         let next = (cur as isize + delta).rem_euclid(sibs.len() as isize) as usize;
         self.jump(&sibs[next], cx);
@@ -1682,10 +1687,8 @@ impl WikiView {
                 "Save smart query".to_string(),
                 &[("name", String::new())],
                 move |outcome, window, cx| {
-                    wiki.update(cx, |v, cx| {
-                        v.on_save_form(outcome, &dsl, window, cx)
-                    })
-                    .ok();
+                    wiki.update(cx, |v, cx| v.on_save_form(outcome, &dsl, window, cx))
+                        .ok();
                 },
                 cx,
             )
@@ -1754,7 +1757,8 @@ impl WikiView {
                 cx.notify();
             }
             Err(e) => {
-                self.status = Some(format!("saved query {name} won't parse: {e}", name = q.name).into());
+                self.status =
+                    Some(format!("saved query {name} won't parse: {e}", name = q.name).into());
                 cx.notify();
             }
         }
@@ -1793,7 +1797,13 @@ impl WikiView {
     fn toggle_popover(&mut self, tier: usize, cx: &mut Context<Self>) {
         self.popover = if self.popover == Some(tier) {
             None
-        } else if self.index.row(self.sel_row().unwrap_or(0)).lineage.get(tier).is_some_and(|s| !s.siblings.is_empty()) {
+        } else if self
+            .index
+            .row(self.sel_row().unwrap_or(0))
+            .lineage
+            .get(tier)
+            .is_some_and(|s| !s.siblings.is_empty())
+        {
             Some(tier)
         } else {
             None
@@ -1853,7 +1863,10 @@ impl WikiView {
             }
         }
         if q.casting != CastingBucket::Any {
-            out.push((Group::Casting, format!("{:?}", q.casting).to_lowercase().into()));
+            out.push((
+                Group::Casting,
+                format!("{:?}", q.casting).to_lowercase().into(),
+            ));
         }
         for c in &q.components {
             out.push((Group::Components, c.clone().into()));
@@ -1865,16 +1878,25 @@ impl WikiView {
             out.push((Group::Saves, s.clone().into()));
         }
         if q.attack != AttackFilter::Any {
-            out.push((Group::Attack, format!("{:?}", q.attack).to_lowercase().into()));
+            out.push((
+                Group::Attack,
+                format!("{:?}", q.attack).to_lowercase().into(),
+            ));
         }
         if q.range != RangeBucket::Any {
             out.push((Group::Range, format!("{:?}", q.range).to_lowercase().into()));
         }
         if q.duration != DurationBucket::Any {
-            out.push((Group::Duration, format!("{:?}", q.duration).to_lowercase().into()));
+            out.push((
+                Group::Duration,
+                format!("{:?}", q.duration).to_lowercase().into(),
+            ));
         }
         for (a, m) in &q.prereq_abilities {
-            out.push((Group::Prereqs, if *m > 0 { format!("{a}{m}") } else { a.clone() }.into()));
+            out.push((
+                Group::Prereqs,
+                if *m > 0 { format!("{a}{m}") } else { a.clone() }.into(),
+            ));
         }
         for c in &q.categories {
             out.push((Group::Categories, c.clone().into()));
@@ -2254,19 +2276,20 @@ impl WikiView {
             if let Some(ability) = ability {
                 // Highest slot level the class ever unlocks, and the
                 // level it first appears at, classify the caster.
-                let slots_of = |sc: &blackletter_types::database::level::SpellcastingProgression| -> [i32; 9] {
-                    [
-                        sc.spell_slots_level_1.unwrap_or(0),
-                        sc.spell_slots_level_2.unwrap_or(0),
-                        sc.spell_slots_level_3.unwrap_or(0),
-                        sc.spell_slots_level_4.unwrap_or(0),
-                        sc.spell_slots_level_5.unwrap_or(0),
-                        sc.spell_slots_level_6.unwrap_or(0),
-                        sc.spell_slots_level_7.unwrap_or(0),
-                        sc.spell_slots_level_8.unwrap_or(0),
-                        sc.spell_slots_level_9.unwrap_or(0),
-                    ]
-                };
+                let slots_of =
+                    |sc: &blackletter_types::database::level::SpellcastingProgression| -> [i32; 9] {
+                        [
+                            sc.spell_slots_level_1.unwrap_or(0),
+                            sc.spell_slots_level_2.unwrap_or(0),
+                            sc.spell_slots_level_3.unwrap_or(0),
+                            sc.spell_slots_level_4.unwrap_or(0),
+                            sc.spell_slots_level_5.unwrap_or(0),
+                            sc.spell_slots_level_6.unwrap_or(0),
+                            sc.spell_slots_level_7.unwrap_or(0),
+                            sc.spell_slots_level_8.unwrap_or(0),
+                            sc.spell_slots_level_9.unwrap_or(0),
+                        ]
+                    };
                 let top = self
                     .corpus
                     .levels
@@ -2289,14 +2312,13 @@ impl WikiView {
                             .corpus
                             .levels
                             .iter()
-                            .filter(|l| {
-                                l.class.index == row.id.index && l.subclass.is_none()
-                            })
+                            .filter(|l| l.class.index == row.id.index && l.subclass.is_none())
                             .filter_map(|l| l.spellcasting.as_ref())
                             .collect();
-                        if rows.iter().all(|sc| {
-                            slots_of(sc).iter().filter(|&&n| n > 0).count() <= 1
-                        }) {
+                        if rows
+                            .iter()
+                            .all(|sc| slots_of(sc).iter().filter(|&&n| n > 0).count() <= 1)
+                        {
                             "Pact"
                         } else {
                             "Cantrip-only"
@@ -2304,10 +2326,7 @@ impl WikiView {
                     }
                     _ => "Cantrip-only",
                 };
-                if let Some(cell) = stats
-                    .iter_mut()
-                    .find(|(k, _)| k == "Casting")
-                {
+                if let Some(cell) = stats.iter_mut().find(|(k, _)| k == "Casting") {
                     cell.1 = format!("{ability} ({kind})");
                 }
             } else if let Some(cell) = stats.iter_mut().find(|(k, _)| k == "Casting") {
@@ -2456,15 +2475,15 @@ impl WikiView {
                         let mut feats: Vec<(&str, &str, bool)> = l
                             .features
                             .iter()
-                            .filter(|f| {
-                                !sub.is_some_and(|_| f.name.ends_with(" feature"))
-                            })
+                            .filter(|f| !sub.is_some_and(|_| f.name.ends_with(" feature")))
                             .map(|f| (f.name.as_str(), f.index.as_str(), false))
                             .collect();
                         if let Some(sr) = sub {
-                            feats.extend(sr.features.iter().map(|f| {
-                                (f.name.as_str(), f.index.as_str(), true)
-                            }));
+                            feats.extend(
+                                sr.features
+                                    .iter()
+                                    .map(|f| (f.name.as_str(), f.index.as_str(), true)),
+                            );
                         }
                         let features = feats
                             .into_iter()
@@ -2493,10 +2512,14 @@ impl WikiView {
         // L1, 2nd at L2..4, ...). The ledger then labels the columns
         // "Slots" and marks the active slot level per row.
         let pact = {
-            let casting: Vec<&ProgressRow> =
-                progression.iter().filter(|r| r.slots.iter().any(|&n| n > 0)).collect();
+            let casting: Vec<&ProgressRow> = progression
+                .iter()
+                .filter(|r| r.slots.iter().any(|&n| n > 0))
+                .collect();
             !casting.is_empty()
-                && casting.iter().all(|r| r.slots.iter().filter(|&&n| n > 0).count() == 1)
+                && casting
+                    .iter()
+                    .all(|r| r.slots.iter().filter(|&&n| n > 0).count() == 1)
                 && casting.len() > 3
         };
         // Sheet-aware overlay: known badge + clone-and-diff effect preview.
@@ -2573,12 +2596,9 @@ impl WikiView {
                                     .spell
                                     .as_ref()
                                     .is_some_and(|f| f.classes.iter().any(|c| c == &row.id.index))
-                                || r.facets
-                                    .feature
-                                    .as_ref()
-                                    .is_some_and(|f| {
-                                        f.class.as_deref() == Some(row.id.index.as_str())
-                                    })
+                                || r.facets.feature.as_ref().is_some_and(|f| {
+                                    f.class.as_deref() == Some(row.id.index.as_str())
+                                })
                         })
                         .count()
                 };
@@ -2627,20 +2647,16 @@ impl WikiView {
                 // The innermost tier with siblings: the subclass kit,
                 // the parent feature's variants, the school's level
                 // bucket — whatever tier this entry actually lives in.
-                let inner = row
-                    .lineage
-                    .iter()
-                    .rev()
-                    .find(|s| !s.siblings.is_empty());
+                let inner = row.lineage.iter().rev().find(|s| !s.siblings.is_empty());
                 inner
                     .map(|seg| {
                         seg.siblings
                             .iter()
                             .map(|s| {
-                                let name = self
-                                    .index
-                                    .find(s.0, &s.1)
-                                    .map_or_else(|| s.1.clone(), |j| self.index.row(j).name.clone());
+                                let name = self.index.find(s.0, &s.1).map_or_else(
+                                    || s.1.clone(),
+                                    |j| self.index.row(j).name.clone(),
+                                );
                                 (s.0, s.1.clone(), name)
                             })
                             .collect()
@@ -2918,7 +2934,14 @@ fn stat_strip(
             out.push(("Damage".into(), s.damage_types.join(", ")));
         }
         if !s.saves.is_empty() {
-            out.push(("Save".into(), s.saves.iter().map(|s| cap_save(s)).collect::<Vec<_>>().join(", ")));
+            out.push((
+                "Save".into(),
+                s.saves
+                    .iter()
+                    .map(|s| cap_save(s))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ));
         }
     }
     if let Some(x) = &f.feature {
@@ -2939,7 +2962,13 @@ fn stat_strip(
         let p: Vec<String> = x
             .prereqs
             .iter()
-            .map(|(k, v)| if *v > 0 { format!("{k} {v}") } else { k.clone() })
+            .map(|(k, v)| {
+                if *v > 0 {
+                    format!("{k} {v}")
+                } else {
+                    k.clone()
+                }
+            })
             .collect();
         out.push(("Prereq".into(), p.join(", ")));
     }
@@ -2980,7 +3009,10 @@ fn stat_strip(
     if let Some(x) = &f.magic_item {
         out.push(("Rarity".into(), cap_save(&x.rarity)));
         out.push(("Category".into(), x.category.clone()));
-        out.push(("Attune".into(), if x.attunement { "required" } else { "no" }.into()));
+        out.push((
+            "Attune".into(),
+            if x.attunement { "required" } else { "no" }.into(),
+        ));
     }
     if let Some(x) = &f.race {
         out.push(("Size".into(), x.size.clone()));
@@ -2996,11 +3028,14 @@ fn stat_strip(
         // Casting shows the ability + caster kind, not a boolean;
         // `caster_kind` (from the level rows) fills in the half/full/
         // third/pact qualifier.
-        out.push(("Casting".into(), if x.caster {
-            "casting".into()
-        } else {
-            "none".into()
-        }));
+        out.push((
+            "Casting".into(),
+            if x.caster {
+                "casting".into()
+            } else {
+                "none".into()
+            },
+        ));
     }
     if let Some(x) = &f.monster {
         out.push(("CR".into(), cr_label(x.cr)));
@@ -3219,7 +3254,6 @@ impl Focusable for WikiView {
     }
 }
 
-
 impl Render for WikiView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Elements that need `cx.listener` are built in loops, not
@@ -3327,9 +3361,10 @@ impl Render for WikiView {
             let seg_el = div()
                 .id(("wiki-crumb", tier))
                 .when(jumpable, |d| {
-                    d.cursor_pointer().on_click(cx.listener(move |this, _, _window, cx| {
-                        this.pick_breadcrumb(tier, cx);
-                    }))
+                    d.cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            this.pick_breadcrumb(tier, cx);
+                        }))
                 })
                 .flex()
                 .items_center()
@@ -3346,7 +3381,11 @@ impl Render for WikiView {
                         div()
                             .id(("wiki-crumb-chev", tier))
                             .cursor_pointer()
-                            .text_color(if open { theme::accent() } else { theme::faint() })
+                            .text_color(if open {
+                                theme::accent()
+                            } else {
+                                theme::faint()
+                            })
                             .child(if open { "▴" } else { "▾" })
                             .on_click(cx.listener(move |this, _, _window, cx| {
                                 this.toggle_popover(tier, cx);
@@ -3483,10 +3522,12 @@ impl Render for WikiView {
                 .sel_row()
                 .and_then(|row| self.index.row(row).lineage.get(tier))
                 .map(|seg| {
-                    let cur = self
-                        .hits
-                        .get(self.sel)
-                        .map(|&r| (self.index.row(r).id.kind, self.index.row(r).id.index.clone()));
+                    let cur = self.hits.get(self.sel).map(|&r| {
+                        (
+                            self.index.row(r).id.kind,
+                            self.index.row(r).id.index.clone(),
+                        )
+                    });
                     seg.siblings
                         .iter()
                         .map(|s| {
@@ -3873,8 +3914,7 @@ impl Render for WikiView {
                             .child(format!("Compare ({pins_n}) [v]"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if !this.compare && this.pinned.len() < 2 {
-                                    this.status =
-                                        Some("compare needs two pins (p first)".into());
+                                    this.status = Some("compare needs two pins (p first)".into());
                                     cx.notify();
                                     return;
                                 }
@@ -4006,13 +4046,7 @@ impl Render for WikiView {
                                         .child(kind_tag),
                                 )
                             })
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .flex()
-                                    .child(detail_panel),
-                            )
+                            .child(div().flex_1().min_h_0().flex().child(detail_panel))
                             // The sibling popover anchors inside this
                             // column, under the crumb bar.
                             .when_some(popover, |d, p| d.child(p)),
@@ -4098,7 +4132,8 @@ impl Render for RailPanel {
                 if let Some(pos) = self.counts.iter().position(|(k, _)| *k == *kind) {
                     self.scroll.scroll_to_item(2 + saved_n + pos);
                 } else if let Some(pos) = self.vault.iter().position(|(k, _)| *k == *kind) {
-                    self.scroll.scroll_to_item(3 + saved_n + self.counts.len() + pos);
+                    self.scroll
+                        .scroll_to_item(3 + saved_n + self.counts.len() + pos);
                 }
             }
         }
@@ -4417,9 +4452,11 @@ impl DetailPanel {
                         .text_size(size)
                         .font_weight(gpui::FontWeight(600.0))
                         .text_color(theme::text())
-                        .children(runs.iter().enumerate().map(|(si, r)| {
-                            Self::inline_span(r, bi * 100 + si)
-                        }))
+                        .children(
+                            runs.iter()
+                                .enumerate()
+                                .map(|(si, r)| Self::inline_span(r, bi * 100 + si)),
+                        )
                         .into_any_element()
                 }
                 Block::Paragraph { runs } => div()
@@ -4438,14 +4475,10 @@ impl DetailPanel {
                     .flex_wrap()
                     .pl_3()
                     .text_size(px(13.))
-                    .child(
-                        div()
-                            .text_color(theme::muted())
-                            .child(match ordered {
-                                Some(n) => format!("{n}."),
-                                None => "•".to_string(),
-                            }),
-                    )
+                    .child(div().text_color(theme::muted()).child(match ordered {
+                        Some(n) => format!("{n}."),
+                        None => "•".to_string(),
+                    }))
                     .children(
                         runs.iter()
                             .enumerate()
@@ -4477,7 +4510,11 @@ impl DetailPanel {
                     .p_2()
                     .children(lines.iter().map(|l| div().child(l.clone())))
                     .into_any_element(),
-                Block::Table { headers, aligns, rows } => {
+                Block::Table {
+                    headers,
+                    aligns,
+                    rows,
+                } => {
                     // Hairline-docked ledger table: header row in
                     // 600-weight subtext, body rows striped against
                     // surface_alt, hairline under every row. Cells
@@ -4487,12 +4524,7 @@ impl DetailPanel {
                                 align: blackletter_types::wiki::markdown::Align,
                                 strong: bool,
                                 slot: usize| {
-                        let d = div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_wrap()
-                            .text_xs();
+                        let d = div().flex_1().min_w_0().flex().flex_wrap().text_xs();
                         let d = match align {
                             blackletter_types::wiki::markdown::Align::Right => d.justify_end(),
                             blackletter_types::wiki::markdown::Align::Center => d.justify_center(),
@@ -4504,9 +4536,11 @@ impl DetailPanel {
                             } else {
                                 theme::text()
                             })
-                            .children(runs.iter().enumerate().map(|(ri, r)| {
-                                Self::inline_span(r, slot * 100 + ri)
-                            }))
+                            .children(
+                                runs.iter()
+                                    .enumerate()
+                                    .map(|(ri, r)| Self::inline_span(r, slot * 100 + ri)),
+                            )
                     };
                     let mut tbl = div()
                         .id(("wiki-md-table", bi))
@@ -4542,7 +4576,12 @@ impl DetailPanel {
                                     d.border_b_1().border_color(theme::border())
                                 })
                                 .children(row.iter().enumerate().map(|(ci, c)| {
-                                    cell(c, aligns.get(ci).copied().unwrap_or_default(), false, r * 10 + ci)
+                                    cell(
+                                        c,
+                                        aligns.get(ci).copied().unwrap_or_default(),
+                                        false,
+                                        r * 10 + ci,
+                                    )
                                 })),
                         );
                     }
@@ -4634,8 +4673,18 @@ impl DetailPanel {
                     .into_any_element(),
             );
         };
-        row("kind", ds.iter().map(|d| d.kind_label.to_string()).collect(), 0, &mut rows);
-        row("layer", ds.iter().map(|d| d.layer.to_string()).collect(), 1, &mut rows);
+        row(
+            "kind",
+            ds.iter().map(|d| d.kind_label.to_string()).collect(),
+            0,
+            &mut rows,
+        );
+        row(
+            "layer",
+            ds.iter().map(|d| d.layer.to_string()).collect(),
+            1,
+            &mut rows,
+        );
         for (ki, key) in stat_keys.iter().enumerate() {
             let vals: Vec<String> = ds
                 .iter()
@@ -4693,12 +4742,18 @@ impl DetailPanel {
                                 .min_w_0()
                                 .text_xs()
                                 .text_color(theme::text())
-                                .children(blackletter_types::wiki::markdown::inline(&v).into_iter().map(|run| {
-                                    div()
-                                        .when(run.bold, |d| d.font_weight(gpui::FontWeight(600.0)))
-                                        .when(run.italic, |d| d.italic())
-                                        .child(run.text)
-                                }))
+                                .children(
+                                    blackletter_types::wiki::markdown::inline(&v)
+                                        .into_iter()
+                                        .map(|run| {
+                                            div()
+                                                .when(run.bold, |d| {
+                                                    d.font_weight(gpui::FontWeight(600.0))
+                                                })
+                                                .when(run.italic, |d| d.italic())
+                                                .child(run.text)
+                                        }),
+                                )
                         }))
                         .into_any_element(),
                 );
@@ -4755,7 +4810,9 @@ impl DetailPanel {
                             .text_xs()
                             .text_color(theme::subtext())
                             .child("Diff only [d]")
-                            .on_click(|_, window, cx| window.dispatch_action(Box::new(WikiDiffOnly), cx)),
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(WikiDiffOnly), cx)
+                            }),
                     ),
             )
             .child(header)
@@ -4768,7 +4825,11 @@ impl Render for DetailPanel {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         // Compare mode swaps the whole pane into the matrix.
         if self.compare && self.compare_details.len() >= 2 {
-            return div().id("wiki-detail").size_full().child(self.matrix()).into_any();
+            return div()
+                .id("wiki-detail")
+                .size_full()
+                .child(self.matrix())
+                .into_any();
         }
         div()
             .id("wiki-detail")
@@ -4788,440 +4849,428 @@ impl Render for DetailPanel {
                         .gap_1()
                         .p_2();
                     if let Some(d) = self.detail.as_ref() {
-                    let back_n = !d.back.is_empty();
-                    let back_chips: Vec<_> = d
-                        .back
-                        .iter()
-                        .enumerate()
-                        .map(|(slot, (k, idx, name))| {
-                            Self::link_chip(*k, idx.clone(), name.clone(), 1_000 + slot)
-                        })
-                        .collect();
-                    col = col
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .items_baseline()
-                                .child(
-                                    div()
-                                        .text_size(px(18.))
-                                        .font_weight(gpui::FontWeight(600.0))
-                                        .child(d.name.clone()),
-                                )
-                                .child(Self::badge(
-                                    match d.layer {
-                                        "SRD" => "SRD 2014",
-                                        other => other,
-                                    },
-                                    match d.layer {
-                                        "SRD" => theme::arcane(),
-                                        "pack" => theme::good(),
-                                        _ => theme::warn(),
-                                    },
-                                ))
-                                .when_some(d.on_sheet, |dd, owned| {
-                                    dd.child(Self::badge(
-                                        if owned { "owned" } else { "not owned" },
-                                        if owned { theme::good() } else { theme::muted() },
-                                    ))
-                                })
-                                .when_some(d.save.clone(), |dd, s| {
-                                    dd.child(Self::badge(format!("{s} save"), theme::arcane()))
-                                })
-                                .when(d.conc, |dd| dd.child(Self::badge("conc", theme::warn())))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme::faint())
-                                        .child(d.kind_label.to_string()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(theme::muted())
-                                .child(d.summary.clone()),
-                        );
-                    // Tabular stat ledger: 4-column key/value strip with
-                    // hairline dividers, mono values (never a run-on
-                    // metadata sentence).
-                    if !d.stats.is_empty() {
-                        // Pad every row to 4 cells so the columns line
-                        // up across rows (a short last row keeps the
-                        // same column grid, empty cells included).
-                        let cells: Vec<_> = d
-                            .stats
-                            .chunks(4)
-                            .map(|chunk| {
-                                let mut row = div()
+                        let back_n = !d.back.is_empty();
+                        let back_chips: Vec<_> = d
+                            .back
+                            .iter()
+                            .enumerate()
+                            .map(|(slot, (k, idx, name))| {
+                                Self::link_chip(*k, idx.clone(), name.clone(), 1_000 + slot)
+                            })
+                            .collect();
+                        col = col
+                            .child(
+                                div()
                                     .flex()
                                     .gap_2()
-                                    .py_0p5()
-                                    .border_b_1()
-                                    .border_color(theme::border());
-                                for i in 0..4 {
-                                    let cell = chunk.get(i).cloned();
-                                    row = row.child(
+                                    .items_baseline()
+                                    .child(
                                         div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .gap_1()
-                                            .when_some(cell, |dd, (k, v)| {
-                                                dd.child(
+                                            .text_size(px(18.))
+                                            .font_weight(gpui::FontWeight(600.0))
+                                            .child(d.name.clone()),
+                                    )
+                                    .child(Self::badge(
+                                        match d.layer {
+                                            "SRD" => "SRD 2014",
+                                            other => other,
+                                        },
+                                        match d.layer {
+                                            "SRD" => theme::arcane(),
+                                            "pack" => theme::good(),
+                                            _ => theme::warn(),
+                                        },
+                                    ))
+                                    .when_some(d.on_sheet, |dd, owned| {
+                                        dd.child(Self::badge(
+                                            if owned { "owned" } else { "not owned" },
+                                            if owned { theme::good() } else { theme::muted() },
+                                        ))
+                                    })
+                                    .when_some(d.save.clone(), |dd, s| {
+                                        dd.child(Self::badge(format!("{s} save"), theme::arcane()))
+                                    })
+                                    .when(d.conc, |dd| dd.child(Self::badge("conc", theme::warn())))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme::faint())
+                                            .child(d.kind_label.to_string()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme::muted())
+                                    .child(d.summary.clone()),
+                            );
+                        // Tabular stat ledger: 4-column key/value strip with
+                        // hairline dividers, mono values (never a run-on
+                        // metadata sentence).
+                        if !d.stats.is_empty() {
+                            // Pad every row to 4 cells so the columns line
+                            // up across rows (a short last row keeps the
+                            // same column grid, empty cells included).
+                            let cells: Vec<_> = d
+                                .stats
+                                .chunks(4)
+                                .map(|chunk| {
+                                    let mut row = div()
+                                        .flex()
+                                        .gap_2()
+                                        .py_0p5()
+                                        .border_b_1()
+                                        .border_color(theme::border());
+                                    for i in 0..4 {
+                                        let cell = chunk.get(i).cloned();
+                                        row = row.child(
+                                            div().flex_1().min_w_0().flex().gap_1().when_some(
+                                                cell,
+                                                |dd, (k, v)| {
+                                                    dd.child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(theme::dim())
+                                                            .child(k),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_family(crate::design::MONO)
+                                                            .text_color(theme::text())
+                                                            .truncate()
+                                                            .child(v),
+                                                    )
+                                                },
+                                            ),
+                                        );
+                                    }
+                                    row
+                                })
+                                .collect();
+                            col = col.child(div().flex().flex_col().children(cells));
+                        }
+                        // House-rule inset box: 2px left bar, citation stays
+                        // clickable through OpenLink (campaign note rows).
+                        if !d.house_rules.is_empty() {
+                            col = col.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .pl_2()
+                                    .py_1()
+                                    .border_l_2()
+                                    .border_color(theme::warn())
+                                    .bg(theme::tint(theme::warn(), 0.06))
+                                    .child(Self::badge("HOUSE RULE", theme::warn()))
+                                    .children(d.house_rules.iter().map(
+                                        |(field, value, source)| {
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme::subtext())
+                                                .child(format!("{field} = {value}  —  {source}"))
+                                        },
+                                    )),
+                            );
+                        }
+                        // Prose & rulings: campaign notes render their span
+                        // lines (clickable wikilinks); SRD/pack prose flows
+                        // through the markdown block tree.
+                        if d.blocks.is_empty() && !d.campaign_body.is_empty() {
+                            col = col.children(d.campaign_body.iter().enumerate().map(
+                                |(li, spans)| {
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .text_size(px(13.))
+                                        .line_height(px(13. * 1.45))
+                                        .children(spans.iter().enumerate().map(|(si, s)| {
+                                            match &s.link {
+                                                Some(target) => {
+                                                    let target = target.clone();
                                                     div()
-                                                        .text_xs()
-                                                        .text_color(theme::dim())
-                                                        .child(k),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .font_family(crate::design::MONO)
-                                                        .text_color(theme::text())
-                                                        .truncate()
-                                                        .child(v),
-                                                )
+                                                        .id(("wiki-body-link", li * 1_000 + si))
+                                                        .cursor_pointer()
+                                                        .text_color(theme::arcane())
+                                                        .child(s.text.clone())
+                                                        .on_click(move |_, window, cx| {
+                                                            window.dispatch_action(
+                                                                Box::new(CampaignLink {
+                                                                    target: target.clone().into(),
+                                                                }),
+                                                                cx,
+                                                            );
+                                                        })
+                                                        .into_any_element()
+                                                }
+                                                None => div()
+                                                    .text_color(theme::text())
+                                                    .child(s.text.clone())
+                                                    .into_any_element(),
+                                            }
+                                        }))
+                                },
+                            ));
+                        } else {
+                            col = col.children(Self::md_blocks(&d.blocks));
+                        }
+                        // Class/subclass 1-20 progression ledger: fixed
+                        // columns (LV 28px right-mono, PB 36px, FEATURES
+                        // flex, then one 28px mono slot column per spell
+                        // level the class actually uses). Hairline above
+                        // the tier breaks (5/11/17), alternating row
+                        // tints, gold bar on the open sheet's level, and
+                        // feature names as links.
+                        if !d.progression.is_empty() {
+                            // Which slot columns does this class use?
+                            let used: Vec<usize> = (0..9)
+                                .filter(|i| d.progression.iter().any(|r| r.slots[*i] > 0))
+                                .collect();
+                            let ordinal = |i: usize| -> String {
+                                match i + 1 {
+                                    1 => "1st".into(),
+                                    2 => "2nd".into(),
+                                    3 => "3rd".into(),
+                                    n => format!("{n}th"),
+                                }
+                            };
+                            // Subclass overlay picker (class pages with
+                            // subclasses): clicking one re-renders the
+                            // ledger with that subclass's real features at
+                            // 3/7/15/20.
+                            if !d.subclasses.is_empty() {
+                                let mut picker = div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_1()
+                                    .items_center()
+                                    .pt_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme::dim())
+                                            .child("subclass overlay"),
+                                    );
+                                for (si, (idx, name)) in d.subclasses.iter().enumerate() {
+                                    let idx = idx.clone();
+                                    let on = self.overlay.as_deref() == Some(idx.as_str());
+                                    picker = picker.child(
+                                        div()
+                                            .id(("wiki-overlay", si))
+                                            .cursor_pointer()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_md()
+                                            .text_xs()
+                                            .when(!on, |dd| dd.hover(|d| d.bg(theme::surface())))
+                                            .when(on, |dd| dd.bg(theme::active()))
+                                            .text_color(if on {
+                                                theme::text()
+                                            } else {
+                                                theme::arcane()
+                                            })
+                                            .child(name.clone())
+                                            .on_click(move |_, window, cx| {
+                                                window.dispatch_action(
+                                                    Box::new(OverlayPick(Some(idx.clone()))),
+                                                    cx,
+                                                );
                                             }),
                                     );
                                 }
-                                row
-                            })
-                            .collect();
-                        col = col.child(div().flex().flex_col().children(cells));
-                    }
-                    // House-rule inset box: 2px left bar, citation stays
-                    // clickable through OpenLink (campaign note rows).
-                    if !d.house_rules.is_empty() {
-                        col = col.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .pl_2()
-                                .py_1()
-                                .border_l_2()
-                                .border_color(theme::warn())
-                                .bg(theme::tint(theme::warn(), 0.06))
-                                .child(Self::badge("HOUSE RULE", theme::warn()))
-                                .children(d.house_rules.iter().map(|(field, value, source)| {
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme::subtext())
-                                        .child(format!("{field} = {value}  —  {source}"))
-                                })),
-                        );
-                    }
-                    // Prose & rulings: campaign notes render their span
-                    // lines (clickable wikilinks); SRD/pack prose flows
-                    // through the markdown block tree.
-                    if d.blocks.is_empty() && !d.campaign_body.is_empty() {
-                        col = col.children(d.campaign_body.iter().enumerate().map(|(li, spans)| {
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .text_size(px(13.))
-                                .line_height(px(13. * 1.45))
-                                .children(spans.iter().enumerate().map(|(si, s)| {
-                                    match &s.link {
-                                        Some(target) => {
-                                            let target = target.clone();
-                                            div()
-                                                .id(("wiki-body-link", li * 1_000 + si))
-                                                .cursor_pointer()
-                                                .text_color(theme::arcane())
-                                                .child(s.text.clone())
-                                                .on_click(move |_, window, cx| {
-                                                    window.dispatch_action(
-                                                        Box::new(CampaignLink {
-                                                            target: target.clone().into(),
-                                                        }),
-                                                        cx,
-                                                    );
-                                                })
-                                                .into_any_element()
-                                        }
-                                        None => div()
-                                            .text_color(theme::text())
-                                            .child(s.text.clone())
-                                            .into_any_element(),
-                                    }
-                                }))
-                        }));
-                    } else {
-                        col = col.children(Self::md_blocks(&d.blocks));
-                    }
-                    // Class/subclass 1-20 progression ledger: fixed
-                    // columns (LV 28px right-mono, PB 36px, FEATURES
-                    // flex, then one 28px mono slot column per spell
-                    // level the class actually uses). Hairline above
-                    // the tier breaks (5/11/17), alternating row
-                    // tints, gold bar on the open sheet's level, and
-                    // feature names as links.
-                    if !d.progression.is_empty() {
-                        // Which slot columns does this class use?
-                        let used: Vec<usize> = (0..9)
-                            .filter(|i| {
-                                d.progression.iter().any(|r| r.slots[*i] > 0)
-                            })
-                            .collect();
-                        let ordinal = |i: usize| -> String {
-                            match i + 1 {
-                                1 => "1st".into(),
-                                2 => "2nd".into(),
-                                3 => "3rd".into(),
-                                n => format!("{n}th"),
+                                col = col.child(picker);
                             }
-                        };
-                        // Subclass overlay picker (class pages with
-                        // subclasses): clicking one re-renders the
-                        // ledger with that subclass's real features at
-                        // 3/7/15/20.
-                        if !d.subclasses.is_empty() {
-                            let mut picker = div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_1()
-                                .items_center()
-                                .pt_1()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme::dim())
-                                        .child("subclass overlay"),
-                                );
-                            for (si, (idx, name)) in d.subclasses.iter().enumerate() {
-                                let idx = idx.clone();
-                                let on = self.overlay.as_deref() == Some(idx.as_str());
-                                picker = picker.child(
-                                    div()
-                                        .id(("wiki-overlay", si))
-                                        .cursor_pointer()
-                                        .px_2()
-                                        .py_0p5()
-                                        .rounded_md()
-                                        .text_xs()
-                                        .when(!on, |dd| dd.hover(|d| d.bg(theme::surface())))
-                                        .when(on, |dd| dd.bg(theme::active()))
-                                        .text_color(if on {
-                                            theme::text()
-                                        } else {
-                                            theme::arcane()
-                                        })
-                                        .child(name.clone())
-                                        .on_click(move |_, window, cx| {
-                                            window.dispatch_action(
-                                                Box::new(OverlayPick(Some(idx.clone()))),
-                                                cx,
-                                            );
-                                        }),
-                                );
-                            }
-                            col = col.child(picker);
-                        }
-                        // Header row.
-                        let mut head = div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_2()
-                            .py_1()
-                            .border_b_1()
-                            .border_color(theme::border_strong())
-                            .text_xs()
-                            .text_color(theme::dim())
-                            .child(
-                                div()
-                                    .w(px(28.))
-                                    .justify_end()
-                                    .flex()
-                                    .child("LV"),
-                            )
-                            .child(div().w(px(40.)).child("PB"))
-                            .child(div().flex_1().min_w_0().child("FEATURES"));
-                        for i in &used {
-                            head = head.child(
-                                div()
-                                    .w(px(32.))
-                                    .flex()
-                                    .justify_end()
-                                    .child(if d.pact {
-                                        "Slots".to_string()
-                                    } else {
-                                        ordinal(*i)
-                                    }),
-                            );
-                        }
-                        col = col.child(head);
-                        for (pi, p) in d.progression.iter().enumerate() {
-                            let tier_break = matches!(p.level, 5 | 11 | 17);
-                            let sheet_here = d.sheet_level == p.level;
-                            let mut row = div()
-                                // text_sm at the row: the numbers
-                                // inherited the 16px default while
-                                // features were 12px text_xs — meet
-                                // in the middle at 14px for every
-                                // cell.
-                                .text_sm()
+                            // Header row.
+                            let mut head = div()
                                 .flex()
                                 .items_center()
                                 .gap_2()
                                 .px_2()
                                 .py_1()
-                                .when(pi % 2 == 1, |dd| dd.bg(theme::tint(theme::border(), 0.15)))
-                                .when(tier_break, |dd| {
-                                    dd.border_t_1().border_color(theme::border())
-                                })
-                                .when(sheet_here, |dd| {
-                                    dd.border_l_2()
-                                        .border_b_2()
-                                        .border_color(theme::accent())
-                                        .bg(theme::tint(theme::accent(), 0.06))
-                                })
-                                .child(
-                                    div()
-                                        .w(px(28.))
-                                        .flex()
-                                        .justify_end()
-                                        .font_family(crate::design::MONO)
-                                        .text_color(theme::subtext())
-                                        .child(p.level.to_string()),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(40.))
-                                        .font_family(crate::design::MONO)
-                                        .text_color(theme::subtext())
-                                        .child(format!("+{}", p.prof)),
-                                );
-                            // Features: each name a link when it
-                            // resolves; overlay-sourced features tint
-                            // arcane so the subclass kit reads apart.
-                            let mut feats = div().flex_1().min_w_0().flex().flex_wrap().gap_x_1();
-                            for (fi, (name, target, from_sub)) in p.features.iter().enumerate() {
-                                if let Some((k, idx)) = target {
-                                    let (k, idx) = (*k, idx.clone());
-                                    feats = feats.child(
-                                        div()
-                                            .id(("wiki-prog-feat", pi * 10 + fi))
-                                            .cursor_pointer()
-                                            .text_xs()
-                                            .hover(|d| d.text_color(theme::accent_hover()))
-                                            .text_color(if *from_sub {
-                                                theme::arcane()
-                                            } else {
-                                                theme::text()
-                                            })
-                                            .child(name.clone())
-                                            .on_click(move |_, window, cx| {
-                                                window.dispatch_action(
-                                                    Box::new(OpenLink {
-                                                        kind: k,
-                                                        index: idx.clone().into(),
-                                                    }),
-                                                    cx,
-                                                );
-                                            }),
-                                    );
-                                } else {
-                                    feats = feats.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(if *from_sub {
-                                                theme::arcane()
-                                            } else {
-                                                theme::subtext()
-                                            })
-                                            .child(name.clone()),
-                                    );
-                                }
-                                if fi + 1 < p.features.len() {
-                                    feats = feats
-                                        .child(div().text_xs().text_color(theme::faint()).child(","));
-                                }
-                            }
-                            row = row.child(feats);
+                                .border_b_1()
+                                .border_color(theme::border_strong())
+                                .text_xs()
+                                .text_color(theme::dim())
+                                .child(div().w(px(28.)).justify_end().flex().child("LV"))
+                                .child(div().w(px(40.)).child("PB"))
+                                .child(div().flex_1().min_w_0().child("FEATURES"));
                             for i in &used {
-                                let n = p.slots[*i];
-                                // Pact magic: only the active column
-                                // carries a number; label it with the
-                                // slot level for clarity.
-                                let show = if n > 0 {
-                                    n.to_string()
-                                } else {
-                                    "—".to_string()
-                                };
-                                row = row.child(
+                                head = head.child(div().w(px(32.)).flex().justify_end().child(
+                                    if d.pact {
+                                        "Slots".to_string()
+                                    } else {
+                                        ordinal(*i)
+                                    },
+                                ));
+                            }
+                            col = col.child(head);
+                            for (pi, p) in d.progression.iter().enumerate() {
+                                let tier_break = matches!(p.level, 5 | 11 | 17);
+                                let sheet_here = d.sheet_level == p.level;
+                                let mut row = div()
+                                    // text_sm at the row: the numbers
+                                    // inherited the 16px default while
+                                    // features were 12px text_xs — meet
+                                    // in the middle at 14px for every
+                                    // cell.
+                                    .text_sm()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .px_2()
+                                    .py_1()
+                                    .when(pi % 2 == 1, |dd| {
+                                        dd.bg(theme::tint(theme::border(), 0.15))
+                                    })
+                                    .when(tier_break, |dd| {
+                                        dd.border_t_1().border_color(theme::border())
+                                    })
+                                    .when(sheet_here, |dd| {
+                                        dd.border_l_2()
+                                            .border_b_2()
+                                            .border_color(theme::accent())
+                                            .bg(theme::tint(theme::accent(), 0.06))
+                                    })
+                                    .child(
+                                        div()
+                                            .w(px(28.))
+                                            .flex()
+                                            .justify_end()
+                                            .font_family(crate::design::MONO)
+                                            .text_color(theme::subtext())
+                                            .child(p.level.to_string()),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(40.))
+                                            .font_family(crate::design::MONO)
+                                            .text_color(theme::subtext())
+                                            .child(format!("+{}", p.prof)),
+                                    );
+                                // Features: each name a link when it
+                                // resolves; overlay-sourced features tint
+                                // arcane so the subclass kit reads apart.
+                                let mut feats =
+                                    div().flex_1().min_w_0().flex().flex_wrap().gap_x_1();
+                                for (fi, (name, target, from_sub)) in p.features.iter().enumerate()
+                                {
+                                    if let Some((k, idx)) = target {
+                                        let (k, idx) = (*k, idx.clone());
+                                        feats = feats.child(
+                                            div()
+                                                .id(("wiki-prog-feat", pi * 10 + fi))
+                                                .cursor_pointer()
+                                                .text_xs()
+                                                .hover(|d| d.text_color(theme::accent_hover()))
+                                                .text_color(if *from_sub {
+                                                    theme::arcane()
+                                                } else {
+                                                    theme::text()
+                                                })
+                                                .child(name.clone())
+                                                .on_click(move |_, window, cx| {
+                                                    window.dispatch_action(
+                                                        Box::new(OpenLink {
+                                                            kind: k,
+                                                            index: idx.clone().into(),
+                                                        }),
+                                                        cx,
+                                                    );
+                                                }),
+                                        );
+                                    } else {
+                                        feats = feats.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(if *from_sub {
+                                                    theme::arcane()
+                                                } else {
+                                                    theme::subtext()
+                                                })
+                                                .child(name.clone()),
+                                        );
+                                    }
+                                    if fi + 1 < p.features.len() {
+                                        feats = feats.child(
+                                            div().text_xs().text_color(theme::faint()).child(","),
+                                        );
+                                    }
+                                }
+                                row = row.child(feats);
+                                for i in &used {
+                                    let n = p.slots[*i];
+                                    // Pact magic: only the active column
+                                    // carries a number; label it with the
+                                    // slot level for clarity.
+                                    let show = if n > 0 {
+                                        n.to_string()
+                                    } else {
+                                        "—".to_string()
+                                    };
+                                    row = row.child(
+                                        div()
+                                            .w(px(32.))
+                                            .flex()
+                                            .justify_end()
+                                            .font_family(crate::design::MONO)
+                                            .text_color(if n > 0 {
+                                                theme::text()
+                                            } else {
+                                                theme::faint()
+                                            })
+                                            .child(show),
+                                    );
+                                }
+                                col = col.child(row);
+                            }
+                        }
+                        // Forward links live in the rail's numbered LINKS
+                        // list only (no duplicate chip wall here); the main
+                        // column keeps backlinks, which the rail omits —
+                        // except on class pages, where 60+ backlink chips
+                        // are noise: two pivot buttons jump to the class's
+                        // spell list and feature set instead.
+                        if !d.pivots.is_empty() {
+                            let mut piv =
+                                div().flex().flex_wrap().gap_1().pt_2().child(
+                                    div().text_xs().text_color(theme::dim()).child("backlinks"),
+                                );
+                            for (pi, (label, query, _n)) in d.pivots.iter().enumerate() {
+                                let q = SharedString::from(query.clone());
+                                piv = piv.child(
                                     div()
-                                        .w(px(32.))
-                                        .flex()
-                                        .justify_end()
-                                        .font_family(crate::design::MONO)
-                                        .text_color(if n > 0 {
-                                            theme::text()
-                                        } else {
-                                            theme::faint()
-                                        })
-                                        .child(show),
+                                        .id(("wiki-pivot", pi))
+                                        .cursor_pointer()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(theme::border_strong())
+                                        .text_xs()
+                                        .text_color(theme::text())
+                                        .hover(|dd| dd.bg(theme::active()))
+                                        .child(label.clone())
+                                        .on_click(move |_, window, cx| {
+                                            window.dispatch_action(
+                                                Box::new(PivotQuery(q.clone())),
+                                                cx,
+                                            );
+                                        }),
                                 );
                             }
-                            col = col.child(row);
+                            col = col.child(piv);
+                        } else {
+                            col = col.when(back_n, |dd| {
+                                dd.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::dim())
+                                        .child("linked from"),
+                                )
+                                .child(div().flex().flex_wrap().gap_1().children(back_chips))
+                            });
                         }
-                    }
-                    // Forward links live in the rail's numbered LINKS
-                    // list only (no duplicate chip wall here); the main
-                    // column keeps backlinks, which the rail omits —
-                    // except on class pages, where 60+ backlink chips
-                    // are noise: two pivot buttons jump to the class's
-                    // spell list and feature set instead.
-                    if !d.pivots.is_empty() {
-                        let mut piv = div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .pt_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme::dim())
-                                    .child("backlinks"),
-                            );
-                        for (pi, (label, query, _n)) in d.pivots.iter().enumerate() {
-                            let q = SharedString::from(query.clone());
-                            piv = piv.child(
-                                div()
-                                    .id(("wiki-pivot", pi))
-                                    .cursor_pointer()
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(theme::border_strong())
-                                    .text_xs()
-                                    .text_color(theme::text())
-                                    .hover(|dd| dd.bg(theme::active()))
-                                    .child(label.clone())
-                                    .on_click(move |_, window, cx| {
-                                        window.dispatch_action(
-                                            Box::new(PivotQuery(q.clone())),
-                                            cx,
-                                        );
-                                    }),
-                            );
-                        }
-                        col = col.child(piv);
-                    } else {
-                        col = col.when(back_n, |dd| {
-                            dd.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme::dim())
-                                    .child("linked from"),
-                            )
-                            .child(div().flex().flex_wrap().gap_1().children(back_chips))
-                        });
-                    }
                     } else {
                         col = col.child(
                             div()
@@ -5272,12 +5321,12 @@ impl Render for DetailPanel {
                             .flex_col()
                             .gap_0p5()
                             .child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .text_color(theme::dim())
-                                .child(tier_label),
-                        );
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(theme::dim())
+                                    .child(tier_label),
+                            );
                         for (slot, (kind, index, name)) in d.tree.iter().enumerate() {
                             let (kind, index) = (*kind, index.clone());
                             let current = d.self_ref == (kind, index.clone());
@@ -5714,7 +5763,10 @@ mod tests {
             // and a stale strip would silently clobber the filter on
             // next edit. (The strip IS the DSL mirror now.)
             let bar = v.field.text().to_string();
-            assert!(bar.contains("class"), "rail click re-prints the strip: {bar}");
+            assert!(
+                bar.contains("class"),
+                "rail click re-prints the strip: {bar}"
+            );
             v.select_kind(WikiKind::Class, cx);
             assert!(v.hits.len() > 300, "gate cleared back to all spells");
         });
@@ -5898,7 +5950,10 @@ mod tests {
             v.toggle(Group::Sheet, "owned", cx);
             assert_eq!(v.filter.lens, Some(Lens::Owned));
             assert!(v.hits.is_empty(), "lens with no sheet matches nothing");
-            assert!(v.field.text().contains("owned:yes"), "the strip mirrors the lens");
+            assert!(
+                v.field.text().contains("owned:yes"),
+                "the strip mirrors the lens"
+            );
             v.toggle(Group::Sheet, "owned", cx);
             assert_eq!(v.filter.lens, None);
             v.toggle(Group::Sheet, "eligible", cx);
@@ -6135,7 +6190,10 @@ mod tests {
             let d = v.selected_detail(cx).unwrap();
             assert_eq!(d.progression.len(), 20);
             assert_eq!(d.progression[0].level, 1);
-            assert_eq!(d.progression[2].slots[0], 4, "wizard L3: four 1st-level slots");
+            assert_eq!(
+                d.progression[2].slots[0], 4,
+                "wizard L3: four 1st-level slots"
+            );
             // Fighters don't cast; their ledger names Action Surge at 2.
             assert!(v.open_by_name(Some(WikiKind::Class), "fighter", cx));
             let d = v.selected_detail(cx).unwrap();
@@ -6196,34 +6254,38 @@ mod tests {
             let library = cx.new(|_| Library::default());
             WikiView::new(corpus(), library, None, None, None, cx)
         });
-        let _ = view.update(cx, |v, _window, cx| {
-            v.select_kind(WikiKind::Monster, cx);
-            // The CR vocabulary is dynamic and numeric-sorted: fractions
-            // first, integers ascending (lexicographic would sort 10 < 2).
-            let crs = v.values_for(Group::ChallengeRating);
-            assert!(crs.contains(&"1/4".to_string()));
-            assert!(crs.contains(&"3".to_string()));
-            assert!(crs.iter().position(|c| c == "2") < crs.iter().position(|c| c == "10"));
-            // type:undead chip.
-            v.toggle(Group::CreatureTypes, "undead", cx);
-            assert!(v.hits.iter().all(|&i| {
-                v.index.row(i).facets.monster.as_ref().unwrap().r#type == "undead"
-            }));
-            // cr:3 chip narrows to CR-3 undead (SRD: Mummy, Wight).
-            v.toggle(Group::ChallengeRating, "3", cx);
-            let mut names: Vec<String> =
-                v.hits.iter().map(|&i| v.index.row(i).name.clone()).collect();
-            names.sort();
-            assert_eq!(names, vec!["Mummy".to_string(), "Wight".to_string()]);
-            // The DSL mirror prints what the chips produced, and a
-            // re-click clears the CR pin.
-            assert_eq!(
-                print_filter(&v.filter),
-                "kind:monster cr:3 type:undead".to_string()
-            );
-            v.toggle(Group::ChallengeRating, "3", cx);
-            assert!(v.filter.facets.cr.is_none());
-        });
+        let _ =
+            view.update(cx, |v, _window, cx| {
+                v.select_kind(WikiKind::Monster, cx);
+                // The CR vocabulary is dynamic and numeric-sorted: fractions
+                // first, integers ascending (lexicographic would sort 10 < 2).
+                let crs = v.values_for(Group::ChallengeRating);
+                assert!(crs.contains(&"1/4".to_string()));
+                assert!(crs.contains(&"3".to_string()));
+                assert!(crs.iter().position(|c| c == "2") < crs.iter().position(|c| c == "10"));
+                // type:undead chip.
+                v.toggle(Group::CreatureTypes, "undead", cx);
+                assert!(v.hits.iter().all(|&i| {
+                    v.index.row(i).facets.monster.as_ref().unwrap().r#type == "undead"
+                }));
+                // cr:3 chip narrows to CR-3 undead (SRD: Mummy, Wight).
+                v.toggle(Group::ChallengeRating, "3", cx);
+                let mut names: Vec<String> = v
+                    .hits
+                    .iter()
+                    .map(|&i| v.index.row(i).name.clone())
+                    .collect();
+                names.sort();
+                assert_eq!(names, vec!["Mummy".to_string(), "Wight".to_string()]);
+                // The DSL mirror prints what the chips produced, and a
+                // re-click clears the CR pin.
+                assert_eq!(
+                    print_filter(&v.filter),
+                    "kind:monster cr:3 type:undead".to_string()
+                );
+                v.toggle(Group::ChallengeRating, "3", cx);
+                assert!(v.filter.facets.cr.is_none());
+            });
     }
 
     #[gpui::test]
