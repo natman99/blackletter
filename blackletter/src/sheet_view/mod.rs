@@ -1645,9 +1645,19 @@ impl SheetView {
                 c.damage_while_down(amount, false);
                 return Ok::<_, ()>(None);
             }
-            let dealt = c.apply_resistance(kind, true, amount);
+            let mut dealt = c.apply_resistance(kind, true, amount);
             if c.check_instant_death(dealt) {
                 return Ok(Some((dealt, None)));
+            }
+            // apply damage to temp HP first
+            if c.health.bonus > 0 {
+                if c.health.bonus > dealt {
+                    c.health.bonus = c.health.bonus - dealt;
+                    dealt = 0;
+                } else {
+                    dealt = dealt - c.health.bonus;
+                    c.health.bonus = 0;
+                }
             }
             c.health.current = (c.health.current - dealt).max(0);
             let conc = c
@@ -8202,8 +8212,17 @@ mod tests {
             cx.read(|cx| view.read(cx).doc().character.health.current),
             6
         );
-        // Row 8 = spend hit die (j x8 from row 0).
-        cx.simulate_keystrokes(window.into(), "j j j j j j j j");
+        // Add 5 temp HP, apply 6 damage, health should be 6 (prev test) - 1 and temp HP should be zero
+        cx.simulate_keystrokes(window.into(), "j j + + + + +");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "d 6 enter");
+        assert_eq!(
+            cx.read(|cx| view.read(cx).doc().character.health.current),
+            5
+        );
+        assert_eq!(cx.read(|cx| view.read(cx).doc().character.health.bonus), 0);
+        // Row 8 = spend hit die (j x6 from row 2).
+        cx.simulate_keystrokes(window.into(), "j j j j j j");
         cx.run_until_parked();
         assert_eq!(cx.read(|cx| view.read(cx).sel), 8);
         cx.simulate_keystrokes(window.into(), "space");
@@ -8212,7 +8231,7 @@ mod tests {
             let c = &view.read(cx).doc().character;
             (c.health.current, c.classes.classes[0].healing_die_remaining)
         });
-        assert!(hp > 6, "hit die healed ({hp})");
+        assert!(hp > 5, "hit die healed ({hp})");
         assert_eq!(dice, 0, "the L1 die is spent");
         cx.simulate_keystrokes(window.into(), "space");
         cx.run_until_parked();
