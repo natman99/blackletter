@@ -4,6 +4,7 @@
 //! sibling slices can call them.
 
 use super::*;
+use crate::sheet_view::diffs::diff_modifiers;
 
 impl SheetView {
     /// Which picker `/` opens from each section.
@@ -622,5 +623,36 @@ impl SheetView {
                 self.report(format!("added feature {name}"), cx);
             }
         }
+    }
+}
+
+/// The rows each custom-entry kind asks for, with defaults. Kept flat and
+/// text-first: parsing is forgiving (bad numbers fall back, unknown schools
+/// default), because the form is a quick capture tool, not a rules validator.
+fn form_specs(kind: PickKind) -> Vec<(&'static str, String)> {
+    let spec = |pairs: &[(&'static str, &str)]| {
+        pairs.iter().map(|(l, v)| (*l, (*v).to_string())).collect()
+    };
+    match kind {
+        PickKind::Spell => spec(&[
+            ("name", ""),
+            ("level", "1"),
+            ("school", "Evocation"),
+            ("cast time", "1 action"),
+            ("range", "30 ft."),
+            ("duration", "Instantaneous"),
+            ("description", ""),
+        ]),
+        PickKind::Item => spec(&[("name", ""), ("quantity", "1"), ("description", "")]),
+        PickKind::Feat => spec(&[("name", ""), ("description", "")]),
+        PickKind::Feature => spec(&[("name", ""), ("description", "")]),
+        PickKind::Trait => spec(&[("name", ""), ("description", "")]),
+        PickKind::Race
+        | PickKind::Class
+        | PickKind::Background
+        | PickKind::Subrace
+        | PickKind::Character
+        | PickKind::Ability
+        | PickKind::Subclass => Vec::new(),
     }
 }

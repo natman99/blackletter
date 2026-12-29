@@ -768,3 +768,209 @@ impl SheetView {
         )
     }
 }
+
+impl Render for SheetView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let field_active = self.field.is_some();
+        let picker_open = self.picker.is_some();
+        let form_open = self.form.is_some();
+        div()
+            .track_focus(&self.focus_handle)
+            // While the picker is open its context replaces SHEET_CTX at the
+            // root too: printable keys bound in SHEET_CTX (`a`, `d`, `r`)
+            // would otherwise steal keystrokes from the picker's field.
+            .key_context(if picker_open {
+                crate::picker::PICKER_CTX
+            } else if self.levelup.is_some() {
+                crate::levelup_view::LEVELUP_CTX
+            } else if form_open {
+                crate::form::FORM_CTX
+            } else if self.class_info.is_some() {
+                CLASS_CTX
+            } else if self.asi.is_some() {
+                ASI_CTX
+            } else if field_active {
+                crate::dungeon_view::FIELD_CTX
+            } else {
+                SHEET_CTX
+            })
+            .size_full()
+            .flex()
+            .gap_2()
+            .p_2()
+            .on_action(cx.listener(Self::on_wiki_lookup))
+            .on_action(cx.listener(Self::on_next_section))
+            .on_action(cx.listener(Self::on_prev_section))
+            .on_action(cx.listener(Self::on_select_class_up))
+            .on_action(cx.listener(Self::on_select_class_down))
+            .on_action(cx.listener(Self::on_level_up))
+            .on_action(cx.listener(Self::on_level_down))
+            .on_action(cx.listener(Self::on_add_class))
+            .on_action(cx.listener(Self::on_edit_name))
+            .on_action(cx.listener(Self::on_field_submit))
+            .on_action(cx.listener(Self::on_field_cancel))
+            .on_action(cx.listener(Self::on_undo))
+            .on_action(cx.listener(Self::on_redo))
+            .on_action(cx.listener(Self::on_save))
+            .on_action(cx.listener(Self::on_toggle_row))
+            .on_action(cx.listener(Self::on_quick_damage))
+            .on_action(cx.listener(Self::on_quick_heal))
+            .on_action(cx.listener(Self::on_restore_slot))
+            .on_action(cx.listener(Self::on_cycle_damage_type))
+            .on_action(cx.listener(Self::on_roll_death_save))
+            .on_action(cx.listener(Self::on_short_rest))
+            .on_action(cx.listener(Self::on_long_rest))
+            .on_action(cx.listener(Self::on_tray_attack))
+            .on_action(cx.listener(Self::on_tray_save))
+            .on_action(cx.listener(Self::on_tray_check))
+            .on_action(cx.listener(Self::on_tray_damage))
+            .on_action(cx.listener(Self::on_open_picker))
+            .on_action(cx.listener(Self::on_new_custom))
+            .on_action(cx.listener(Self::on_expand_row))
+            .on_action(cx.listener(Self::on_use_charge))
+            .on_action(cx.listener(Self::on_delete_grant))
+            .on_action(cx.listener(Self::on_swap_spell))
+            .on_action(cx.listener(Self::on_swap_companion_form))
+            .on_action(cx.listener(Self::on_swap_companion_form_back))
+            .on_action(cx.listener(Self::on_cycle_choice_back))
+            .on_action(cx.listener(Self::on_remove_class))
+            .on_action(cx.listener(Self::on_class_next))
+            .on_action(cx.listener(Self::on_class_prev))
+            .on_action(cx.listener(Self::on_close_class_info))
+            .child(self.nav(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    // Stretch to the root's height: gpui flex defaults to
+                    // start-alignment on the cross axis, so without this the
+                    // column grows to its content and the section's
+                    // overflow_y_scroll viewport never engages.
+                    .h_full()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .when_some(self.field.as_ref(), |d, _| {
+                        d.child(
+                            div()
+                                .mb_1()
+                                .w(gpui::px(320.))
+                                .child(FieldElement::new(cx.entity())),
+                        )
+                    })
+                    .child(self.center(cx))
+                    .child(self.tray(cx)),
+            )
+            .child(self.summary())
+            .when(field_active, |this| {
+                let this = crate::field_key_actions!(this, cx, after_sheet_field_change);
+                this.on_action(
+                    cx.listener(|this, _: &crate::field::FieldBackspace, _, cx| {
+                        if let Some((_, f)) = this.field.as_mut() {
+                            f.backspace();
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_action(cx.listener(|this, _: &crate::field::FieldDelete, _, cx| {
+                    if let Some((_, f)) = this.field.as_mut() {
+                        f.delete_forward();
+                        cx.notify();
+                    }
+                }))
+                .on_action(
+                    cx.listener(|this, _: &crate::field::FieldDeleteWordBack, _, cx| {
+                        if let Some((_, f)) = this.field.as_mut() {
+                            f.delete_word_back();
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_action(cx.listener(|this, _: &crate::field::FieldLeft, _, cx| {
+                    if let Some((_, f)) = this.field.as_mut() {
+                        f.step_caret(-1);
+                        cx.notify();
+                    }
+                }))
+                .on_action(cx.listener(
+                    |this, _: &crate::field::FieldRight, _, cx| {
+                        if let Some((_, f)) = this.field.as_mut() {
+                            f.step_caret(1);
+                            cx.notify();
+                        }
+                    },
+                ))
+            })
+            // The SRD picker paints last over a dim scrim, centered: the
+            // scrim says "modal", the centering says what it belongs to.
+            .when_some(self.picker.clone(), |d, p| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(theme::scrim())
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .pt(gpui::px(56.))
+                        .child(p),
+                )
+            })
+            // The level-up overlay rides the same scrim treatment.
+            .when_some(self.levelup.clone(), |d, l| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(theme::scrim())
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .pt(gpui::px(56.))
+                        .child(l),
+                )
+            })
+            // The class-detail popup rides the same scrim treatment.
+            .when_some(self.class_info.clone(), |d, v| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(theme::scrim())
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .pt(gpui::px(56.))
+                        .child(v),
+                )
+            })
+            // ...and so does the ASI menu.
+            .when_some(self.asi.clone(), |d, v| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(theme::scrim())
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .pt(gpui::px(56.))
+                        .child(v),
+                )
+            })
+            // The custom-entry form rides the same scrim treatment.
+            .when_some(self.form.clone(), |d, f| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(theme::scrim())
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .pt(gpui::px(56.))
+                        .child(f),
+                )
+            })
+    }
+}
