@@ -80,7 +80,12 @@ pub fn monster_workshop_keys() -> Vec<KeyBinding> {
     let mut kb = field_keys(MONSTER_CTX);
     kb.extend(field_keys(MONSTER_EDIT_CTX));
     let ctx = Some(MONSTER_CTX);
+    let edit_ctx = Some(MONSTER_EDIT_CTX);
     kb.extend([
+        // h/l walk ability cells in both modes: while a cell field is
+        // open, move_cell commits it and re-opens the next one.
+        KeyBinding::new("h", MonsterCellLeft, edit_ctx),
+        KeyBinding::new("l", MonsterCellRight, edit_ctx),
         KeyBinding::new("j", MonsterDown, ctx),
         KeyBinding::new("down", MonsterDown, ctx),
         KeyBinding::new("k", MonsterUp, ctx),
@@ -466,8 +471,11 @@ impl MonsterWorkshopView {
         }
     }
 
-    /// h/l: move the cell cursor across a multi-cell row.
+    /// h/l: move the cell cursor across a multi-cell row. If a cell
+    /// field is open, its value is committed and the NEXT cell opens
+    /// in the same keystroke — walk the row without leaving it.
     fn move_cell(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let was_editing = self.editing == Some(self.sel);
         self.commit_edit(cx);
         let rows = self.rows();
         let Some(row) = rows.get(self.sel) else {
@@ -478,6 +486,12 @@ impl MonsterWorkshopView {
         }
         self.cell_sel =
             (self.cell_sel as isize + delta).rem_euclid(row.ability_cells.len() as isize) as usize;
+        if was_editing {
+            let cell = self.cell_sel.min(row.ability_cells.len() - 1);
+            self.editing = Some(self.sel);
+            self.field = Field::new(&row.ability_cells[cell].1.to_string());
+            self.field.select_all();
+        }
         cx.notify();
     }
 
@@ -1731,6 +1745,10 @@ impl Render for MonsterWorkshopView {
                         let base = div()
                             .id(format!("mw-row-{i}"))
                             .h(gpui::px(design::ROW))
+                            // uniform_list measures rows at content
+                            // width unless they ask for the full line
+                            // (the gpui list examples carry w_full).
+                            .w_full()
                             .flex()
                             .items_center()
                             .gap_2()
@@ -1743,16 +1761,36 @@ impl Render for MonsterWorkshopView {
                             .when(selected, |d| {
                                 d.border_l_2().border_color(theme::accent())
                             });
+                        // The value rides a bordered chip that fills
+                        // the rest of the row (the mockup's boxes):
+                        // every row visibly spans the pane, and the
+                        // chip is the click/edit target.
                         let value_cell = if editing == Some(i) {
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .h(gpui::px(22.))
+                                .flex()
+                                .items_center()
+                                .px_1()
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(theme::accent())
+                                .bg(theme::surface())
                                 .child(FieldElement::new(Entity::clone(&list_entity)))
                                 .into_any_element()
                         } else {
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .h(gpui::px(22.))
+                                .flex()
+                                .items_center()
+                                .px_2()
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(theme::border())
+                                .bg(theme::surface())
                                 .text_ellipsis()
                                 .overflow_hidden()
                                 .whitespace_nowrap()
@@ -1820,7 +1858,14 @@ impl Render for MonsterWorkshopView {
                                         .items_center()
                                         .gap_1()
                                         .px_1()
+                                        .py_px()
                                         .rounded_sm()
+                                        .border_1()
+                                        .border_color(if cell_selected {
+                                            theme::accent()
+                                        } else {
+                                            theme::border()
+                                        })
                                         .when(cell_selected, |d| d.bg(theme::raised()))
                                         .child(
                                             div()
@@ -2138,6 +2183,8 @@ impl Render for MonsterWorkshopView {
             })
             .on_action(cx.listener(|this, _: &MonsterUp, _, cx| this.move_sel(-1, cx)))
             .on_action(cx.listener(|this, _: &MonsterDown, _, cx| this.move_sel(1, cx)))
+            .on_action(cx.listener(|this, _: &MonsterCellLeft, _, cx| this.move_cell(-1, cx)))
+            .on_action(cx.listener(|this, _: &MonsterCellRight, _, cx| this.move_cell(1, cx)))
             .on_action(cx.listener(|this, _: &MonsterBumpUp, _, cx| this.bump(1, cx)))
             .on_action(cx.listener(|this, _: &MonsterBumpDown, _, cx| this.bump(-1, cx)))
             .on_action(cx.listener(|this, _: &FieldSubmit, _window, cx| {
@@ -2406,6 +2453,65 @@ mod tests {
                     .iter()
                     .any(|p| p["proficiency"]["index"] == "skill-perception")
             );
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn h_l_walk_ability_cells_and_edit_them_in_one_flow(cx: &mut TestAppContext) {
+        let view = view(cx);
+        // Position the cursor on the abilities row.
+        view.update(cx, |v, _, _| {
+            v.sel = v
+                .rows()
+                .iter()
+                .position(|r| !r.ability_cells.is_empty())
+                .unwrap();
+        })
+        .unwrap();
+        // Dispatch h/l as ACTIONS through the focused window: this
+        // exercises the keybinding -> on_action wiring, not just the
+        // method (a missing handler fails here, as it did once).
+        view.update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(MonsterCellRight), cx);
+        })
+        .unwrap();
+        view.update(cx, |v, _, _| assert_eq!(v.cell_sel, 1)).unwrap();
+        // enter opens THAT cell's field with only the number.
+        view.update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(FieldSubmit), cx);
+        })
+        .unwrap();
+        view.update(cx, |v, _, _| {
+            assert_eq!(v.field.text(), v.spec().abilities.dex.base.to_string());
+        })
+        .unwrap();
+        // Type a new score, then l: the edit commits and the NEXT
+        // cell opens in one keystroke.
+        view.update(cx, |v, _, cx| {
+            v.field_mut().select_all();
+            v.field_mut().insert("17");
+            cx.notify();
+        })
+        .unwrap();
+        view.update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(MonsterCellRight), cx);
+        })
+        .unwrap();
+        view.update(cx, |v, _, _| {
+            assert_eq!(v.spec().abilities.dex.base, 17, "the edit committed");
+            assert_eq!(v.cell_sel, 2);
+            assert_eq!(v.field.text(), "14");
+        })
+        .unwrap();
+        view.update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(MonsterCellLeft), cx);
+        })
+        .unwrap();
+        view.update(cx, |v, _, cx| {
+            assert_eq!(v.cell_sel, 1);
+            v.commit_edit(cx);
+            assert_eq!(v.spec().abilities.dex.base, 17);
         })
         .unwrap();
     }
