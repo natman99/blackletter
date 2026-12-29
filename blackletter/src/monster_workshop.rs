@@ -1789,7 +1789,10 @@ impl Render for MonsterWorkshopView {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .child(editor_list.track_scroll(&self.list_scroll)),
+                    // A uniform_list with no explicit size lays out at
+                    // zero height (the wiki's list carries size_full
+                    // for the same reason).
+                    .child(editor_list.track_scroll(&self.list_scroll).size_full()),
             );
 
         let r = &self.report;
