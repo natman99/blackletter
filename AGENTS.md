@@ -15,10 +15,11 @@ cross-tool convention find them. Scratch build output lives in `scratch/`
 
 Commit after each step
 
+Gates: passing tests and `cargo fmt --all` either during each commit or after in a formatting commit
+
 ## Bevy info
 Use https://taintedcoders.com/ as a reference for modern ergonomic bevy info. I have also cloned https://github.com/chrisgliddon/bevy-skills into blackletter_vtt/ for agent's reference, feel free to clone yourself if it is missing on your system
 
 The bevy version is **0.20.1**, do not use suboptimal patterns in your memory from older bevy versions
 
 Follow `docs/design-language.md` when it does not contradict the VTT documents (raise any issues to the user)
-
