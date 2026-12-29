@@ -75,27 +75,72 @@ fn srd_trait_levers(name: &str) -> Option<Vec<TraitEffect>> {
 /// with its typed effects. The GUI's `+ add trait` picker lists
 /// exactly these, so anything the author can add the engine can price.
 #[must_use]
-pub fn known_traits() -> Vec<(&'static str, Vec<TraitEffect>)> {
-    const NAMES: [&str; 15] = [
-        "Pack Tactics",
-        "Reckless",
-        "Blood Frenzy",
-        "Pounce",
-        "Nimble Escape",
-        "Flyby",
-        "Shadow Stealth",
-        "Misty Escape",
-        "Magic Resistance",
-        "Legendary Resistance",
-        "Regeneration",
-        "Undead Fortitude",
-        "Parry",
-        "Death Burst",
-        "Spider Climb",
+pub fn known_traits() -> Vec<(&'static str, &'static str, Vec<TraitEffect>)> {
+    const TRAITS: [(&str, &str); 15] = [
+        (
+            "Pack Tactics",
+            "Advantage on an attack roll if an ally is within 5 ft. of the target and isn't incapacitated.",
+        ),
+        (
+            "Reckless",
+            "Advantage on all attacks this turn; attack rolls against it have advantage until its next turn.",
+        ),
+        (
+            "Blood Frenzy",
+            "Advantage on attack rolls against any creature that doesn't have all its hit points.",
+        ),
+        (
+            "Pounce",
+            "If it takes the Dash action and reaches a creature, it makes one attack as a bonus action with extra damage.",
+        ),
+        (
+            "Nimble Escape",
+            "Can use a bonus action to Disengage or Hide.",
+        ),
+        (
+            "Flyby",
+            "Won't provoke opportunity attacks when it flies out of an enemy's reach.",
+        ),
+        (
+            "Shadow Stealth",
+            "While in dim light or darkness, can take the Hide action as a bonus action.",
+        ),
+        (
+            "Misty Escape",
+            "When reduced to 0 hp, transforms into mist and escapes the battle at full speed.",
+        ),
+        (
+            "Magic Resistance",
+            "Advantage on saving throws against spells and other magical effects.",
+        ),
+        (
+            "Legendary Resistance",
+            "If it fails a saving throw, it can choose to succeed (3/day).",
+        ),
+        (
+            "Regeneration",
+            "Regains hit points at the start of its turn unless damaged by the listed types since then.",
+        ),
+        (
+            "Undead Fortitude",
+            "When damage would drop it to 0 hp, it can make a Con save (DC 5 + damage) to drop to 1 instead.",
+        ),
+        (
+            "Parry",
+            "As a reaction, reduces a melee attack's damage against it.",
+        ),
+        (
+            "Death Burst",
+            "When it dies, it explodes: creatures nearby make a save or take damage.",
+        ),
+        (
+            "Spider Climb",
+            "Can climb difficult surfaces, including upside down on ceilings, without a check.",
+        ),
     ];
-    NAMES
+    TRAITS
         .into_iter()
-        .filter_map(|n| srd_trait_levers(n).map(|e| (n, e)))
+        .filter_map(|(n, d)| srd_trait_levers(n).map(|e| (n, d, e)))
         .collect()
 }
 
@@ -299,6 +344,28 @@ pub fn spec_from_monster(m: &DatabaseMonster) -> MonsterSpec {
         .proficiencies
         .iter()
         .filter_map(|p| save_from_index(&p.proficiency.index))
+        .collect();
+    defenses.skill_proficiencies = m
+        .proficiencies
+        .iter()
+        .filter_map(|p| {
+            let idx = &p.proficiency.index;
+            let skill = idx.strip_prefix("skill-")?;
+            // Title-case the index ("athletics" -> "Athletics";
+            // "perception" stays one word).
+            let title = skill
+                .split('-')
+                .map(|w| {
+                    let mut c = w.chars();
+                    match c.next() {
+                        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                        None => String::new(),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            Some(title)
+        })
         .collect();
 
     let traits: Vec<MonsterTrait> = m

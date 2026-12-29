@@ -32,7 +32,7 @@ use blackletter_types::workshop::{
 };
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyBinding, Render, SharedString, Window,
-    actions, div, prelude::*,
+    actions, div, prelude::*, uniform_list,
 };
 
 use crate::design;
@@ -44,6 +44,10 @@ use crate::picker::{PickKind, Picker, PickerOutcome};
 use crate::theme;
 
 pub const MONSTER_CTX: &str = "MonsterWorkshop";
+/// While a row's field is open, keys route here: it carries only the
+/// field table, so printable characters (digits, j, t, x, /) reach
+/// the text input instead of firing template/picker actions.
+pub const MONSTER_EDIT_CTX: &str = "MonsterWorkshopEdit";
 
 actions!(
     monster_workshop,
@@ -53,6 +57,7 @@ actions!(
         MonsterBumpUp,
         MonsterBumpDown,
         MonsterAddTrait,
+        MonsterAddSkill,
         MonsterAddAction,
         MonsterDelete,
         MonsterClone,
@@ -66,7 +71,12 @@ actions!(
 
 #[must_use]
 pub fn monster_workshop_keys() -> Vec<KeyBinding> {
+    // The field table is bound in BOTH contexts: while a row is
+    // open the view switches to MONSTER_EDIT_CTX, which carries ONLY
+    // the field table — printable keys (digits, j, t, x, /) then
+    // reach the text input instead of firing templates and pickers.
     let mut kb = field_keys(MONSTER_CTX);
+    kb.extend(field_keys(MONSTER_EDIT_CTX));
     let ctx = Some(MONSTER_CTX);
     kb.extend([
         KeyBinding::new("j", MonsterDown, ctx),
@@ -77,6 +87,7 @@ pub fn monster_workshop_keys() -> Vec<KeyBinding> {
         KeyBinding::new("=", MonsterBumpUp, ctx),
         KeyBinding::new("-", MonsterBumpDown, ctx),
         KeyBinding::new("t", MonsterAddTrait, ctx),
+        KeyBinding::new("p", MonsterAddSkill, ctx),
         KeyBinding::new("a", MonsterAddAction, ctx),
         KeyBinding::new("x", MonsterDelete, ctx),
         KeyBinding::new("/", MonsterClone, ctx),
@@ -109,6 +120,7 @@ pub enum EditTarget {
     Defense(usize, Option<usize>),
     ConditionImmunity(Option<usize>),
     SaveProf(Option<usize>),
+    SkillProf(Option<usize>),
     Action(usize, ActionField),
     LegendaryActions,
 }
@@ -124,6 +136,7 @@ pub enum ActionField {
 }
 
 /// One rendered center-pane row.
+#[derive(Clone)]
 struct EditorRow {
     group: &'static str,
     label: String,
@@ -152,11 +165,20 @@ pub struct MonsterWorkshopView {
     /// The view's own entity handle, set by the root right after
     /// creation; needed to hand `FieldElement` an `Entity<Self>`.
     entity: Option<Entity<Self>>,
+    /// Modified blocks the author switched away from (PENDING rail).
+    /// Saved to the config dir; a draft is dropped on export.
+    drafts: Vec<MonsterSpec>,
+    /// True when the open block changed since it was loaded.
+    dirty: bool,
+    list_scroll: gpui::UniformListScrollHandle,
+    /// Where drafts persist (overridable in tests; the config dir in
+    /// production).
+    drafts_path: std::path::PathBuf,
 }
 
 impl MonsterWorkshopView {
     pub fn new(corpus: Arc<Corpus>, cx: &mut Context<Self>) -> Self {
-        let spec = template("Brute");
+        let spec = template("Brute", |_| false);
         let weights = fitted_weights();
         let report = evaluate_monster(&spec, &weights, &PartySnapshot::default());
         Self {
@@ -173,7 +195,16 @@ impl MonsterWorkshopView {
             campaign_root: None,
             status: "1-4 templates, / clone from SRD, enter edit, +/- bump, t/a add, x delete, ctrl-s export".into(),
             entity: None,
+            drafts: load_drafts(&crate::session::monster_drafts_path().unwrap_or_default()),
+            dirty: false,
+            list_scroll: gpui::UniformListScrollHandle::new(),
+            drafts_path: crate::session::monster_drafts_path().unwrap_or_default(),
         }
+    }
+
+    /// Drafts the PENDING rail shows (tests read them through here).
+    pub fn drafts(&self) -> &[MonsterSpec] {
+        &self.drafts
     }
 
     pub fn set_entity(&mut self, entity: Entity<Self>) {
@@ -204,10 +235,31 @@ impl MonsterWorkshopView {
     }
 
     pub fn load_spec(&mut self, spec: MonsterSpec, cx: &mut Context<Self>) {
+        self.stash_draft(cx);
         self.spec = spec;
         self.sel = 0;
         self.editing = None;
+        self.dirty = false;
         self.reevaluate(cx);
+    }
+
+    /// Keep a modified block when switching away from it (plan: the
+    /// PENDING list). Unmodified blocks are dropped, and a re-stash
+    /// of the same index replaces the older copy.
+    fn stash_draft(&mut self, _cx: &mut Context<Self>) {
+        if !self.dirty {
+            return;
+        }
+        self.drafts.retain(|d| d.index != self.spec.index);
+        self.drafts.push(self.spec.clone());
+        save_drafts(&self.drafts, &self.drafts_path);
+    }
+
+    /// Tests point drafts at a temp file so the run never touches the
+    /// real config dir.
+    pub fn set_drafts_path(&mut self, path: std::path::PathBuf) {
+        self.drafts = load_drafts(&path);
+        self.drafts_path = path;
     }
 
     fn say(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -443,10 +495,26 @@ impl MonsterWorkshopView {
         rows
     }
 
+    /// A fresh template block with a name that doesn't collide with
+    /// the open block or a pending draft.
+    fn new_template(&self, name: &'static str) -> MonsterSpec {
+        template(name, |candidate| {
+            self.spec.name == candidate
+                || self.spec.index == candidate
+                || self
+                    .drafts
+                    .iter()
+                    .any(|d| d.name == candidate || d.index == candidate)
+        })
+    }
+
     fn move_sel(&mut self, delta: isize, cx: &mut Context<Self>) {
         self.commit_edit(cx);
         let n = self.rows().len().max(1);
         self.sel = (self.sel as isize + delta).rem_euclid(n as isize) as usize;
+        // Keep the cursor in view (the wiki's reveal pattern).
+        self.list_scroll
+            .scroll_to_item(self.sel, gpui::ScrollStrategy::Nearest);
         cx.notify();
     }
 
@@ -599,6 +667,19 @@ impl MonsterWorkshopView {
                 }
                 true
             }
+            EditTarget::SkillProf(idx) => {
+                let name = skill_title(text);
+                if name.is_empty() {
+                    return false;
+                }
+                match idx {
+                    Some(i) if *i < s.defenses.skill_proficiencies.len() => {
+                        s.defenses.skill_proficiencies[*i] = name
+                    }
+                    _ => s.defenses.skill_proficiencies.push(name),
+                }
+                true
+            }
             EditTarget::Action(i, field) => {
                 let Some(a) = s.actions.get_mut(*i) else {
                     return false;
@@ -669,6 +750,7 @@ impl MonsterWorkshopView {
             },
         };
         if changed {
+            self.dirty = true;
             self.reevaluate(cx);
         }
         changed
@@ -754,6 +836,10 @@ impl MonsterWorkshopView {
                 self.spec.defenses.save_proficiencies.remove(i);
                 true
             }
+            EditTarget::SkillProf(Some(i)) if i < self.spec.defenses.skill_proficiencies.len() => {
+                self.spec.defenses.skill_proficiencies.remove(i);
+                true
+            }
             EditTarget::Action(i, _) if i < self.spec.actions.len() => {
                 self.spec.actions.remove(i);
                 true
@@ -764,6 +850,7 @@ impl MonsterWorkshopView {
             self.sel -= 1;
         }
         if removed {
+            self.dirty = true;
             self.reevaluate(cx);
         }
     }
@@ -792,15 +879,18 @@ impl MonsterWorkshopView {
         let rows: Vec<(String, String, String)> =
             blackletter_types::workshop::from_srd::known_traits()
                 .into_iter()
-                .map(|(name, effects)| {
+                .map(|(name, desc, effects)| {
                     (
                         name.to_string(),
                         name.to_string(),
-                        effects
-                            .iter()
-                            .map(effect_pill)
-                            .collect::<Vec<_>>()
-                            .join(" "),
+                        format!(
+                            "{desc}  [{}]",
+                            effects
+                                .iter()
+                                .map(effect_pill)
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        ),
                     )
                 })
                 .collect();
@@ -826,16 +916,53 @@ impl MonsterWorkshopView {
     }
 
     fn apply_trait_choice(&mut self, name: &str, cx: &mut Context<Self>) {
-        if let Some((_, effects)) = blackletter_types::workshop::from_srd::known_traits()
+        if let Some((_, _, effects)) = blackletter_types::workshop::from_srd::known_traits()
             .into_iter()
-            .find(|(n, _)| *n == name)
+            .find(|(n, _, _)| *n == name)
         {
             self.spec.traits.push(MonsterTrait {
                 name: name.to_string(),
                 desc: String::new(),
                 effects,
             });
+            self.dirty = true;
             self.say(format!("added trait {name}"), cx);
+            self.reevaluate(cx);
+        }
+    }
+
+    fn skill_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows: Vec<(String, String, String)> = SKILLS
+            .iter()
+            .map(|sk| {
+                (
+                    sk.to_string(),
+                    sk.to_string(),
+                    format!("+{} at the current scores", skill_bonus(&self.spec, sk)),
+                )
+            })
+            .collect();
+        let view = cx.entity().downgrade();
+        let picker = cx.new(|cx| {
+            Picker::with_rows(PickKind::Feature, rows, move |outcome, window, cx| match outcome {
+                PickerOutcome::Chosen(name) => {
+                    view.update(cx, |v, cx| v.apply_skill_choice(&name, cx)).ok();
+                    view.update(cx, |v, cx| v.on_picker_done(window, cx)).ok();
+                }
+                PickerOutcome::Cancelled => {
+                    view.update(cx, |v, cx| v.on_picker_done(window, cx)).ok();
+                }
+            }, cx)
+        });
+        self.show_picker(picker, window, cx);
+    }
+
+    fn apply_skill_choice(&mut self, name: &str, cx: &mut Context<Self>) {
+        let name = skill_title(name);
+        if !self.spec.defenses.skill_proficiencies.contains(&name) {
+            self.spec.defenses.skill_proficiencies.push(name.clone());
+            self.dirty = true;
+            self.say(format!("added skill proficiency {name}"), cx);
             self.reevaluate(cx);
         }
     }
@@ -853,6 +980,7 @@ impl MonsterWorkshopView {
             rider: None,
             components: Vec::new(),
         });
+        self.dirty = true;
         self.reevaluate(cx);
     }
 
@@ -930,16 +1058,96 @@ impl MonsterWorkshopView {
             Ok(())
         })();
         match result {
-            Ok(()) => self.say(
-                format!("exported {} to {}", self.spec.name, path.display()),
-                cx,
-            ),
+            Ok(()) => {
+                // An exported block is no longer pending.
+                self.drafts.retain(|d| d.index != self.spec.index);
+                save_drafts(&self.drafts, &self.drafts_path);
+                self.say(
+                    format!("exported {} to {}", self.spec.name, path.display()),
+                    cx,
+                )
+            }
             Err(e) => self.say(format!("export failed: {e}"), cx),
         }
     }
 }
 
 // ---- display helpers ----
+
+/// The printed save bonus: ability modifier + the CR's proficiency
+/// bonus (the SRD's convention; derived, never stored).
+fn save_bonus(spec: &MonsterSpec, sc: Score) -> i64 {
+    let base = match sc {
+        Score::Str => spec.abilities.str.base,
+        Score::Dex => spec.abilities.dex.base,
+        Score::Con => spec.abilities.con.base,
+        Score::Int => spec.abilities.int.base,
+        Score::Wis => spec.abilities.wis.base,
+        Score::Cha => spec.abilities.cha.base,
+    };
+    (base - 10).div_euclid(2) + i64::from(MonsterSpec::proficiency_for_cr(spec.target_cr))
+}
+
+/// The printed skill bonus: the ability modifier most associated
+/// with the skill + the CR's proficiency bonus.
+fn skill_bonus(spec: &MonsterSpec, skill: &str) -> i64 {
+    let sc = match skill.to_lowercase().as_str() {
+        "athletics" => Score::Str,
+        "acrobatics" | "sleight of hand" | "stealth" => Score::Dex,
+        "arcana" | "history" | "investigation" | "nature" | "religion" => Score::Int,
+        "animal handling" | "insight" | "medicine" | "perception" | "survival" => Score::Wis,
+        "deception" | "intimidation" | "performance" | "persuasion" => Score::Cha,
+        _ => Score::Wis,
+    };
+    let base = match sc {
+        Score::Str => spec.abilities.str.base,
+        Score::Dex => spec.abilities.dex.base,
+        Score::Con => spec.abilities.con.base,
+        Score::Int => spec.abilities.int.base,
+        Score::Wis => spec.abilities.wis.base,
+        Score::Cha => spec.abilities.cha.base,
+    };
+    (base - 10).div_euclid(2) + i64::from(MonsterSpec::proficiency_for_cr(spec.target_cr))
+}
+
+/// "perception" / "PERCEPTION" / "animal handling" -> "Animal Handling".
+fn skill_title(text: &str) -> String {
+    text.trim()
+        .split([' ', '-'])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            match c.next() {
+                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The 18 SRD skills, for the `p` picker.
+const SKILLS: [&str; 18] = [
+    "Acrobatics", "Animal Handling", "Arcana", "Athletics", "Deception", "History",
+    "Insight", "Intimidation", "Investigation", "Medicine", "Nature", "Perception",
+    "Performance", "Persuasion", "Religion", "Sleight of Hand", "Stealth", "Survival",
+];
+
+fn load_drafts(path: &std::path::Path) -> Vec<MonsterSpec> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save_drafts(drafts: &[MonsterSpec], path: &std::path::Path) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(drafts) {
+        let _ = std::fs::write(path, text);
+    }
+}
 
 fn fmt_cr(cr: f32) -> String {
     if cr == cr.trunc() {
@@ -956,9 +1164,13 @@ fn dice_text(roll: &Roll) -> String {
 
 fn defense_text(d: &DamageDefense) -> String {
     match d {
-        DamageDefense::NonmagicalBps => "bps (nonmagical)".into(),
-        DamageDefense::NonmagicalBpsUnsilvered => "bps (nonmagical, no silver)".into(),
-        DamageDefense::NonmagicalBpsUnadamantine => "bps (nonmagical, no adamantine)".into(),
+        DamageDefense::NonmagicalBps => "bludgeoning/piercing/slashing (nonmagical)".into(),
+        DamageDefense::NonmagicalBpsUnsilvered => {
+            "bludgeoning/piercing/slashing (nonmagical, non-silvered)".into()
+        }
+        DamageDefense::NonmagicalBpsUnadamantine => {
+            "bludgeoning/piercing/slashing (nonmagical, non-adamantine)".into()
+        }
         DamageDefense::DamageFromSpells => "damage from spells".into(),
         DamageDefense::Type(t) => format!("{t:?}").to_lowercase(),
     }
@@ -1045,12 +1257,30 @@ fn effect_pill(e: &TraitEffect) -> String {
 /// Quick-start templates (the mockup's left rail). Each is a legal
 /// block the author mutates; the numbers are starting points, not
 /// claims — the telemetry rail grades them immediately.
+/// A fresh block from a template archetype. If the name is taken by
+/// the open block or a pending draft, the next number is appended
+/// ("Brute", "Brute 2", "Brute 3").
 #[must_use]
-pub fn template(name: &str) -> MonsterSpec {
+pub fn template(name: &str, taken: impl Fn(&str) -> bool) -> MonsterSpec {
+    let mut n = 1;
+    let (name, index) = loop {
+        let suffix = if n == 1 { String::new() } else { format!(" {n}") };
+        let candidate_name = format!("{name}{suffix}");
+        let candidate_index = format!("workshop-{}{}", name.to_lowercase(), if n == 1 { String::new() } else { format!("-{n}") });
+        if !taken(&candidate_name) && !taken(&candidate_index) {
+            break (candidate_name, candidate_index);
+        }
+        n += 1;
+    };
+    template_named(name, index)
+}
+
+fn template_named(name: String, index: String) -> MonsterSpec {
+    let archetype = name.clone();
     use blackletter_types::sheet::ability_score::AbilityScore;
     let mut spec = MonsterSpec {
-        index: format!("workshop-{}", name.to_lowercase()),
-        name: format!("New {name}"),
+        index,
+        name,
         target_cr: 3.0,
         size: "Medium".into(),
         creature_type: "beast".into(),
@@ -1089,7 +1319,7 @@ pub fn template(name: &str) -> MonsterSpec {
         }],
         legendary_actions: 0,
     };
-    match name {
+    match archetype.as_str() {
         "Skirmisher" => {
             spec.target_cr = 2.0;
             spec.ac = 13;
@@ -1176,7 +1406,10 @@ pub fn workshop_export_row(spec: &MonsterSpec) -> serde_json::Value {
         "type": spec.creature_type,
         "subtype": "",
         "alignment": "",
-        "armor_class": [{"type": spec.ac_source, "value": spec.ac, "desc": ""}],
+        // SRD armor_class.type is a category ("natural armor",
+        // "armor", "unarmored"); the author's free text goes in desc,
+        // otherwise a multi-word source wraps the trait rows below it.
+        "armor_class": [{"type": "natural armor", "value": spec.ac, "desc": spec.ac_source.clone()}],
         "hit_points": spec.average_hp().round() as i64,
         "hit_dice": dice(&spec.hp_dice),
         "hit_points_roll": dice(&spec.hp_dice),
@@ -1187,6 +1420,24 @@ pub fn workshop_export_row(spec: &MonsterSpec) -> serde_json::Value {
         "intelligence": spec.abilities.int.base,
         "wisdom": spec.abilities.wis.base,
         "charisma": spec.abilities.cha.base,
+        "proficiencies": d
+            .save_proficiencies
+            .iter()
+            .map(|sc| {
+                serde_json::json!({"value": save_bonus(spec, *sc), "proficiency": {
+                    "index": format!("saving-throw-{}", format!("{sc:?}").to_lowercase()),
+                    "name": format!("Saving Throw: {sc:?}"),
+                    "url": "",
+                }})
+            })
+            .chain(d.skill_proficiencies.iter().map(|sk| {
+                serde_json::json!({"value": skill_bonus(spec, sk), "proficiency": {
+                    "index": format!("skill-{}", sk.to_lowercase().replace(' ', "-")),
+                    "name": format!("Skill: {sk}"),
+                    "url": "",
+                }})
+            }))
+            .collect::<Vec<_>>(),
         "challenge_rating": spec.target_cr,
         "proficiency_bonus": 2 + (spec.target_cr / 4.0) as i64,
         "damage_resistances": defense_line(&d.resistances),
@@ -1349,7 +1600,8 @@ impl Render for MonsterWorkshopView {
                 .bg(theme::surface_alt())
                 .px_2()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.load_spec(template(name), cx);
+                    let spec = this.new_template(name);
+                    this.load_spec(spec, cx);
                 }))
                 .child(
                     div()
@@ -1361,12 +1613,14 @@ impl Render for MonsterWorkshopView {
         };
 
         let left_rail = div()
+            .id("left-rail")
             .w(gpui::px(200.))
             .flex()
             .flex_col()
             .gap_1()
             .px_2()
             .py_1()
+            .overflow_y_scroll()
             .bg(theme::surface())
             .child(
                 div()
@@ -1378,6 +1632,28 @@ impl Render for MonsterWorkshopView {
             .child(template_button(self, cx, "2", "Skirmisher", "Skirmisher"))
             .child(template_button(self, cx, "3", "Controller", "Controller"))
             .child(template_button(self, cx, "4", "Boss", "Boss"))
+            .children(self.drafts.iter().enumerate().map(|(i, d)| {
+                let spec = d.clone();
+                let label = d.name.clone();
+                div()
+                    .id(format!("draft-{i}"))
+                    .h(gpui::px(design::ROW))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_sm()
+                    .bg(theme::surface_alt())
+                    .px_2()
+                    .text_ellipsis()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.load_spec(spec.clone(), cx);
+                    }))
+                    .child(div().text_xs().text_color(theme::faint()).child("draft"))
+                    // (the clone above is the captured draft)
+                    .child(div().flex_1().min_w_0().text_ellipsis().overflow_hidden().whitespace_nowrap().child(label))
+            }))
             .child(
                 div()
                     .id("clone-open")
@@ -1396,64 +1672,79 @@ impl Render for MonsterWorkshopView {
                     .child(div().child("clone from SRD")),
             );
 
-        let center_rows: Vec<_> = rows
-            .iter()
-            .enumerate()
-            .map(|(i, row)| {
-                let selected = i == self.sel;
-                let base = div()
-                    .id(SharedString::from(format!("mw-row-{i}")))
-                    .h(gpui::px(design::ROW))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .bg(if selected {
-                        theme::surface()
-                    } else {
-                        theme::surface_alt()
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.commit_edit(cx);
-                        this.sel = i;
-                    }));
-                let value_cell = if self.editing == Some(i) {
-                    div()
-                        .w(gpui::px(240.))
-                        .child(FieldElement::new(Entity::clone(&entity)))
-                        .into_any_element()
-                } else {
-                    div()
-                        .w(gpui::px(240.))
-                        .text_ellipsis()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_color(if row.flagged {
-                            theme::warn()
+        // Uniform list: fixed-height rows, virtualized, and the
+        // scroll handle lets j/k reveal the cursor row.
+        let row_count = rows.len();
+        let editing = self.editing;
+        let sel = self.sel;
+        let view_weak = entity.downgrade();
+        let row_data = std::sync::Arc::new(rows);
+        let list_entity = Entity::clone(&entity);
+        let editor_list = uniform_list("mw-editor", row_count, {
+            let row_data = std::sync::Arc::clone(&row_data);
+            move |range: std::ops::Range<usize>, _window, _cx| {
+                range
+                    .map(|i| {
+                        let row = &row_data[i];
+                        let selected = i == sel;
+                        let base = div()
+                            .id(format!("mw-row-{i}"))
+                            .h(gpui::px(design::ROW))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .bg(if selected {
+                                theme::surface()
+                            } else {
+                                theme::surface_alt()
+                            });
+                        let value_cell = if editing == Some(i) {
+                            div()
+                                .w(gpui::px(240.))
+                                .child(FieldElement::new(Entity::clone(&list_entity)))
+                                .into_any_element()
                         } else {
-                            theme::subtext()
+                            div()
+                                .w(gpui::px(240.))
+                                .text_ellipsis()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_color(if row.flagged {
+                                    theme::warn()
+                                } else {
+                                    theme::subtext()
+                                })
+                                .child(row.value.clone())
+                                .into_any_element()
+                        };
+                        let view = view_weak.clone();
+                        base.child(
+                            div()
+                                .w(gpui::px(64.))
+                                .text_xs()
+                                .text_color(theme::faint())
+                                .child(row.group.to_string()),
+                        )
+                        .child(
+                            div()
+                                .w(gpui::px(150.))
+                                .text_color(theme::text())
+                                .child(row.label.clone()),
+                        )
+                        .child(value_cell)
+                        .on_click(move |_, _, cx| {
+                            view.update(cx, |v, cx| {
+                                v.commit_edit(cx);
+                                v.sel = i;
+                            })
+                            .ok();
                         })
-                        .child(row.value.clone())
                         .into_any_element()
-                };
-                base.child(
-                    div()
-                        .w(gpui::px(64.))
-                        .text_xs()
-                        .text_color(theme::faint())
-                        .child(row.group.to_string()),
-                )
-                .child(
-                    div()
-                        .w(gpui::px(150.))
-                        .text_color(theme::text())
-                        .child(row.label.clone()),
-                )
-                .child(value_cell)
-                .into_any_element()
-            })
-            .collect();
-
+                    })
+                    .collect()
+            }
+        });
         let center = div()
             .flex_1()
             .min_w_0()
@@ -1477,14 +1768,9 @@ impl Render for MonsterWorkshopView {
             )
             .child(
                 div()
-                    .id("mw-editor")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .children(center_rows),
+                    .child(editor_list.track_scroll(&self.list_scroll)),
             );
 
         let r = &self.report;
@@ -1676,12 +1962,14 @@ impl Render for MonsterWorkshopView {
             );
         }
         let right_rail = div()
+            .id("right-rail")
             .w(gpui::px(280.))
             .flex()
             .flex_col()
             .gap_2()
             .px_2()
             .py_1()
+            .overflow_y_scroll()
             .bg(theme::surface())
             .child(
                 div()
@@ -1698,7 +1986,11 @@ impl Render for MonsterWorkshopView {
             .flex()
             .flex_col()
             .track_focus(&self.focus_handle)
-            .key_context(MONSTER_CTX)
+            .key_context(if self.editing.is_some() {
+                MONSTER_EDIT_CTX
+            } else {
+                MONSTER_CTX
+            })
             .on_action(cx.listener(|this, _: &MonsterUp, _, cx| this.move_sel(-1, cx)))
             .on_action(cx.listener(|this, _: &MonsterDown, _, cx| this.move_sel(1, cx)))
             .on_action(cx.listener(|this, _: &MonsterBumpUp, _, cx| this.bump(1, cx)))
@@ -1741,6 +2033,9 @@ impl Render for MonsterWorkshopView {
             .on_action(cx.listener(|this, _: &MonsterAddTrait, window, cx| {
                 this.add_trait_picker(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &MonsterAddSkill, window, cx| {
+                this.skill_picker(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &MonsterAddAction, _, cx| this.add_action(cx)))
             .on_action(cx.listener(|this, _: &MonsterDelete, _, cx| this.delete_row(cx)))
             .on_action(
@@ -1748,16 +2043,20 @@ impl Render for MonsterWorkshopView {
             )
             .on_action(cx.listener(|this, _: &MonsterExport, _, cx| this.export(cx)))
             .on_action(cx.listener(|this, _: &MonsterTemplateBrute, _, cx| {
-                this.load_spec(template("Brute"), cx)
+                let spec = this.new_template("Brute");
+                this.load_spec(spec, cx);
             }))
             .on_action(cx.listener(|this, _: &MonsterTemplateSkirmisher, _, cx| {
-                this.load_spec(template("Skirmisher"), cx)
+                let spec = this.new_template("Skirmisher");
+                this.load_spec(spec, cx);
             }))
             .on_action(cx.listener(|this, _: &MonsterTemplateController, _, cx| {
-                this.load_spec(template("Controller"), cx)
+                let spec = this.new_template("Controller");
+                this.load_spec(spec, cx);
             }))
             .on_action(cx.listener(|this, _: &MonsterTemplateBoss, _, cx| {
-                this.load_spec(template("Boss"), cx)
+                let spec = this.new_template("Boss");
+                this.load_spec(spec, cx);
             }))
             .child(
                 div().flex().gap_2().px_2().py_1().child(
@@ -1819,6 +2118,16 @@ mod tests {
         });
         let entity = window.root(cx).unwrap();
         window.update(cx, |v, _, _| v.set_entity(entity)).unwrap();
+        // Drafts go to a per-test temp file, never the real config dir.
+        let drafts = std::env::temp_dir().join(format!(
+            "blackletter-drafts-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test").rsplit("::").next().unwrap_or("test")
+        ));
+        let _ = std::fs::remove_file(&drafts);
+        window
+            .update(cx, |v, _, _| v.set_drafts_path(drafts))
+            .unwrap();
         window
             .update(cx, |v, window, cx| window.focus(&v.focus_handle(cx), cx))
             .unwrap();
@@ -1829,7 +2138,7 @@ mod tests {
     fn view_starts_with_a_template_and_telemetry(cx: &mut TestAppContext) {
         let view = view(cx);
         view.update(cx, |v, _, _| {
-            assert_eq!(v.spec.name, "New Brute");
+            assert_eq!(v.spec.name, "Brute");
             assert!(v.report.computed_cr > 0.0);
         })
         .unwrap();
@@ -1900,7 +2209,7 @@ mod tests {
         view.update(cx, |v, _, cx| {
             let mut crs = Vec::new();
             for name in ["Brute", "Skirmisher", "Controller", "Boss"] {
-                v.load_spec(template(name), cx);
+                v.load_spec(template(name, |_| false), cx);
                 crs.push(v.report.computed_cr);
             }
             // Each template grades differently (they are different
@@ -1908,6 +2217,47 @@ mod tests {
             assert!(crs.windows(2).all(|w| w[0] != w[1]), "{crs:?}");
         })
         .unwrap();
+    }
+
+    #[gpui::test]
+    fn switching_templates_preserves_modified_blocks_and_names_duplicates(cx: &mut TestAppContext) {
+        let view = view(cx);
+        view.update(cx, |v, _, cx| {
+            // Modify the open Brute, then switch to a second Brute.
+            assert!(v.apply_edit(&EditTarget::Ac, "19", cx));
+            let second = v.new_template("Brute");
+            assert_eq!(second.name, "Brute 2", "duplicate names get a number");
+            v.load_spec(second, cx);
+            assert_eq!(v.drafts().len(), 1);
+            assert_eq!(v.drafts()[0].ac, 19, "the modified block is pending");
+            // An UNMODIFIED switch drops nothing.
+            let third = v.new_template("Brute");
+            assert_eq!(third.name, "Brute 3");
+            v.load_spec(third, cx);
+            assert_eq!(v.drafts().len(), 1);
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn skill_proficiencies_round_trip_through_the_editor(cx: &mut TestAppContext) {
+        let view = view(cx);
+        view.update(cx, |v, _, cx| {
+            v.apply_skill_choice("Perception", cx);
+            assert_eq!(v.spec.defenses.skill_proficiencies, vec!["Perception".to_string()]);
+            // The exported row carries the SRD proficiency shape.
+            let row = workshop_export_row(v.spec());
+            let profs = row["proficiencies"].as_array().unwrap();
+            assert!(profs.iter().any(|p| p["proficiency"]["index"] == "skill-perception"));
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn fmt_cr_caps_at_one_decimal(cx: &mut TestAppContext) {
+        assert_eq!(fmt_cr(1.0551223), "1.1");
+        assert_eq!(fmt_cr(3.0), "3");
+        assert_eq!(fmt_cr(0.125), "0.1");
     }
 
     #[gpui::test]

@@ -108,6 +108,13 @@ pub fn wiki_queries_path() -> Option<PathBuf> {
     ProjectDirs::from("", "", "blackletter").map(|p| p.config_dir().join("queries.json"))
 }
 
+/// Modified monster blocks the author switched away from mid-edit
+/// (the Workshop's PENDING list): config-dir storage, like the
+/// session and library — never the repo.
+pub fn monster_drafts_path() -> Option<PathBuf> {
+    ProjectDirs::from("", "", "blackletter").map(|p| p.config_dir().join("monster-drafts.json"))
+}
+
 /// Where a campaign's own content pack lives: a `corpus/` folder in
 /// the campaign root, shipped with the campaign folder so a copied or
 /// synced campaign carries its non-SRD content. Merged AFTER the

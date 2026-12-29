@@ -100,6 +100,10 @@ pub struct DefenseProfile {
     pub vulnerabilities: Vec<DamageDefense>,
     pub condition_immunities: Vec<ConditionKind>,
     pub save_proficiencies: Vec<Score>,
+    /// Skill proficiencies by SRD skill name ("Perception",
+    /// "Stealth"). The printed bonus is derived (ability modifier +
+    /// the CR's proficiency bonus), never stored.
+    pub skill_proficiencies: Vec<String>,
 }
 
 /// Movement modes, in feet. `hover` is the SRD's `true` speed.
