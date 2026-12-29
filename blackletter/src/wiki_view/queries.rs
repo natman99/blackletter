@@ -1,4 +1,3 @@
-
 //! The queries slice of `WikiView` (see `wiki_view.rs` for the
 //! module root). `use super::*` keeps the root's imports, actions,
 //! and constants in scope; methods ride `pub(super)`.
