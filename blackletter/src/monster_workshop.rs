@@ -454,13 +454,15 @@ impl MonsterWorkshopView {
             let cell = self.cell_sel.min(row.ability_cells.len() - 1);
             self.editing = Some(self.sel);
             self.field = Field::new(&row.ability_cells[cell].1.to_string());
-            self.field.caret_to_end();
+            // Pre-select like every other field in the app: the
+            // first keystroke replaces the old score.
+            self.field.select_all();
             return;
         }
         if row.target != EditTarget::Readonly {
             self.editing = Some(self.sel);
             self.field = Field::new(&row.value);
-            self.field.caret_to_end();
+            self.field.select_all();
         }
     }
 
