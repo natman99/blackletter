@@ -65,7 +65,9 @@ actions!(
         MonsterTemplateBrute,
         MonsterTemplateSkirmisher,
         MonsterTemplateController,
-        MonsterTemplateBoss
+        MonsterTemplateBoss,
+        MonsterCellLeft,
+        MonsterCellRight
     ]
 );
 
@@ -92,6 +94,8 @@ pub fn monster_workshop_keys() -> Vec<KeyBinding> {
         KeyBinding::new("x", MonsterDelete, ctx),
         KeyBinding::new("/", MonsterClone, ctx),
         KeyBinding::new("ctrl-s", MonsterExport, ctx),
+        KeyBinding::new("h", MonsterCellLeft, ctx),
+        KeyBinding::new("l", MonsterCellRight, ctx),
         KeyBinding::new("1", MonsterTemplateBrute, ctx),
         KeyBinding::new("2", MonsterTemplateSkirmisher, ctx),
         KeyBinding::new("3", MonsterTemplateController, ctx),
@@ -113,9 +117,9 @@ pub enum EditTarget {
     Ac,
     AcSource,
     HpDice,
-    /// The six abilities on one strip row; the field takes six
-    /// space-separated scores.
-    Abilities,
+    /// One ability score cell on the abilities row (the field holds
+    /// only that number; the name and modifier are ghost text).
+    Ability(usize),
     SpeedsRow,
     /// Defense list (0 resist, 1 immune, 2 vuln) at an index; a `None`
     /// index is the "+ add" row.
@@ -156,6 +160,9 @@ struct EditorRow {
     /// An action sub-field: indented under its action header with a
     /// left rule (the disclosure-drawer primitive).
     sub: bool,
+    /// Non-empty on the abilities row: six independently editable
+    /// score cells (name and modifier are ghost text around them).
+    ability_cells: Vec<(&'static str, i64)>,
 }
 
 pub struct MonsterWorkshopView {
@@ -167,6 +174,9 @@ pub struct MonsterWorkshopView {
     weights: blackletter_types::workshop::BalanceWeights,
     sel: usize,
     editing: Option<usize>,
+    /// On multi-cell rows (abilities), the cell the cursor sits on;
+    /// h/l move it, enter edits just that cell.
+    cell_sel: usize,
     field: Field,
     picker: Option<Entity<Picker>>,
     /// Where ctrl-s exports to (the open campaign root); None = no
@@ -201,6 +211,7 @@ impl MonsterWorkshopView {
             weights,
             sel: 0,
             editing: None,
+            cell_sel: 0,
             field: Field::new(""),
             picker: None,
             campaign_root: None,
@@ -299,7 +310,8 @@ impl MonsterWorkshopView {
                        target,
                        flagged,
                        hint,
-                       sub| {
+                       sub,
+                       ability_cells: Vec<(&'static str, i64)>| {
             let header = rows.last().is_none_or(|r| r.group != group);
             if header && !rows.is_empty() {
                 rows.push(EditorRow {
@@ -311,6 +323,7 @@ impl MonsterWorkshopView {
                     flagged: false,
                     hint: false,
                     sub: false,
+                    ability_cells: Vec::new(),
                 });
             }
             rows.push(EditorRow {
@@ -322,28 +335,33 @@ impl MonsterWorkshopView {
                 flagged,
                 hint,
                 sub,
+                ability_cells,
             });
         };
 
-        push("IDENTITY", "name".into(), s.name.clone(), EditTarget::Name, false, false, false);
-        push("IDENTITY", "size".into(), s.size.clone(), EditTarget::Size, false, false, false);
-        push("IDENTITY", "type".into(), s.creature_type.clone(), EditTarget::Type, false, false, false);
-        push("IDENTITY", "target CR".into(), fmt_cr(s.target_cr), EditTarget::TargetCr, false, false, false);
+        push("IDENTITY", "name".into(), s.name.clone(), EditTarget::Name, false, false, false, Vec::new());
+        push("IDENTITY", "size".into(), s.size.clone(), EditTarget::Size, false, false, false, Vec::new());
+        push("IDENTITY", "type".into(), s.creature_type.clone(), EditTarget::Type, false, false, false, Vec::new());
+        push("IDENTITY", "target CR".into(), fmt_cr(s.target_cr), EditTarget::TargetCr, false, false, false, Vec::new());
 
-        // One strip row for all six abilities, modifiers derived.
-        let strip: Vec<String> = ["str", "dex", "con", "int", "wis", "cha"]
-            .iter()
-            .enumerate()
-            .map(|(i, name)| {
-                let base = s.abilities.iter()[i].base;
-                format!("{name} {} {:+}", base, (base - 10).div_euclid(2))
-            })
-            .collect();
-        push("STATS", "abilities".into(), strip.join("  "), EditTarget::Abilities, false, false, false);
+        // One row, six cells: each score edits on its own (enter on
+        // a cell holds ONLY the number in the field); the stat name
+        // and the derived modifier are ghost text outside the input.
+        let cells: Vec<(&'static str, i64)> = [
+            ("str", s.abilities.str.base),
+            ("dex", s.abilities.dex.base),
+            ("con", s.abilities.con.base),
+            ("int", s.abilities.int.base),
+            ("wis", s.abilities.wis.base),
+            ("cha", s.abilities.cha.base),
+        ]
+        .into_iter()
+        .collect();
+        push("STATS", "abilities".into(), String::new(), EditTarget::Readonly, false, false, false, cells);
 
-        push("DEFENSES", "AC".into(), s.ac.to_string(), EditTarget::Ac, false, false, false);
-        push("DEFENSES", "AC from".into(), s.ac_source.clone(), EditTarget::AcSource, false, false, false);
-        push("DEFENSES", "HP dice".into(), dice_text(&s.hp_dice), EditTarget::HpDice, false, false, false);
+        push("DEFENSES", "AC".into(), s.ac.to_string(), EditTarget::Ac, false, false, false, Vec::new());
+        push("DEFENSES", "AC from".into(), s.ac_source.clone(), EditTarget::AcSource, false, false, false, Vec::new());
+        push("DEFENSES", "HP dice".into(), dice_text(&s.hp_dice), EditTarget::HpDice, false, false, false, Vec::new());
         for (li, (list_name, list)) in [
             ("resist", &s.defenses.resistances),
             ("immune", &s.defenses.immunities),
@@ -353,22 +371,22 @@ impl MonsterWorkshopView {
         .enumerate()
         {
             for (i, d) in list.iter().enumerate() {
-                push("DEFENSES", format!("{list_name} #{i}"), defense_text(d), EditTarget::Defense(li, Some(i)), false, false, false);
+                push("DEFENSES", format!("{list_name} #{i}"), defense_text(d), EditTarget::Defense(li, Some(i)), false, false, false, Vec::new());
             }
-            push("DEFENSES", format!("+ {list_name}"), "poison / fire / bps".into(), EditTarget::Defense(li, None), false, true, false);
+            push("DEFENSES", format!("+ {list_name}"), "poison / fire / bps".into(), EditTarget::Defense(li, None), false, true, false, Vec::new());
         }
         for (i, c) in s.defenses.condition_immunities.iter().enumerate() {
-            push("DEFENSES", format!("cond-imm #{i}"), condition_text(c), EditTarget::ConditionImmunity(Some(i)), false, false, false);
+            push("DEFENSES", format!("cond-imm #{i}"), condition_text(c), EditTarget::ConditionImmunity(Some(i)), false, false, false, Vec::new());
         }
-        push("DEFENSES", "+ cond-imm".into(), "stunned / charmed / paralyzed".into(), EditTarget::ConditionImmunity(None), false, true, false);
+        push("DEFENSES", "+ cond-imm".into(), "stunned / charmed / paralyzed".into(), EditTarget::ConditionImmunity(None), false, true, false, Vec::new());
         for (i, sv) in s.defenses.save_proficiencies.iter().enumerate() {
-            push("DEFENSES", format!("save #{i}"), format!("{sv:?}").to_lowercase(), EditTarget::SaveProf(Some(i)), false, false, false);
+            push("DEFENSES", format!("save #{i}"), format!("{sv:?}").to_lowercase(), EditTarget::SaveProf(Some(i)), false, false, false, Vec::new());
         }
-        push("DEFENSES", "+ save".into(), "str dex con int wis cha".into(), EditTarget::SaveProf(None), false, true, false);
+        push("DEFENSES", "+ save".into(), "str dex con int wis cha".into(), EditTarget::SaveProf(None), false, true, false, Vec::new());
         for (i, sk) in s.defenses.skill_proficiencies.iter().enumerate() {
-            push("DEFENSES", format!("skill #{i}"), format!("{sk} {:+}", skill_bonus(s, sk)), EditTarget::SkillProf(Some(i)), false, false, false);
+            push("DEFENSES", format!("skill #{i}"), format!("{sk} {:+}", skill_bonus(s, sk)), EditTarget::SkillProf(Some(i)), false, false, false, Vec::new());
         }
-        push("DEFENSES", "+ skill (p)".into(), String::new(), EditTarget::SkillProf(None), false, true, false);
+        push("DEFENSES", "+ skill (p)".into(), String::new(), EditTarget::SkillProf(None), false, true, false, Vec::new());
 
         // One row: walk always, the rest only when set (the printed
         // block's convention); editing the row re-reads all five.
@@ -378,26 +396,26 @@ impl MonsterWorkshopView {
                 parts.push(format!("{name} {ft}"));
             }
         }
-        push("SPEED", "speeds".into(), parts.join("  "), EditTarget::SpeedsRow, false, false, false);
+        push("SPEED", "speeds".into(), parts.join("  "), EditTarget::SpeedsRow, false, false, false, Vec::new());
 
         for t in &s.traits {
             let pills: Vec<String> = t.effects.iter().map(effect_pill).collect();
             let flagged = t.effects.iter().any(|e| matches!(e, TraitEffect::CustomProseOnly));
-            push("TRAITS", t.name.clone(), pills.join(" "), EditTarget::Readonly, flagged, false, false);
+            push("TRAITS", t.name.clone(), pills.join(" "), EditTarget::Readonly, flagged, false, false, Vec::new());
         }
-        push("TRAITS", "+ trait (t)".into(), String::new(), EditTarget::Readonly, false, true, false);
+        push("TRAITS", "+ trait (t)".into(), String::new(), EditTarget::Readonly, false, true, false, Vec::new());
 
         for (i, a) in s.actions.iter().enumerate() {
-            push("ACTIONS", a.name.clone(), kind_label(a.kind).into(), EditTarget::Action(i, ActionField::Kind), false, false, false);
-            push("ACTIONS", "to hit".into(), a.to_hit.map_or("-".into(), |v| v.to_string()), EditTarget::Action(i, ActionField::ToHit), false, false, true);
-            push("ACTIONS", "damage".into(), a.damage.as_ref().map_or("-".into(), |d| dice_text(d)), EditTarget::Action(i, ActionField::Damage), false, false, true);
-            push("ACTIONS", "save DC".into(), a.save.map_or("-".into(), |(ab, dc)| format!("{:?} {dc}", ab).to_lowercase()), EditTarget::Action(i, ActionField::SaveDc), false, false, true);
-            push("ACTIONS", "recharge".into(), a.recharge.map_or("-".into(), |r| r.to_string()), EditTarget::Action(i, ActionField::Recharge), false, false, true);
-            push("ACTIONS", "targets".into(), a.targets_assumed.to_string(), EditTarget::Action(i, ActionField::Targets), false, false, true);
+            push("ACTIONS", a.name.clone(), kind_label(a.kind).into(), EditTarget::Action(i, ActionField::Kind), false, false, false, Vec::new());
+            push("ACTIONS", "to hit".into(), a.to_hit.map_or("-".into(), |v| v.to_string()), EditTarget::Action(i, ActionField::ToHit), false, false, true, Vec::new());
+            push("ACTIONS", "damage".into(), a.damage.as_ref().map_or("-".into(), |d| dice_text(d)), EditTarget::Action(i, ActionField::Damage), false, false, true, Vec::new());
+            push("ACTIONS", "save DC".into(), a.save.map_or("-".into(), |(ab, dc)| format!("{:?} {dc}", ab).to_lowercase()), EditTarget::Action(i, ActionField::SaveDc), false, false, true, Vec::new());
+            push("ACTIONS", "recharge".into(), a.recharge.map_or("-".into(), |r| r.to_string()), EditTarget::Action(i, ActionField::Recharge), false, false, true, Vec::new());
+            push("ACTIONS", "targets".into(), a.targets_assumed.to_string(), EditTarget::Action(i, ActionField::Targets), false, false, true, Vec::new());
         }
-        push("ACTIONS", "+ action (a)".into(), String::new(), EditTarget::Readonly, false, true, false);
+        push("ACTIONS", "+ action (a)".into(), String::new(), EditTarget::Readonly, false, true, false, Vec::new());
 
-        push("LEGENDARY", "actions".into(), s.legendary_actions.to_string(), EditTarget::LegendaryActions, false, false, false);
+        push("LEGENDARY", "actions".into(), s.legendary_actions.to_string(), EditTarget::LegendaryActions, false, false, false, Vec::new());
         rows
     }
 
@@ -418,6 +436,7 @@ impl MonsterWorkshopView {
         self.commit_edit(cx);
         let n = self.rows().len().max(1);
         self.sel = (self.sel as isize + delta).rem_euclid(n as isize) as usize;
+        self.cell_sel = 0;
         // Keep the cursor in view (the wiki's reveal pattern).
         self.list_scroll
             .scroll_to_item(self.sel, gpui::ScrollStrategy::Nearest);
@@ -426,13 +445,38 @@ impl MonsterWorkshopView {
 
     fn start_edit(&mut self) {
         let rows = self.rows();
-        if let Some(row) = rows.get(self.sel)
-            && row.target != EditTarget::Readonly
-        {
+        let Some(row) = rows.get(self.sel) else {
+            return;
+        };
+        if !row.ability_cells.is_empty() {
+            // Only the score number goes into the field; the name and
+            // modifier are ghost text around it.
+            let cell = self.cell_sel.min(row.ability_cells.len() - 1);
+            self.editing = Some(self.sel);
+            self.field = Field::new(&row.ability_cells[cell].1.to_string());
+            self.field.caret_to_end();
+            return;
+        }
+        if row.target != EditTarget::Readonly {
             self.editing = Some(self.sel);
             self.field = Field::new(&row.value);
             self.field.caret_to_end();
         }
+    }
+
+    /// h/l: move the cell cursor across a multi-cell row.
+    fn move_cell(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.commit_edit(cx);
+        let rows = self.rows();
+        let Some(row) = rows.get(self.sel) else {
+            return;
+        };
+        if row.ability_cells.is_empty() {
+            return;
+        }
+        self.cell_sel =
+            (self.cell_sel as isize + delta).rem_euclid(row.ability_cells.len() as isize) as usize;
+        cx.notify();
     }
 
     /// Write the field back into the spec through the row's target.
@@ -446,7 +490,11 @@ impl MonsterWorkshopView {
         let Some(row) = rows.get(idx) else {
             return;
         };
-        let target = row.target.clone();
+        let target = if row.ability_cells.is_empty() {
+            row.target.clone()
+        } else {
+            EditTarget::Ability(self.cell_sel.min(row.ability_cells.len() - 1))
+        };
         let text = self.field.text().trim().to_string();
         if !self.apply_edit(&target, &text, cx) {
             self.say(format!("not understood: {text}"), cx);
@@ -533,27 +581,21 @@ impl MonsterWorkshopView {
                 }
                 got
             }
-            EditTarget::Abilities => {
-                // "16 12 14 6 10 8" — six scores, str..cha.
-                let nums: Vec<i64> = text.split_whitespace().collect::<Vec<_>>().iter().map(|t| t.parse::<i64>().unwrap_or(0)).collect();
-                if nums.len() != 6 || nums.iter().any(|v| *v < 1 || *v > 30) {
-                    return false;
+            EditTarget::Ability(i) => match text.trim().parse::<i64>() {
+                Ok(v @ 1..=30) => {
+                    let sc = match i {
+                        0 => &mut s.abilities.str,
+                        1 => &mut s.abilities.dex,
+                        2 => &mut s.abilities.con,
+                        3 => &mut s.abilities.int,
+                        4 => &mut s.abilities.wis,
+                        _ => &mut s.abilities.cha,
+                    };
+                    sc.base = v;
+                    true
                 }
-                for (i, sc) in [
-                    &mut s.abilities.str,
-                    &mut s.abilities.dex,
-                    &mut s.abilities.con,
-                    &mut s.abilities.int,
-                    &mut s.abilities.wis,
-                    &mut s.abilities.cha,
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    sc.base = nums[i];
-                }
-                true
-            }
+                _ => false,
+            },
             EditTarget::Defense(li, idx) => {
                 let Some(d) = DamageDefense::parse_srd(text) else {
                     return false;
@@ -689,6 +731,14 @@ impl MonsterWorkshopView {
         };
         let target = row.target.clone();
         let text = row.value.clone();
+        if !row.ability_cells.is_empty() {
+            // +/- bumps the cell under the cursor.
+            let i = self.cell_sel.min(row.ability_cells.len() - 1);
+            let cur = row.ability_cells[i].1;
+            let new = (cur + delta).clamp(1, 30).to_string();
+            self.apply_edit(&EditTarget::Ability(i), &new, cx);
+            return;
+        }
         let bumped = match &target {
             EditTarget::TargetCr => text
                 .parse::<f32>()
@@ -698,20 +748,6 @@ impl MonsterWorkshopView {
                 .parse::<u8>()
                 .ok()
                 .map(|v| (i64::from(v) + delta).clamp(1, 40).to_string()),
-            EditTarget::Abilities => {
-                // +/- bumps every score on the strip.
-                let nums: Vec<i64> =
-                    text.split_whitespace().filter_map(|t| t.parse::<i64>().ok()).collect();
-                if nums.len() != 6 {
-                    return;
-                }
-                Some(
-                    nums.into_iter()
-                        .map(|v| (v + delta).clamp(1, 30).to_string())
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                )
-            }
             EditTarget::SpeedsRow => {
                 // +/- bumps the walk speed (the others stay).
                 let mut out: Vec<String> = Vec::new();
@@ -1677,6 +1713,7 @@ impl Render for MonsterWorkshopView {
         let row_count = rows.len();
         let editing = self.editing;
         let sel = self.sel;
+        let cell_sel = self.cell_sel;
         let view_weak = entity.downgrade();
         let row_data = std::sync::Arc::new(rows);
         let list_entity = Entity::clone(&entity);
@@ -1749,8 +1786,79 @@ impl Render for MonsterWorkshopView {
                                 d.pl_2().border_l_2().border_color(theme::border_strong())
                             })
                             .child(row.label.clone());
+                        // Multi-cell rows (abilities): each score is
+                        // its own item; the name and derived modifier
+                        // are ghost text OUTSIDE the input, and the
+                        // modifier gets its own color.
+                        if !row.ability_cells.is_empty() {
+                            let cells: Vec<_> = row
+                                .ability_cells
+                                .iter()
+                                .enumerate()
+                                .map(|(c, (name, base))| {
+                                    let mod_ = (base - 10).div_euclid(2);
+                                    let cell_selected = selected && c == cell_sel;
+                                    let inner = if editing == Some(i) && cell_selected {
+                                        div()
+                                            .w(gpui::px(46.))
+                                            .child(FieldElement::new(Entity::clone(
+                                                &list_entity,
+                                            )))
+                                            .into_any_element()
+                                    } else {
+                                        div()
+                                            .w(gpui::px(46.))
+                                            .text_color(theme::text())
+                                            .child(base.to_string())
+                                            .into_any_element()
+                                    };
+                                    div()
+                                        .id(format!("mw-cell-{i}-{c}"))
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .px_1()
+                                        .rounded_sm()
+                                        .when(cell_selected, |d| d.bg(theme::raised()))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme::faint())
+                                                .child(name.to_string()),
+                                        )
+                                        .child(inner)
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme::dim())
+                                                .child(format!("{mod_:+}")),
+                                        )
+                                        .on_click({
+                                            let view = view_weak.clone();
+                                            move |_, _, cx| {
+                                                view.update(cx, |v, cx| {
+                                                    v.commit_edit(cx);
+                                                    v.sel = i;
+                                                    v.cell_sel = c;
+                                                })
+                                                .ok();
+                                            }
+                                        })
+                                        .into_any_element()
+                                })
+                                .collect();
+                            return base
+                                .child(group_cell)
+                                .child(label_cell)
+                                .child(div().flex().items_center().gap_2().children(cells))
+                                .child(div().flex_1())
+                                .into_any_element();
+                        }
                         base.child(group_cell)
                         .child(label_cell)
+                        // value_cell is flex_1: the row spans the
+                        // full list width, so clicks anywhere on it
+                        // land on the row.
                         .child(value_cell)
                         .on_click(move |_, _, cx| {
                             view.update(cx, |v, cx| {
@@ -2301,15 +2409,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn combined_strip_rows_edit_all_six_abilities_and_speeds(cx: &mut TestAppContext) {
+    fn ability_cells_edit_one_score_at_a_time(cx: &mut TestAppContext) {
         let view = view(cx);
         view.update(cx, |v, _, cx| {
-            // The abilities strip takes six scores at once.
-            assert!(v.apply_edit(&EditTarget::Abilities, "16 12 14 6 10 8", cx));
+            // Each cell parses ONLY its number (the name and modifier
+            // are ghost text, never part of the field).
+            assert!(v.apply_edit(&EditTarget::Ability(0), "16", cx));
             assert_eq!(v.spec().abilities.str.base, 16);
+            assert!(v.apply_edit(&EditTarget::Ability(5), "8", cx));
             assert_eq!(v.spec().abilities.cha.base, 8);
-            // A malformed strip is refused.
-            assert!(!v.apply_edit(&EditTarget::Abilities, "16 12 14", cx));
+            // Ghost text or junk in the field is refused.
+            assert!(!v.apply_edit(&EditTarget::Ability(0), "str 16 +3", cx));
+            assert!(!v.apply_edit(&EditTarget::Ability(0), "42", cx));
             // The speeds row re-reads every mode; unlisted modes clear.
             assert!(v.apply_edit(&EditTarget::SpeedsRow, "walk 30 fly 60", cx));
             assert_eq!(v.spec().speeds.fly, Some(60));
