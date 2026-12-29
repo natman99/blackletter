@@ -162,6 +162,13 @@ struct EditorRow {
     /// An empty-row add affordance: its value text is a faint hint,
     /// not data.
     hint: bool,
+    /// Ghost text after the value (the defense add rows' example
+    /// format). Kept out of `value` so the edit field opens empty,
+    /// not pre-filled with the hint.
+    ghost: String,
+    /// True on a defense add row whose list is empty: the value chip
+    /// reads "none" faintly before the ghost hint.
+    empty: bool,
     /// An action sub-field: indented under its action header with a
     /// left rule (the disclosure-drawer primitive).
     sub: bool,
@@ -220,7 +227,10 @@ impl MonsterWorkshopView {
             field: Field::new(""),
             picker: None,
             campaign_root: None,
-            status: "1-4 templates, / clone from SRD, enter edit, +/- bump, t/a add, x delete, ctrl-s export".into(),
+            // The hotkey contract lives in the bottom tray (design-
+            // language.md §2); the top status line is for transient
+            // messages only, so it starts empty.
+            status: SharedString::default(),
             entity: None,
             drafts: load_drafts(&crate::session::monster_drafts_path().unwrap_or_default()),
             dirty: false,
@@ -310,13 +320,13 @@ impl MonsterWorkshopView {
         // Sheet's COINS/LEVEL pattern): a push into a new group gets
         // `header`, and a blank spacer row separates the blocks.
         let mut push = |group: &'static str,
-                       label: String,
-                       value: String,
-                       target,
-                       flagged,
-                       hint,
-                       sub,
-                       ability_cells: Vec<(&'static str, i64)>| {
+                        label: String,
+                        value: String,
+                        target,
+                        flagged,
+                        hint,
+                        sub,
+                        ability_cells: Vec<(&'static str, i64)>| {
             let header = rows.last().is_none_or(|r| r.group != group);
             if header && !rows.is_empty() {
                 rows.push(EditorRow {
@@ -327,6 +337,8 @@ impl MonsterWorkshopView {
                     target: EditTarget::Readonly,
                     flagged: false,
                     hint: false,
+                    ghost: String::new(),
+                    empty: false,
                     sub: false,
                     ability_cells: Vec::new(),
                 });
@@ -339,15 +351,53 @@ impl MonsterWorkshopView {
                 target,
                 flagged,
                 hint,
+                ghost: String::new(),
+                empty: false,
                 sub,
                 ability_cells,
             });
         };
 
-        push("IDENTITY", "name".into(), s.name.clone(), EditTarget::Name, false, false, false, Vec::new());
-        push("IDENTITY", "size".into(), s.size.clone(), EditTarget::Size, false, false, false, Vec::new());
-        push("IDENTITY", "type".into(), s.creature_type.clone(), EditTarget::Type, false, false, false, Vec::new());
-        push("IDENTITY", "target CR".into(), fmt_cr(s.target_cr), EditTarget::TargetCr, false, false, false, Vec::new());
+        push(
+            "IDENTITY",
+            "name".into(),
+            s.name.clone(),
+            EditTarget::Name,
+            false,
+            false,
+            false,
+            Vec::new(),
+        );
+        push(
+            "IDENTITY",
+            "size".into(),
+            s.size.clone(),
+            EditTarget::Size,
+            false,
+            false,
+            false,
+            Vec::new(),
+        );
+        push(
+            "IDENTITY",
+            "type".into(),
+            s.creature_type.clone(),
+            EditTarget::Type,
+            false,
+            false,
+            false,
+            Vec::new(),
+        );
+        push(
+            "IDENTITY",
+            "target CR".into(),
+            fmt_cr(s.target_cr),
+            EditTarget::TargetCr,
+            false,
+            false,
+            false,
+            Vec::new(),
+        );
 
         // One row, six cells: each score edits on its own (enter on
         // a cell holds ONLY the number in the field); the stat name
@@ -362,11 +412,47 @@ impl MonsterWorkshopView {
         ]
         .into_iter()
         .collect();
-        push("STATS", "abilities".into(), String::new(), EditTarget::Readonly, false, false, false, cells);
+        push(
+            "STATS",
+            "abilities".into(),
+            String::new(),
+            EditTarget::Readonly,
+            false,
+            false,
+            false,
+            cells,
+        );
 
-        push("DEFENSES", "AC".into(), s.ac.to_string(), EditTarget::Ac, false, false, false, Vec::new());
-        push("DEFENSES", "AC from".into(), s.ac_source.clone(), EditTarget::AcSource, false, false, false, Vec::new());
-        push("DEFENSES", "HP dice".into(), dice_text(&s.hp_dice), EditTarget::HpDice, false, false, false, Vec::new());
+        push(
+            "DEFENSES",
+            "AC".into(),
+            s.ac.to_string(),
+            EditTarget::Ac,
+            false,
+            false,
+            false,
+            Vec::new(),
+        );
+        push(
+            "DEFENSES",
+            "AC from".into(),
+            s.ac_source.clone(),
+            EditTarget::AcSource,
+            false,
+            false,
+            false,
+            Vec::new(),
+        );
+        push(
+            "DEFENSES",
+            "HP dice".into(),
+            dice_text(&s.hp_dice),
+            EditTarget::HpDice,
+            false,
+            false,
+            false,
+            Vec::new(),
+        );
         for (li, (list_name, list)) in [
             ("resist", &s.defenses.resistances),
             ("immune", &s.defenses.immunities),
@@ -376,51 +462,257 @@ impl MonsterWorkshopView {
         .enumerate()
         {
             for (i, d) in list.iter().enumerate() {
-                push("DEFENSES", format!("{list_name} #{i}"), defense_text(d), EditTarget::Defense(li, Some(i)), false, false, false, Vec::new());
+                push(
+                    "DEFENSES",
+                    format!("{list_name} #{i}"),
+                    defense_text(d),
+                    EditTarget::Defense(li, Some(i)),
+                    false,
+                    false,
+                    false,
+                    Vec::new(),
+                );
             }
-            push("DEFENSES", format!("+ {list_name}"), "poison / fire / bps".into(), EditTarget::Defense(li, None), false, true, false, Vec::new());
+            push(
+                "DEFENSES",
+                format!("+ {list_name}"),
+                String::new(),
+                EditTarget::Defense(li, None),
+                false,
+                true,
+                false,
+                Vec::new(),
+            );
         }
         for (i, c) in s.defenses.condition_immunities.iter().enumerate() {
-            push("DEFENSES", format!("cond-imm #{i}"), condition_text(c), EditTarget::ConditionImmunity(Some(i)), false, false, false, Vec::new());
+            push(
+                "DEFENSES",
+                format!("cond-imm #{i}"),
+                condition_text(c),
+                EditTarget::ConditionImmunity(Some(i)),
+                false,
+                false,
+                false,
+                Vec::new(),
+            );
         }
-        push("DEFENSES", "+ cond-imm".into(), "stunned / charmed / paralyzed".into(), EditTarget::ConditionImmunity(None), false, true, false, Vec::new());
+        push(
+            "DEFENSES",
+            "+ cond-imm".into(),
+            String::new(),
+            EditTarget::ConditionImmunity(None),
+            false,
+            true,
+            false,
+            Vec::new(),
+        );
         for (i, sv) in s.defenses.save_proficiencies.iter().enumerate() {
-            push("DEFENSES", format!("save #{i}"), format!("{sv:?}").to_lowercase(), EditTarget::SaveProf(Some(i)), false, false, false, Vec::new());
+            push(
+                "DEFENSES",
+                format!("save #{i}"),
+                format!("{sv:?}").to_lowercase(),
+                EditTarget::SaveProf(Some(i)),
+                false,
+                false,
+                false,
+                Vec::new(),
+            );
         }
-        push("DEFENSES", "+ save".into(), "str dex con int wis cha".into(), EditTarget::SaveProf(None), false, true, false, Vec::new());
+        push(
+            "DEFENSES",
+            "+ save".into(),
+            String::new(),
+            EditTarget::SaveProf(None),
+            false,
+            true,
+            false,
+            Vec::new(),
+        );
         for (i, sk) in s.defenses.skill_proficiencies.iter().enumerate() {
-            push("DEFENSES", format!("skill #{i}"), format!("{sk} {:+}", skill_bonus(s, sk)), EditTarget::SkillProf(Some(i)), false, false, false, Vec::new());
+            push(
+                "DEFENSES",
+                format!("skill #{i}"),
+                format!("{sk} {:+}", skill_bonus(s, sk)),
+                EditTarget::SkillProf(Some(i)),
+                false,
+                false,
+                false,
+                Vec::new(),
+            );
         }
-        push("DEFENSES", "+ skill (p)".into(), String::new(), EditTarget::SkillProf(None), false, true, false, Vec::new());
+        push(
+            "DEFENSES",
+            "+ skill (p)".into(),
+            String::new(),
+            EditTarget::SkillProf(None),
+            false,
+            true,
+            false,
+            Vec::new(),
+        );
 
         // One row: walk always, the rest only when set (the printed
         // block's convention); editing the row re-reads all five.
         let mut parts = vec![format!("walk {}", s.speeds.walk.unwrap_or(0))];
-        for (name, ft) in [("climb", s.speeds.climb), ("swim", s.speeds.swim), ("fly", s.speeds.fly), ("burrow", s.speeds.burrow)] {
+        for (name, ft) in [
+            ("climb", s.speeds.climb),
+            ("swim", s.speeds.swim),
+            ("fly", s.speeds.fly),
+            ("burrow", s.speeds.burrow),
+        ] {
             if let Some(ft) = ft {
                 parts.push(format!("{name} {ft}"));
             }
         }
-        push("SPEED", "speeds".into(), parts.join("  "), EditTarget::SpeedsRow, false, false, false, Vec::new());
+        push(
+            "SPEED",
+            "speeds".into(),
+            parts.join("  "),
+            EditTarget::SpeedsRow,
+            false,
+            false,
+            false,
+            Vec::new(),
+        );
 
         for t in &s.traits {
             let pills: Vec<String> = t.effects.iter().map(effect_pill).collect();
-            let flagged = t.effects.iter().any(|e| matches!(e, TraitEffect::CustomProseOnly));
-            push("TRAITS", t.name.clone(), pills.join(" "), EditTarget::Readonly, flagged, false, false, Vec::new());
+            let flagged = t
+                .effects
+                .iter()
+                .any(|e| matches!(e, TraitEffect::CustomProseOnly));
+            push(
+                "TRAITS",
+                t.name.clone(),
+                pills.join(" "),
+                EditTarget::Readonly,
+                flagged,
+                false,
+                false,
+                Vec::new(),
+            );
         }
-        push("TRAITS", "+ trait (t)".into(), String::new(), EditTarget::Readonly, false, true, false, Vec::new());
+        push(
+            "TRAITS",
+            "+ trait (t)".into(),
+            String::new(),
+            EditTarget::Readonly,
+            false,
+            true,
+            false,
+            Vec::new(),
+        );
 
         for (i, a) in s.actions.iter().enumerate() {
-            push("ACTIONS", a.name.clone(), kind_label(a.kind).into(), EditTarget::Action(i, ActionField::Kind), false, false, false, Vec::new());
-            push("ACTIONS", "to hit".into(), a.to_hit.map_or("-".into(), |v| v.to_string()), EditTarget::Action(i, ActionField::ToHit), false, false, true, Vec::new());
-            push("ACTIONS", "damage".into(), a.damage.as_ref().map_or("-".into(), |d| dice_text(d)), EditTarget::Action(i, ActionField::Damage), false, false, true, Vec::new());
-            push("ACTIONS", "save DC".into(), a.save.map_or("-".into(), |(ab, dc)| format!("{:?} {dc}", ab).to_lowercase()), EditTarget::Action(i, ActionField::SaveDc), false, false, true, Vec::new());
-            push("ACTIONS", "recharge".into(), a.recharge.map_or("-".into(), |r| r.to_string()), EditTarget::Action(i, ActionField::Recharge), false, false, true, Vec::new());
-            push("ACTIONS", "targets".into(), a.targets_assumed.to_string(), EditTarget::Action(i, ActionField::Targets), false, false, true, Vec::new());
+            push(
+                "ACTIONS",
+                a.name.clone(),
+                kind_label(a.kind).into(),
+                EditTarget::Action(i, ActionField::Kind),
+                false,
+                false,
+                false,
+                Vec::new(),
+            );
+            push(
+                "ACTIONS",
+                "to hit".into(),
+                a.to_hit.map_or("-".into(), |v| v.to_string()),
+                EditTarget::Action(i, ActionField::ToHit),
+                false,
+                false,
+                true,
+                Vec::new(),
+            );
+            push(
+                "ACTIONS",
+                "damage".into(),
+                a.damage.as_ref().map_or("-".into(), |d| dice_text(d)),
+                EditTarget::Action(i, ActionField::Damage),
+                false,
+                false,
+                true,
+                Vec::new(),
+            );
+            push(
+                "ACTIONS",
+                "save DC".into(),
+                a.save.map_or("-".into(), |(ab, dc)| {
+                    format!("{:?} {dc}", ab).to_lowercase()
+                }),
+                EditTarget::Action(i, ActionField::SaveDc),
+                false,
+                false,
+                true,
+                Vec::new(),
+            );
+            push(
+                "ACTIONS",
+                "recharge".into(),
+                a.recharge.map_or("-".into(), |r| r.to_string()),
+                EditTarget::Action(i, ActionField::Recharge),
+                false,
+                false,
+                true,
+                Vec::new(),
+            );
+            push(
+                "ACTIONS",
+                "targets".into(),
+                a.targets_assumed.to_string(),
+                EditTarget::Action(i, ActionField::Targets),
+                false,
+                false,
+                true,
+                Vec::new(),
+            );
         }
-        push("ACTIONS", "+ action (a)".into(), String::new(), EditTarget::Readonly, false, true, false, Vec::new());
+        push(
+            "ACTIONS",
+            "+ action (a)".into(),
+            String::new(),
+            EditTarget::Readonly,
+            false,
+            true,
+            false,
+            Vec::new(),
+        );
 
-        push("LEGENDARY", "actions".into(), s.legendary_actions.to_string(), EditTarget::LegendaryActions, false, false, false, Vec::new());
+        push(
+            "LEGENDARY",
+            "actions".into(),
+            s.legendary_actions.to_string(),
+            EditTarget::LegendaryActions,
+            false,
+            false,
+            false,
+            Vec::new(),
+        );
+
+        // The defense add rows carry their example format as ghost
+        // text (kept out of `value` so the edit field opens empty),
+        // and an empty list reads "none" faintly before the ghost.
+        for row in &mut rows {
+            match row.target {
+                EditTarget::Defense(li, None) => {
+                    row.ghost = "poison / fire / bps".into();
+                    row.empty = match li {
+                        0 => s.defenses.resistances.is_empty(),
+                        1 => s.defenses.immunities.is_empty(),
+                        _ => s.defenses.vulnerabilities.is_empty(),
+                    };
+                }
+                EditTarget::ConditionImmunity(None) => {
+                    row.ghost = "stunned / charmed / paralyzed".into();
+                    row.empty = s.defenses.condition_immunities.is_empty();
+                }
+                EditTarget::SaveProf(None) => {
+                    row.ghost = "str dex con int wis cha".into();
+                    row.empty = s.defenses.save_proficiencies.is_empty();
+                }
+                _ => {}
+            }
+        }
         rows
     }
 
@@ -771,7 +1063,11 @@ impl MonsterWorkshopView {
                 while let Some(mode) = words.next() {
                     if let Some(Ok(ft)) = words.peek().map(|w| w.parse::<i64>()) {
                         words.next();
-                        let ft = if mode == "walk" { (ft + delta * 5).max(0) } else { ft };
+                        let ft = if mode == "walk" {
+                            (ft + delta * 5).max(0)
+                        } else {
+                            ft
+                        };
                         out.push(format!("{mode} {ft}"));
                     }
                 }
@@ -868,8 +1164,9 @@ impl MonsterWorkshopView {
         window.focus(&self.focus_handle, cx);
         self.picker = None;
         // The picker's hint line belongs to the picker: once it is
-        // gone, the status line goes back to the standing contract.
-        self.status = "1-4 templates, / clone from SRD, enter edit, +/- bump, t/a add, x delete, ctrl-s export".into();
+        // gone, the status line goes back to empty (the hotkey
+        // contract lives in the bottom tray, not up here).
+        self.status = SharedString::default();
         cx.notify();
     }
 
@@ -1758,9 +2055,7 @@ impl Render for MonsterWorkshopView {
                             } else {
                                 theme::surface_alt()
                             })
-                            .when(selected, |d| {
-                                d.border_l_2().border_color(theme::accent())
-                            });
+                            .when(selected, |d| d.border_l_2().border_color(theme::accent()));
                         // The value rides a bordered chip that fills
                         // the rest of the row (the mockup's boxes):
                         // every row visibly spans the pane, and the
@@ -1780,12 +2075,17 @@ impl Render for MonsterWorkshopView {
                                 .child(FieldElement::new(Entity::clone(&list_entity)))
                                 .into_any_element()
                         } else {
-                            div()
+                            // Hint rows (the "+ add" affordances):
+                            // an empty list reads "none" faintly, and
+                            // the example format rides after it as
+                            // ghost text — never as data.
+                            let chip = div()
                                 .flex_1()
                                 .min_w_0()
                                 .h(gpui::px(22.))
                                 .flex()
                                 .items_center()
+                                .gap_2()
                                 .px_2()
                                 .rounded_sm()
                                 .border_1()
@@ -1793,16 +2093,36 @@ impl Render for MonsterWorkshopView {
                                 .bg(theme::surface())
                                 .text_ellipsis()
                                 .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_color(if row.flagged {
+                                .whitespace_nowrap();
+                            let chip = if row.hint {
+                                chip.when(!row.value.is_empty(), |d| {
+                                    d.child(
+                                        div().text_color(theme::faint()).child(row.value.clone()),
+                                    )
+                                })
+                                .when(row.empty, |d| {
+                                    d.child(div().text_color(theme::faint()).child("none"))
+                                })
+                                .when(
+                                    !row.ghost.is_empty(),
+                                    |d| {
+                                        d.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme::dim())
+                                                .child(row.ghost.clone()),
+                                        )
+                                    },
+                                )
+                            } else {
+                                chip.text_color(if row.flagged {
                                     theme::warn()
-                                } else if row.hint {
-                                    theme::faint()
                                 } else {
                                     theme::subtext()
                                 })
                                 .child(row.value.clone())
-                                .into_any_element()
+                            };
+                            chip.into_any_element()
                         };
                         let view = view_weak.clone();
                         // The group column prints its header once per
@@ -1841,9 +2161,7 @@ impl Render for MonsterWorkshopView {
                                     let inner = if editing == Some(i) && cell_selected {
                                         div()
                                             .w(gpui::px(46.))
-                                            .child(FieldElement::new(Entity::clone(
-                                                &list_entity,
-                                            )))
+                                            .child(FieldElement::new(Entity::clone(&list_entity)))
                                             .into_any_element()
                                     } else {
                                         div()
@@ -1902,19 +2220,19 @@ impl Render for MonsterWorkshopView {
                                 .into_any_element();
                         }
                         base.child(group_cell)
-                        .child(label_cell)
-                        // value_cell is flex_1: the row spans the
-                        // full list width, so clicks anywhere on it
-                        // land on the row.
-                        .child(value_cell)
-                        .on_click(move |_, _, cx| {
-                            view.update(cx, |v, cx| {
-                                v.commit_edit(cx);
-                                v.sel = i;
+                            .child(label_cell)
+                            // value_cell is flex_1: the row spans the
+                            // full list width, so clicks anywhere on it
+                            // land on the row.
+                            .child(value_cell)
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, |v, cx| {
+                                    v.commit_edit(cx);
+                                    v.sel = i;
+                                })
+                                .ok();
                             })
-                            .ok();
-                        })
-                        .into_any_element()
+                            .into_any_element()
                     })
                     .collect()
             }
@@ -2045,17 +2363,13 @@ impl Render for MonsterWorkshopView {
             d.child(div().font_family(design::MONO).child(eff))
         };
         let mut tele_rows = vec![
-            stat(
-                "HP",
-                hp_display(r.raw_hp),
-                hp_display(r.effective_hp),
-            ),
+            stat("HP", hp_display(r.raw_hp), hp_display(r.effective_hp)),
             stat(
                 "AC",
                 self.spec.ac.to_string(),
                 format!("{:.0}", r.effective_ac),
             ),
-            stat("DPR (3-rd)", format!("{:.1}", r.dpr_3_round), String::new()),
+            stat("DPR (3-rd)", String::new(), format!("{:.1}", r.dpr_3_round)),
             stat(
                 "Atk/DC eff",
                 String::new(),
@@ -2097,8 +2411,16 @@ impl Render for MonsterWorkshopView {
                             format!("{value:.0}")
                         },
                         fmt_cr(*cr),
-                        if *which == "hp" { hp_display(band[0]) } else { format!("{:.0}", band[0]) },
-                        r = if *which == "hp" { hp_display(band[2]) } else { format!("{:.0}", band[2]) },
+                        if *which == "hp" {
+                            hp_display(band[0])
+                        } else {
+                            format!("{:.0}", band[0])
+                        },
+                        r = if *which == "hp" {
+                            hp_display(band[2])
+                        } else {
+                            format!("{:.0}", band[2])
+                        },
                     ),
                     false,
                 ),
@@ -2250,14 +2572,16 @@ impl Render for MonsterWorkshopView {
                 let spec = this.new_template("Boss");
                 this.load_spec(spec, cx);
             }))
-            .child(
-                div().flex().gap_2().px_2().py_1().child(
-                    div()
-                        .text_sm()
-                        .text_color(theme::faint())
-                        .child(self.status.clone()),
-                ),
-            )
+            .when(!self.status.is_empty(), |d| {
+                d.child(
+                    div().flex().gap_2().px_2().py_1().child(
+                        div()
+                            .text_sm()
+                            .text_color(theme::faint())
+                            .child(self.status.clone()),
+                    ),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -2337,6 +2661,40 @@ mod tests {
         view.update(cx, |v, _, _| {
             assert_eq!(v.spec.name, "Brute");
             assert!(v.report.computed_cr > 0.0);
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn empty_defense_lists_read_none_with_a_ghost_hint(cx: &mut TestAppContext) {
+        let view = view(cx);
+        // The Brute template starts with no defenses at all: every
+        // add row must read "none" (empty) and carry its example
+        // format as ghost text, never as the editable value.
+        view.update(cx, |v, _, _| {
+            let rows = v.rows();
+            let add = |label: &str| {
+                rows.iter()
+                    .find(|r| r.label == label)
+                    .unwrap_or_else(|| panic!("no {label} row"))
+            };
+            for label in ["+ resist", "+ immune", "+ vuln", "+ cond-imm", "+ save"] {
+                let row = add(label);
+                assert!(row.hint, "{label} is an add row");
+                assert!(row.empty, "{label} reads none on an empty list");
+                assert!(!row.ghost.is_empty(), "{label} carries a ghost hint");
+                assert!(row.value.is_empty(), "{label} value stays out of the field");
+            }
+            // A filled list clears the "none".
+            v.spec.defenses.resistances.push(
+                blackletter_types::workshop::monster::DamageDefense::Type(DamageType::Poison),
+            );
+            let row = v
+                .rows()
+                .into_iter()
+                .find(|r| r.label == "+ resist")
+                .unwrap();
+            assert!(!row.empty, "a non-empty list does not read none");
         })
         .unwrap();
     }
@@ -2476,7 +2834,8 @@ mod tests {
             window.dispatch_action(Box::new(MonsterCellRight), cx);
         })
         .unwrap();
-        view.update(cx, |v, _, _| assert_eq!(v.cell_sel, 1)).unwrap();
+        view.update(cx, |v, _, _| assert_eq!(v.cell_sel, 1))
+            .unwrap();
         // enter opens THAT cell's field with only the number.
         view.update(cx, |_, window, cx| {
             window.dispatch_action(Box::new(FieldSubmit), cx);

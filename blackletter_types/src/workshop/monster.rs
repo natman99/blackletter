@@ -618,8 +618,19 @@ pub fn evaluate_monster(
     // Empirical bands (plan Step A): flag raw stats outside the
     // corpus's interquartile range at the target CR. Only when the
     // fitted table carries bands (the hand prior stays quiet).
+    // The DPR band compares against the GENERIC baseline (AC 15),
+    // exactly as the calibration extractor measured it — the party
+    // overlay's matchup DPR rides `dpr_3_round` for display, but
+    // grading it against AC-15 bands would flag a monster for the
+    // party's armor, not its own.
     if let Some(band) = weights.band_at(spec.target_cr) {
-        for (which, value) in [("hp", raw_hp), ("ac", f32::from(spec.ac)), ("dpr", dpr)] {
+        let (baseline_dpr, _, _) =
+            core_offense(spec, &crate::workshop::party::PartySnapshot::default());
+        for (which, value) in [
+            ("hp", raw_hp),
+            ("ac", f32::from(spec.ac)),
+            ("dpr", baseline_dpr),
+        ] {
             let b = match which {
                 "hp" => band.hp,
                 "ac" => band.ac,
@@ -1019,6 +1030,78 @@ mod band_tests {
                 .iter()
                 .any(|x| matches!(x, BalanceWarning::OutOfBand { which: "hp", .. })),
             "warnings: {:?}",
+            r.warnings
+        );
+    }
+
+    /// The DPR band grades the GENERIC baseline (AC 15), the same
+    /// basis the bands were fit on — never the party-adjusted DPR.
+    /// A block whose matchup DPR lands inside the band but whose
+    /// baseline DPR sits above q3 must still be flagged.
+    #[test]
+    fn dpr_band_grades_the_baseline_not_the_party_matchup() {
+        let w = crate::workshop::fitted_weights();
+        // CR 5, +8 to hit, 3d12+5: baseline DPR ~18 (above the CR-5
+        // q3 ~14.5); against an AC-20 party it drops to ~12, inside
+        // the band.
+        let spec = MonsterSpec {
+            index: "dpr-band-probe".into(),
+            name: "DPR Band Probe".into(),
+            target_cr: 5.0,
+            size: "Medium".into(),
+            creature_type: "beast".into(),
+            abilities: crate::sheet::AbilityScores::default(),
+            ac: 15,
+            ac_source: "natural armor".into(),
+            hp_dice: "10d10".parse().unwrap(),
+            speeds: Speeds {
+                walk: Some(30),
+                climb: None,
+                swim: None,
+                fly: None,
+                burrow: None,
+                hover: false,
+            },
+            defenses: DefenseProfile::default(),
+            traits: Vec::new(),
+            actions: vec![MonsterAction {
+                name: "Greataxe".into(),
+                kind: ActionKind::MeleeAttack,
+                to_hit: Some(8),
+                save: None,
+                damage: "3d12+5".parse().ok(),
+                damage_type: Some(crate::sheet::damage::DamageType::Slashing),
+                recharge: None,
+                targets_assumed: 1.0,
+                rider: None,
+                components: Vec::new(),
+            }],
+            legendary_actions: 0,
+        };
+        let tanky_party = PartySnapshot {
+            members: vec![crate::workshop::party::PartyMember {
+                name: "Tank".into(),
+                level: 5,
+                ac: 20,
+                max_hp: 60,
+                saves: [(crate::Score::Str, 2); 6],
+                magic_attacks: true,
+                primary_damage: None,
+            }],
+        };
+        let r = evaluate_monster(&spec, &w, &tanky_party);
+        let band = w.band_at(5.0).expect("CR 5 carries a band");
+        assert!(
+            r.dpr_3_round < band.dpr[2],
+            "the matchup DPR ({}) should sit inside the band (q3 {})",
+            r.dpr_3_round,
+            band.dpr[2]
+        );
+        assert!(
+            r.warnings
+                .iter()
+                .any(|x| matches!(x, BalanceWarning::OutOfBand { which: "dpr", .. })),
+            "the baseline DPR must still be flagged: {:?}",
             r.warnings
         );
     }
