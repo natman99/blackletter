@@ -186,6 +186,7 @@ fn main() {
         .insert_resource(rolls::CorpusRes(corpus))
         .insert_resource(mirror::ZoneMirror::default())
         .insert_resource(mirror::ZoneMaterials::default())
+        .insert_resource(log::LogJump::default())
         // The player window is opt-in (tray button), so startup
         // spawns only the DM cockpit window + camera.
         .add_systems(Startup, spawn_table)
