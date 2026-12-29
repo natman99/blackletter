@@ -3,7 +3,7 @@
 //! Original / Tactical Mute / Ink Plate — without touching source
 //! image files. Colors ride in from `blackletter_theme` tokens.
 
-use bevy::asset::{embedded_path, Asset, AssetPath};
+use bevy::asset::{Asset, AssetPath, embedded_path};
 use bevy::prelude::*;
 use bevy::render::render_resource::AsBindGroup;
 use bevy::shader::ShaderRef;
@@ -39,7 +39,9 @@ pub struct BackdropMaterial {
 
 impl Material2d for BackdropMaterial {
     fn fragment_shader() -> ShaderRef {
-        AssetPath::from_path_buf(embedded_path!("grade.wesl")).with_source("embedded").into()
+        AssetPath::from_path_buf(embedded_path!("grade.wesl"))
+            .with_source("embedded")
+            .into()
     }
 
     fn alpha_mode(&self) -> AlphaMode2d {

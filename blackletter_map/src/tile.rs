@@ -90,7 +90,12 @@ impl TileMeta {
         let mut out = Vec::with_capacity(w * (y1 - y0) as usize);
         for y in y0..y1 {
             for x in x0..x1 {
-                out.push(*self.layers.get(&Pos(x, y)).unwrap_or(&pack(FloorStyle::Void, 0)));
+                out.push(
+                    *self
+                        .layers
+                        .get(&Pos(x, y))
+                        .unwrap_or(&pack(FloorStyle::Void, 0)),
+                );
             }
         }
         out

@@ -57,7 +57,11 @@ pub struct Rgb(pub u8, pub u8, pub u8);
 impl Rgb {
     #[must_use]
     pub const fn hex(v: u32) -> Self {
-        Self(((v >> 16) & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, (v & 0xFF) as u8)
+        Self(
+            ((v >> 16) & 0xFF) as u8,
+            ((v >> 8) & 0xFF) as u8,
+            (v & 0xFF) as u8,
+        )
     }
 
     /// WCAG 2.1 relative luminance (sRGB-linearized channels).
@@ -65,7 +69,11 @@ impl Rgb {
     pub fn luminance(self) -> f64 {
         fn lin(c: u8) -> f64 {
             let c = f64::from(c) / 255.0;
-            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
         }
         0.2126 * lin(self.0) + 0.7152 * lin(self.1) + 0.0722 * lin(self.2)
     }
@@ -219,9 +227,11 @@ mod tests {
     /// surface; large text / UI components >= 3:1; accent >= 3:1
     /// against bg/surface/surface_alt. Runs for all three palettes.
     fn assert_aa(name: &str, p: &Palette) {
-        for (sname, s) in
-            [("bg", p.bg), ("surface", p.surface), ("surface_alt", p.surface_alt)]
-        {
+        for (sname, s) in [
+            ("bg", p.bg),
+            ("surface", p.surface),
+            ("surface_alt", p.surface_alt),
+        ] {
             assert!(
                 contrast(p.text, s) >= 4.5,
                 "{name}: text on {sname} = {:.2}, need >= 4.5",

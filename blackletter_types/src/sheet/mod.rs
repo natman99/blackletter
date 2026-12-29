@@ -83,10 +83,7 @@ pub struct Character {
     pub purse: purse::Purse,
     /// Pre-purse saves carry `"gold": N`; folded into `purse.gp` by
     /// `migrate_currency` at every load site, never written back.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing, rename = "gold")
-    )]
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing, rename = "gold"))]
     pub legacy_gold: i64,
     pub classes: Classes,
     pub initiative: Initiative,
@@ -654,9 +651,7 @@ impl Character {
                     .features
                     .inner
                     .iter()
-                    .filter(|f| {
-                        feature_tier(&f.name).is_some_and(|(b, t)| b == base && t < tier)
-                    })
+                    .filter(|f| feature_tier(&f.name).is_some_and(|(b, t)| b == base && t < tier))
                     .cloned()
                     .collect();
                 self.features.inner.retain(|f| {
@@ -1251,9 +1246,7 @@ impl Character {
     #[must_use]
     pub fn can_afford_material(&self, spell: &spells::Spell) -> bool {
         match &spell.material {
-            Some(m) if m.consumed && m.cost > 0 => {
-                self.purse.total_cp() >= m.cost * 100
-            }
+            Some(m) if m.consumed && m.cost > 0 => self.purse.total_cp() >= m.cost * 100,
             _ => true,
         }
     }
@@ -1262,11 +1255,10 @@ impl Character {
     /// false and pays nothing if the cost can't be covered.
     pub fn pay_material_cost(&mut self, spell: &spells::Spell) -> bool {
         match &spell.material {
-            Some(m) if m.consumed && m.cost > 0 => {
-                self.purse
-                    .pay_cp(m.cost * 100, &format!("Component: {}", spell.name))
-                    .is_ok()
-            }
+            Some(m) if m.consumed && m.cost > 0 => self
+                .purse
+                .pay_cp(m.cost * 100, &format!("Component: {}", spell.name))
+                .is_ok(),
             _ => true,
         }
     }
@@ -2225,7 +2217,8 @@ mod tests {
         Feat {
             name: name.to_string(),
             desc: String::new(),
-            feature: Some(crate::feature::Feature { roll_triggers: Vec::new(),
+            feature: Some(crate::feature::Feature {
+                roll_triggers: Vec::new(),
                 name: name.to_string(),
                 source: None,
                 effects,
@@ -2280,12 +2273,14 @@ mod tests {
     fn test_granted_proficiency_is_a_union() {
         use crate::feature::{Effect, Feature};
         let mut sheet = Character::default();
-        sheet.add_feature(Feature { roll_triggers: Vec::new(),
+        sheet.add_feature(Feature {
+            roll_triggers: Vec::new(),
             name: "Feature A".to_string(),
             source: None,
             effects: vec![Effect::AddProficiency(skills::Skill::Perception)],
         });
-        sheet.add_feature(Feature { roll_triggers: Vec::new(),
+        sheet.add_feature(Feature {
+            roll_triggers: Vec::new(),
             name: "Feature B".to_string(),
             source: None,
             effects: vec![Effect::AddProficiency(skills::Skill::Perception)],
@@ -2303,7 +2298,8 @@ mod tests {
     fn test_granted_expertise_doubles() {
         use crate::feature::{Effect, Feature};
         let mut sheet = Character::default();
-        sheet.add_feature(Feature { roll_triggers: Vec::new(),
+        sheet.add_feature(Feature {
+            roll_triggers: Vec::new(),
             name: "Expert".to_string(),
             source: None,
             effects: vec![
@@ -2466,7 +2462,8 @@ mod tests {
         use crate::feature::{Effect, Feature};
         use crate::sheet::roll::Advantage;
         let mut sheet = Character::default();
-        sheet.add_feature(Feature { roll_triggers: Vec::new(),
+        sheet.add_feature(Feature {
+            roll_triggers: Vec::new(),
             name: "Expert".to_string(),
             source: None,
             effects: vec![
@@ -2503,8 +2500,7 @@ mod tests {
         let obj = json.as_object_mut().expect("sheet is an object");
         obj.remove("combat_revision");
         obj.remove("build_revision");
-        let loaded: Character =
-            serde_json::from_value(json).expect("pre-revision sheet loads");
+        let loaded: Character = serde_json::from_value(json).expect("pre-revision sheet loads");
         assert_eq!(loaded.combat_revision, 0);
         assert_eq!(loaded.build_revision, 0);
         assert_eq!(loaded.name, base.name);
@@ -2644,7 +2640,8 @@ mod tests {
         c.sync_proficiency_bonus();
         let mut meter = Meter::new("restore_balance".into(), 0, RestoreTime::default());
         meter.pb_scaled = true;
-        c.add_feature(crate::feature::Feature { roll_triggers: Vec::new(),
+        c.add_feature(crate::feature::Feature {
+            roll_triggers: Vec::new(),
             name: "Restore Balance".into(),
             source: None,
             effects: vec![crate::feature::Effect::Meter(meter)],
@@ -2708,7 +2705,8 @@ mod tests {
                 uses: 6,
             },
         ];
-        c.add_feature(crate::feature::Feature { roll_triggers: Vec::new(),
+        c.add_feature(crate::feature::Feature {
+            roll_triggers: Vec::new(),
             name: "Rage".into(),
             source: None,
             effects: vec![crate::feature::Effect::Meter(meter)],
@@ -2743,7 +2741,8 @@ mod tests {
         c.ability_scores.get_mut(&Score::Cha).base = 16;
         let mut meter = Meter::new("Bardic Inspiration".into(), 1, RestoreTime::default());
         meter.ability_scaled = Some(Score::Cha);
-        c.add_feature(crate::feature::Feature { roll_triggers: Vec::new(),
+        c.add_feature(crate::feature::Feature {
+            roll_triggers: Vec::new(),
             name: "Bardic Inspiration (d6)".into(),
             source: None,
             effects: vec![crate::feature::Effect::Meter(meter)],
@@ -2794,7 +2793,8 @@ mod tests {
                     uses: 3,
                 },
             ];
-            crate::feature::Feature { roll_triggers: Vec::new(),
+            crate::feature::Feature {
+                roll_triggers: Vec::new(),
                 name: "Channel Divinity (Cleric)".into(),
                 source: None,
                 effects: vec![crate::feature::Effect::Meter(m)],
@@ -2817,7 +2817,8 @@ mod tests {
                     uses: 3,
                 },
             ];
-            crate::feature::Feature { roll_triggers: Vec::new(),
+            crate::feature::Feature {
+                roll_triggers: Vec::new(),
                 name: "Channel Divinity (Paladin)".into(),
                 source: None,
                 effects: vec![crate::feature::Effect::Meter(m)],
@@ -2920,7 +2921,8 @@ mod tests {
             ("Combat Superiority (4 uses)", 4),
             ("Combat Superiority (5 uses)", 5),
         ] {
-            c.add_feature(crate::feature::Feature { roll_triggers: Vec::new(),
+            c.add_feature(crate::feature::Feature {
+                roll_triggers: Vec::new(),
                 name: name.into(),
                 source: None,
                 effects: vec![crate::feature::Effect::Meter(Meter::new(
@@ -3133,7 +3135,8 @@ mod tests {
         );
         let mut meter = Meter::new("Sorcery Point".into(), 2, RestoreTime::default());
         meter.level_scaled = Some("sorcerer".into());
-        c.add_feature(crate::feature::Feature { roll_triggers: Vec::new(),
+        c.add_feature(crate::feature::Feature {
+            roll_triggers: Vec::new(),
             name: "Font of Magic".into(),
             source: None,
             effects: vec![crate::feature::Effect::Meter(meter)],
@@ -3177,7 +3180,8 @@ mod tests {
         let mut dice = Meter::new("Psionic Energy Die".into(), 0, RestoreTime::default());
         dice.pb_scaled = true;
         dice.pb_multiple = 2;
-        c.add_feature(crate::feature::Feature { roll_triggers: Vec::new(),
+        c.add_feature(crate::feature::Feature {
+            roll_triggers: Vec::new(),
             name: "Psionic Power".into(),
             source: None,
             effects: vec![crate::feature::Effect::Meter(dice)],
@@ -3194,7 +3198,8 @@ mod tests {
         let mut light = Meter::new("Healing Light".into(), 2, RestoreTime::default());
         light.level_scaled = Some("the-celestial".into());
         light.scale_offset = 1;
-        c.add_feature(crate::feature::Feature { roll_triggers: Vec::new(),
+        c.add_feature(crate::feature::Feature {
+            roll_triggers: Vec::new(),
             name: "Healing Light".into(),
             source: None,
             effects: vec![crate::feature::Effect::Meter(light)],
@@ -3732,8 +3737,7 @@ mod tests {
         // A pre-purse save: {"gold": 15} with no purse.
         #[cfg(feature = "serde")]
         {
-            let mut c: Character =
-                serde_json::from_str(r#"{"name":"Old","gold":15}"#).unwrap();
+            let mut c: Character = serde_json::from_str(r#"{"name":"Old","gold":15}"#).unwrap();
             assert_eq!(c.purse.gp, 0);
             c.migrate_currency();
             assert_eq!(c.purse.gp, 15);

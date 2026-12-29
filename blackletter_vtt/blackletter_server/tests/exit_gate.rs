@@ -131,7 +131,8 @@ fn spike_growth_concentration_decoy_and_silvery_barbs() {
     let caster = mk("Dorian", Pos(5, 5), true, None);
     let mark = mk("Brutus", Pos(6, 5), false, Some((30, 30)));
     let victim = mk("Rell", Pos(7, 5), false, None);
-    e.tokens.extend([caster.clone(), mark.clone(), victim.clone()]);
+    e.tokens
+        .extend([caster.clone(), mark.clone(), victim.clone()]);
     let (caster, mark, victim) = (caster.id, mark.id, victim.id);
     a.world.encounters.insert(enc, e);
     let session = SessionId::new_v4();
@@ -146,7 +147,10 @@ fn spike_growth_concentration_decoy_and_silvery_barbs() {
             encounter: enc,
             zone,
             spell_index: "spike-growth".into(),
-            shape: ZoneShape::Circle { center: (6, 5), radius_ft: 10 },
+            shape: ZoneShape::Circle {
+                center: (6, 5),
+                radius_ft: 10,
+            },
             caster: Some(caster),
         }),
     );
@@ -173,7 +177,10 @@ fn spike_growth_concentration_decoy_and_silvery_barbs() {
         session,
         &cmd(CommandPayload::ApplySheetDelta {
             token: caster,
-            delta: SheetDelta::AdjustHp { amount: -9, temp: 0 },
+            delta: SheetDelta::AdjustHp {
+                amount: -9,
+                temp: 0,
+            },
         }),
     );
     let bodies = applied_bodies(out, "damage");
@@ -213,14 +220,24 @@ fn spike_growth_concentration_decoy_and_silvery_barbs() {
         session,
         &cmd(CommandPayload::ApplySheetDelta {
             token: mark,
-            delta: SheetDelta::AdjustHp { amount: -18, temp: 0 },
+            delta: SheetDelta::AdjustHp {
+                amount: -18,
+                temp: 0,
+            },
         }),
     );
     let e = &a.world.encounters[&enc];
     assert_eq!(e.token(mark).unwrap().hp_current, 12, "truth");
     let player = Viewer::Player(SessionId::new_v4());
     let view = e.hp_view(mark, &player, false).unwrap();
-    assert_eq!(view, HpView::Number { current: 30, max: 30 }, "the decoy renders");
+    assert_eq!(
+        view,
+        HpView::Number {
+            current: 30,
+            max: 30
+        },
+        "the decoy renders"
+    );
     let dm = Viewer::Dm;
     match e.hp_view(mark, &dm, false).unwrap() {
         HpView::Number { current, .. } => assert_eq!(current, 12, "the DM sees truth"),
@@ -236,7 +253,7 @@ fn spike_growth_concentration_decoy_and_silvery_barbs() {
             op_id: spec_op,
             expected_build_revision: None,
             expected_combat_revision: None,
-                        tx_id: None,
+            tx_id: None,
             payload: CommandPayload::RequestRoll {
                 spec: RollSpec {
                     label: "1d20+7 attack".into(),
@@ -276,7 +293,13 @@ fn spike_growth_concentration_decoy_and_silvery_barbs() {
         })
         .expect("forced reroll card");
     assert_eq!(reroll.spec_op, spec_op, "the reroll replaces the same card");
-    assert!(reroll.outcome.as_deref().unwrap().contains("must use the new roll"));
+    assert!(
+        reroll
+            .outcome
+            .as_deref()
+            .unwrap()
+            .contains("must use the new roll")
+    );
     assert_eq!(
         a.world.encounters[&enc].token(caster).unwrap().slots,
         vec![(1, 3), (2, 3)],
@@ -286,7 +309,10 @@ fn spike_growth_concentration_decoy_and_silvery_barbs() {
     // 6. The round advances: timed zones age (the Spike Growth zone
     // is already gone, so nothing to expire — the tick must still
     // land cleanly).
-    let out = a.handle(session, &cmd(CommandPayload::EncounterTurn { encounter: enc }));
+    let out = a.handle(
+        session,
+        &cmd(CommandPayload::EncounterTurn { encounter: enc }),
+    );
     applied_bodies(out, "round tick");
 
     // 7. WAL replay: reopen and reconstruct. The reroll result must
@@ -313,12 +339,31 @@ fn spike_growth_concentration_decoy_and_silvery_barbs() {
     assert!(applied > 0, "rows replayed");
     assert_eq!(a2.seq, seq_live, "seq matches the live actor");
     let e2 = &a2.world.encounters[&enc];
-    assert_eq!(e2.token(mark).unwrap().hp_current, 12, "truth reconstructed");
-    assert_eq!(e2.token(mark).unwrap().decoy_hp, Some((30, 30)), "mask reconstructed");
-    assert_eq!(e2.token(caster).unwrap().slots, vec![(1, 3), (2, 3)], "slot spent once");
+    assert_eq!(
+        e2.token(mark).unwrap().hp_current,
+        12,
+        "truth reconstructed"
+    );
+    assert_eq!(
+        e2.token(mark).unwrap().decoy_hp,
+        Some((30, 30)),
+        "mask reconstructed"
+    );
+    assert_eq!(
+        e2.token(caster).unwrap().slots,
+        vec![(1, 3), (2, 3)],
+        "slot spent once"
+    );
     assert!(e2.zones.is_empty(), "zone placed then cascaded");
-    let card = a2.cards.iter().find(|c| c.spec_op == spec_op).expect("card after replay");
-    assert_eq!(card.natural, reroll.natural, "the reroll replays identically");
+    let card = a2
+        .cards
+        .iter()
+        .find(|c| c.spec_op == spec_op)
+        .expect("card after replay");
+    assert_eq!(
+        card.natural, reroll.natural,
+        "the reroll replays identically"
+    );
     let _ = first_nat; // the first roll's face is superseded by the forced reroll
 
     std::fs::remove_dir_all(&dir).ok();
@@ -372,7 +417,14 @@ fn scripted_turn_reverts_as_one_tx_group() {
     let dmg_op = OpId::new_v4();
     let out = a.handle(
         session,
-        &cmd_tx_op(tx, move_op, CommandPayload::MoveToken { token: victim, to: (1, 1) }),
+        &cmd_tx_op(
+            tx,
+            move_op,
+            CommandPayload::MoveToken {
+                token: victim,
+                to: (1, 1),
+            },
+        ),
     );
     let bodies = applied_bodies(out, "move");
     assert!(
@@ -388,7 +440,10 @@ fn scripted_turn_reverts_as_one_tx_group() {
                 encounter: enc,
                 zone,
                 spell_index: "spike-growth".into(),
-                shape: ZoneShape::Circle { center: (1, 1), radius_ft: 20 },
+                shape: ZoneShape::Circle {
+                    center: (1, 1),
+                    radius_ft: 20,
+                },
                 caster: Some(caster),
             },
         ),
@@ -400,7 +455,10 @@ fn scripted_turn_reverts_as_one_tx_group() {
             dmg_op,
             CommandPayload::ApplySheetDelta {
                 token: victim,
-                delta: SheetDelta::AdjustHp { amount: -9, temp: 0 },
+                delta: SheetDelta::AdjustHp {
+                    amount: -9,
+                    temp: 0,
+                },
             },
         ),
     );
@@ -429,9 +487,17 @@ fn scripted_turn_reverts_as_one_tx_group() {
     );
     {
         let e = &a.world.encounters[&enc];
-        assert_eq!(e.token(victim).unwrap().pos, Pos(5, 5), "the move is reverted");
+        assert_eq!(
+            e.token(victim).unwrap().pos,
+            Pos(5, 5),
+            "the move is reverted"
+        );
         assert!(e.zone(zone).is_none(), "the zone is gone again");
-        assert_eq!(e.token(victim).unwrap().hp_current, 30, "the damage is reverted");
+        assert_eq!(
+            e.token(victim).unwrap().hp_current,
+            30,
+            "the damage is reverted"
+        );
     }
 
     // Redo re-applies the whole group as one unit.
@@ -469,9 +535,17 @@ fn scripted_turn_reverts_as_one_tx_group() {
     assert_eq!(a2.seq, seq_live, "seq matches the live actor");
     {
         let e = &a2.world.encounters[&enc];
-        assert_eq!(e.token(victim).unwrap().pos, Pos(1, 1), "replay rebuilt the turn");
+        assert_eq!(
+            e.token(victim).unwrap().pos,
+            Pos(1, 1),
+            "replay rebuilt the turn"
+        );
         assert!(e.zone(zone).is_some(), "replay rebuilt the zone");
-        assert_eq!(e.token(victim).unwrap().hp_current, 21, "replay rebuilt the damage");
+        assert_eq!(
+            e.token(victim).unwrap().hp_current,
+            21,
+            "replay rebuilt the damage"
+        );
     }
     // The replayed undo stack holds ONE merged group for the tx (the
     // redo arm's inverse capture is on top of it; the merged group
@@ -479,9 +553,17 @@ fn scripted_turn_reverts_as_one_tx_group() {
     a2.handle(session, &cmd(CommandPayload::Undo {}));
     {
         let e = &a2.world.encounters[&enc];
-        assert_eq!(e.token(victim).unwrap().pos, Pos(5, 5), "replay's group reverts atomically");
+        assert_eq!(
+            e.token(victim).unwrap().pos,
+            Pos(5, 5),
+            "replay's group reverts atomically"
+        );
         assert!(e.zone(zone).is_none(), "zone gone again after replay-undo");
-        assert_eq!(e.token(victim).unwrap().hp_current, 30, "HP back after replay-undo");
+        assert_eq!(
+            e.token(victim).unwrap().hp_current,
+            30,
+            "HP back after replay-undo"
+        );
     }
 
     std::fs::remove_dir_all(&dir).ok();

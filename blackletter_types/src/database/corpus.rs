@@ -391,8 +391,8 @@ impl Corpus {
         if !path.is_file() {
             return Ok(());
         }
-        let text =
-            std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
         let rows: Vec<VisibilityTag> =
             serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         for t in rows {

@@ -42,7 +42,9 @@ impl Default for CorpusHandle {
 impl CorpusHandle {
     /// Load fresh from `dir` (edition-pinned) and take the handle.
     pub fn load(dir: &Path, edition: Edition) -> Result<Self> {
-        Ok(Self { inner: Arc::new(build_bundle(dir, edition)?) })
+        Ok(Self {
+            inner: Arc::new(build_bundle(dir, edition)?),
+        })
     }
 
     /// Layered load (same merge order as the CLI: vendored SRD first,
@@ -65,7 +67,11 @@ impl CorpusHandle {
             }
         }
         Ok(Self {
-            inner: Arc::new(CorpusBundle { corpus, library: Library::default(), manifest }),
+            inner: Arc::new(CorpusBundle {
+                corpus,
+                library: Library::default(),
+                manifest,
+            }),
         })
     }
 
@@ -91,7 +97,11 @@ fn build_bundle(dir: &Path, edition: Edition) -> Result<CorpusBundle> {
     let corpus = Corpus::load(dir, edition)?;
     let library = Library::default();
     let manifest = CorpusManifest::build(dir)?;
-    Ok(CorpusBundle { corpus, library, manifest })
+    Ok(CorpusBundle {
+        corpus,
+        library,
+        manifest,
+    })
 }
 
 #[cfg(test)]
@@ -119,7 +129,10 @@ mod tests {
         .unwrap();
         assert!(h.reload_if_changed(&dir, Edition::Y2014).unwrap());
         assert_eq!(h.get().corpus.spells[0].name, "Probe Bolt II");
-        assert_eq!(old.corpus.spells[0].name, "Probe Bolt", "readers hold their snapshot");
+        assert_eq!(
+            old.corpus.spells[0].name, "Probe Bolt",
+            "readers hold their snapshot"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }

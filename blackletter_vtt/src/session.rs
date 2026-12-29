@@ -4,8 +4,8 @@
 //! writer — and the Bevy world talks to it only over channels, so the
 //! render side can never mutate table state directly.
 
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use blackletter_protocol::commands::ClientCommand;
 use blackletter_protocol::ids::{EncounterId, SessionId};
@@ -79,7 +79,14 @@ impl LocalSession {
                                 Outcome::Duplicate { seq } => (*seq, vec![]),
                                 Outcome::Rejected { .. } => (actor.seq, vec![]),
                             };
-                            if otx.send(SessionOut { seq, outcome, bodies }).is_err() {
+                            if otx
+                                .send(SessionOut {
+                                    seq,
+                                    outcome,
+                                    bodies,
+                                })
+                                .is_err()
+                            {
                                 break; // Bevy app gone: shut the loop down
                             }
                         }
@@ -131,7 +138,12 @@ pub fn seed_snapshot(
     use blackletter_table::state::{Faction, Token};
     // Absolute map cells (the demo map runs 0..14 x 0..10; the
     // mockup's G06 = column G (x6), row 06 (y5)).
-    let mk = |label: &str, pos: Pos, faction: Faction, decoy: bool, conditions: Vec<String>, conc: bool| Token {
+    let mk = |label: &str,
+              pos: Pos,
+              faction: Faction,
+              decoy: bool,
+              conditions: Vec<String>,
+              conc: bool| Token {
         id: blackletter_protocol::ids::TokenId::new_v4(),
         encounter: enc,
         label: label.into(),
@@ -159,13 +171,41 @@ pub fn seed_snapshot(
             // Paladin at G06 (the mockup's active-turn PC).
             mk("Paladin", Pos(6, 4), Faction::Party, false, vec![], true),
             // Ashen Lord at G04: DM decoy (masked HP for non-DMs).
-            mk("Ashen Lord", Pos(6, 6), Faction::Hostile, true, vec![], false),
+            mk(
+                "Ashen Lord",
+                Pos(6, 6),
+                Faction::Hostile,
+                true,
+                vec![],
+                false,
+            ),
             // Rogue at E08 (the ally PC).
             mk("Rogue", Pos(4, 2), Faction::Party, false, vec![], false),
             // Skeletons at F05, I04, F07.
-            mk("Skeleton", Pos(5, 5), Faction::Hostile, false, vec![], false),
-            mk("Skeleton", Pos(8, 6), Faction::Hostile, false, vec![], false),
-            mk("Skeleton", Pos(5, 3), Faction::Hostile, false, vec!["prone".into()], false),
+            mk(
+                "Skeleton",
+                Pos(5, 5),
+                Faction::Hostile,
+                false,
+                vec![],
+                false,
+            ),
+            mk(
+                "Skeleton",
+                Pos(8, 6),
+                Faction::Hostile,
+                false,
+                vec![],
+                false,
+            ),
+            mk(
+                "Skeleton",
+                Pos(5, 3),
+                Faction::Hostile,
+                false,
+                vec!["prone".into()],
+                false,
+            ),
         ],
         zones: vec![],
         ..Default::default()

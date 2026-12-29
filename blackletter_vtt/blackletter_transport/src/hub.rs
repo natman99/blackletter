@@ -109,13 +109,25 @@ pub enum HubIn {
         /// The out-channel for this connection (front-end owned).
         out: std::sync::mpsc::Sender<ServerMessage>,
     },
-    Command { session: SessionId, cmd: ClientCommand },
-    Tail { session: SessionId, from_seq: u64 },
-    Custom { session: SessionId, kind: String, payload: serde_json::Value },
+    Command {
+        session: SessionId,
+        cmd: ClientCommand,
+    },
+    Tail {
+        session: SessionId,
+        from_seq: u64,
+    },
+    Custom {
+        session: SessionId,
+        kind: String,
+        payload: serde_json::Value,
+    },
     /// A connection closed: unregister (the front-end sends this on
     /// socket close; the hub then stops fanning to the dead channel
     /// — a send error also prunes, so a missed close is self-healing).
-    Goodbye { session: SessionId },
+    Goodbye {
+        session: SessionId,
+    },
 }
 
 /// The hub: owns the actor, the session registry, and fan-out.
@@ -156,7 +168,11 @@ impl Hub {
     pub fn run(mut self, rx: std::sync::mpsc::Receiver<HubIn>) {
         for msg in rx.iter() {
             match msg {
-                HubIn::Hello { claimed, token, out } => {
+                HubIn::Hello {
+                    claimed,
+                    token,
+                    out,
+                } => {
                     let session = SessionId::new_v4();
                     match self.auth.authenticate(&claimed, token.as_deref()) {
                         Err(reason) => {
@@ -182,7 +198,13 @@ impl Hub {
                                     session,
                                 ),
                             };
-                            if out.send(ServerMessage { seq: self.actor.seq, body: MessageBody::Welcome(welcome) }).is_ok() {
+                            if out
+                                .send(ServerMessage {
+                                    seq: self.actor.seq,
+                                    body: MessageBody::Welcome(welcome),
+                                })
+                                .is_ok()
+                            {
                                 self.sessions.insert(session, Session { role, tx: out });
                             }
                         }
@@ -218,7 +240,11 @@ impl Hub {
                         Outcome::Rejected { kind, reason } => {
                             self.fan_out(
                                 self.actor.seq,
-                                &[MessageBody::Rejected { op_id: cmd.op_id, kind, reason }],
+                                &[MessageBody::Rejected {
+                                    op_id: cmd.op_id,
+                                    kind,
+                                    reason,
+                                }],
                             );
                         }
                     }
@@ -243,13 +269,20 @@ impl Hub {
                                     self.custom_filter.as_deref(),
                                 );
                                 for p in projected {
-                                    let _ = s.tx.send(ServerMessage { seq: ev.seq, body: p });
+                                    let _ = s.tx.send(ServerMessage {
+                                        seq: ev.seq,
+                                        body: p,
+                                    });
                                 }
                             }
                         }
                     }
                 }
-                HubIn::Custom { session, kind, payload } => {
+                HubIn::Custom {
+                    session,
+                    kind,
+                    payload,
+                } => {
                     let Some(handler) = self.custom.iter().find(|h| h.handles(&kind)) else {
                         if let Some(s) = self.sessions.get(&session) {
                             let _ = s.tx.send(ServerMessage {
@@ -322,12 +355,20 @@ impl Hub {
 /// the *broadcast* bodies from the row's payload shape.
 fn actor_bodies_for(cmd: &blackletter_protocol::commands::ClientCommand) -> Vec<MessageBody> {
     use blackletter_protocol::commands::CommandPayload as P;
-    let ack = MessageBody::Applied { op_id: cmd.op_id, duplicate: false, tx_id: cmd.tx_id };
+    let ack = MessageBody::Applied {
+        op_id: cmd.op_id,
+        duplicate: false,
+        tx_id: cmd.tx_id,
+    };
     let mut bodies = vec![ack];
     match &cmd.payload {
         P::Say { text, whisper_to } => {
             if whisper_to.is_empty() {
-                bodies.push(MessageBody::Chat { from: String::new(), text: text.clone(), whisper: false });
+                bodies.push(MessageBody::Chat {
+                    from: String::new(),
+                    text: text.clone(),
+                    whisper: false,
+                });
             } else {
                 bodies.push(MessageBody::Whispered {
                     to: whisper_to.clone(),
@@ -358,7 +399,10 @@ pub fn spawn_seeded(hub: Hub) -> (HubHandle, std::sync::mpsc::Receiver<HubOut>) 
         .name("bl-table-hub".into())
         .spawn(move || hub.run(irx))
         .expect("the hub thread");
-    (HubHandle { tx: itx }, std::sync::mpsc::channel::<HubOut>().1)
+    (
+        HubHandle { tx: itx },
+        std::sync::mpsc::channel::<HubOut>().1,
+    )
 }
 
 /// Convenience: build + spawn (no seeding).
@@ -391,11 +435,18 @@ pub fn register_local(
     token: Option<String>,
 ) -> (SessionId, std::sync::mpsc::Receiver<ServerMessage>) {
     let (out_tx, out_rx) = std::sync::mpsc::channel::<ServerMessage>();
-    hub.send(HubIn::Hello { claimed: role, token, out: out_tx });
+    hub.send(HubIn::Hello {
+        claimed: role,
+        token,
+        out: out_tx,
+    });
     // The Welcome is the first frame; its session id is the hub's
     // answer (the client never mints its own id).
     let session = match out_rx.recv() {
-        Ok(ServerMessage { body: MessageBody::Welcome(w), .. }) => w.session,
+        Ok(ServerMessage {
+            body: MessageBody::Welcome(w),
+            ..
+        }) => w.session,
         _ => SessionId::new_v4(), // unreachable: Hello always Welcomes or Refuses
     };
     (session, out_rx)

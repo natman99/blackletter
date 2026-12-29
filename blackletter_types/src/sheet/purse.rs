@@ -199,7 +199,10 @@ impl Purse {
         self.set_count(c, before + n);
         let applied = self.count(c) - before;
         if applied != 0 {
-            self.push_ledger(applied * c.cp_value(), &format!("{note} {} {}", applied.abs(), c.label()));
+            self.push_ledger(
+                applied * c.cp_value(),
+                &format!("{note} {} {}", applied.abs(), c.label()),
+            );
         }
     }
 
@@ -310,7 +313,10 @@ impl Purse {
         }
         self.set_count(c, self.count(c) - 1);
         self.set_count(into, self.count(into) + n);
-        self.push_ledger(0, &format!("Broke 1 {} into {n} {}", c.label(), into.label()));
+        self.push_ledger(
+            0,
+            &format!("Broke 1 {} into {n} {}", c.label(), into.label()),
+        );
         Ok(())
     }
 
@@ -466,7 +472,11 @@ mod tests {
         p.break_down(Coin::Gp).expect("has gp");
         assert_eq!(p.gp, 1);
         assert_eq!(p.sp, 10);
-        assert_eq!(p.total_cp(), 200, "breaking never creates or destroys value");
+        assert_eq!(
+            p.total_cp(),
+            200,
+            "breaking never creates or destroys value"
+        );
     }
 
     #[test]

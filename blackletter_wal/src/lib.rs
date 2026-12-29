@@ -31,8 +31,8 @@ use blackletter_protocol::commands::ClientCommand;
 
 /// Open (creating if needed) the event log at `path` in WAL mode.
 pub fn open(path: &Path) -> Result<Connection> {
-    let conn = Connection::open(path)
-        .with_context(|| format!("opening event log {}", path.display()))?;
+    let conn =
+        Connection::open(path).with_context(|| format!("opening event log {}", path.display()))?;
     init(&conn)?;
     Ok(conn)
 }
@@ -120,8 +120,8 @@ pub fn read_after(conn: &Connection, after: u64) -> Result<Vec<Event>> {
     let mut out = Vec::new();
     for row in rows {
         let (seq, op_id, payload) = row?;
-        let command: ClientCommand = serde_json::from_str(&payload)
-            .with_context(|| format!("parsing event seq {seq}"))?;
+        let command: ClientCommand =
+            serde_json::from_str(&payload).with_context(|| format!("parsing event seq {seq}"))?;
         let parsed_op: uuid::Uuid = op_id
             .parse()
             .with_context(|| format!("bad op_id uuid at seq {seq}"))?;
@@ -129,7 +129,11 @@ pub fn read_after(conn: &Connection, after: u64) -> Result<Vec<Event>> {
             parsed_op == command.op_id.0,
             "op_id column/payload mismatch at seq {seq}"
         );
-        out.push(Event { seq: seq as u64, op_id: parsed_op, command });
+        out.push(Event {
+            seq: seq as u64,
+            op_id: parsed_op,
+            command,
+        });
     }
     Ok(out)
 }
@@ -155,7 +159,10 @@ mod tests {
             tx_id: None,
             payload: CommandPayload::ApplySheetDelta {
                 token: TokenId::new_v4(),
-                delta: SheetDelta::AdjustHp { amount: -3, temp: 0 },
+                delta: SheetDelta::AdjustHp {
+                    amount: -3,
+                    temp: 0,
+                },
             },
         }
     }
@@ -178,8 +185,15 @@ mod tests {
         assert_eq!(last_seq(&conn).unwrap(), 2);
         let all = read_after(&conn, 0).unwrap();
         assert_eq!(all.len(), 2);
-        assert_eq!(all[0].command, c1, "replay reconstructs the command exactly");
-        assert_eq!(read_after(&conn, 1).unwrap().len(), 1, "tail reads skip the prefix");
+        assert_eq!(
+            all[0].command, c1,
+            "replay reconstructs the command exactly"
+        );
+        assert_eq!(
+            read_after(&conn, 1).unwrap().len(),
+            1,
+            "tail reads skip the prefix"
+        );
 
         // Reopen (crash simulation: new connection, same file).
         drop(conn);
@@ -193,7 +207,10 @@ mod tests {
         let (conn, dir) = temp_log("dup");
         let c = cmd();
         append(&conn, &c).unwrap();
-        assert!(append(&conn, &c).is_err(), "UNIQUE(op_id) is the second line of defense");
+        assert!(
+            append(&conn, &c).is_err(),
+            "UNIQUE(op_id) is the second line of defense"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -205,12 +222,19 @@ mod tests {
         append(&conn, &cmd()).unwrap();
         drop(conn);
         let ro = open_read_only(&dir.join("events.db")).unwrap();
-        assert_eq!(read_after(&ro, 0).unwrap().len(), 1, "the reader sees the writer's row");
+        assert_eq!(
+            read_after(&ro, 0).unwrap().len(),
+            1,
+            "the reader sees the writer's row"
+        );
         assert!(
             append(&ro, &cmd()).is_err(),
             "a read-only connection cannot append"
         );
-        assert!(open_read_only(&dir.join("nope.db")).is_err(), "no file, clear error");
+        assert!(
+            open_read_only(&dir.join("nope.db")).is_err(),
+            "no file, clear error"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }

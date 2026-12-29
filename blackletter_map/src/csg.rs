@@ -65,7 +65,9 @@ impl FloorCarver {
             // subject would yield nothing).
             self.shapes = vec![vec![contour.clone()]];
         } else {
-            self.shapes = self.shapes.overlay(contour, OverlayRule::Union, FillRule::NonZero);
+            self.shapes = self
+                .shapes
+                .overlay(contour, OverlayRule::Union, FillRule::NonZero);
         }
     }
 
@@ -122,7 +124,12 @@ impl FloorCarver {
             }
         }
         if any {
-            Some((min.floor() as i32, min_y.floor() as i32, max.ceil() as i32, max_y.ceil() as i32))
+            Some((
+                min.floor() as i32,
+                min_y.floor() as i32,
+                max.ceil() as i32,
+                max_y.ceil() as i32,
+            ))
         } else {
             None
         }
@@ -179,7 +186,10 @@ impl FloorCarver {
     /// wall, and the plan's export round-trip must keep it.
     #[must_use]
     pub fn wall_polylines(&self) -> Vec<Contour> {
-        self.shapes.iter().flat_map(|shape| shape.iter().cloned()).collect()
+        self.shapes
+            .iter()
+            .flat_map(|shape| shape.iter().cloned())
+            .collect()
     }
 }
 
@@ -238,7 +248,10 @@ mod tests {
         c.union_rect(0.0, 0.0, 10.0, 6.0);
         // subtraction shape poking through the south wall
         c.subtract_polygon(&vec![[9.0, -2.0], [12.0, -2.0], [12.0, 1.0], [9.0, 1.0]]);
-        assert!(!c.covers(11.0, -1.0), "subtract must not carve outside the floor");
+        assert!(
+            !c.covers(11.0, -1.0),
+            "subtract must not carve outside the floor"
+        );
         assert!((c.area_cells2() - (60.0 - 1.0)).abs() < 1e-9);
     }
 
@@ -250,7 +263,10 @@ mod tests {
         let cells = c.to_cells();
         assert!(!cells[&Pos(0, 0)].blocked, "floor cell walkable");
         assert!(cells[&Pos(1, 1)].blocked, "pillar cell blocked");
-        assert!(cells[&Pos(-1, -1)].blocked, "wall ring outside the perimeter is blocked");
+        assert!(
+            cells[&Pos(-1, -1)].blocked,
+            "wall ring outside the perimeter is blocked"
+        );
         assert!(cells[&Pos(4, 2)].blocked, "east wall cell blocked");
         assert_eq!(cells.len(), 36, "bbox grown by one cell on every side");
     }

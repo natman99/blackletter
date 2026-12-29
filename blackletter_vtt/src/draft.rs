@@ -34,11 +34,9 @@
 //! -24..24, covering the dev sketch field); carves beyond it warn
 //! and clamp.
 
-use bevy::asset::{embedded_path, Asset, AssetPath, RenderAssetUsages};
+use bevy::asset::{Asset, AssetPath, RenderAssetUsages, embedded_path};
 use bevy::prelude::*;
-use bevy::render::render_resource::{
-    AsBindGroup, Extent3d, TextureDimension, TextureFormat,
-};
+use bevy::render::render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat};
 use bevy::shader::ShaderRef;
 use bevy::sprite_render::{AlphaMode2d, Material2d};
 
@@ -334,7 +332,9 @@ impl DraftState {
 pub fn rect_cells(a: Pos, b: Pos) -> Vec<Pos> {
     let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
     let (y0, y1) = (a.1.min(b.1), a.1.max(b.1));
-    (y0..=y1).flat_map(|y| (x0..=x1).map(move |x| Pos(x, y))).collect()
+    (y0..=y1)
+        .flat_map(|y| (x0..=x1).map(move |x| Pos(x, y)))
+        .collect()
 }
 
 /// Corridor cells: the dominant-axis span, `width` cells thick,
@@ -347,11 +347,15 @@ pub fn corridor_cells(start: Pos, end: Pos, width: i32) -> Vec<Pos> {
     if dx >= dy {
         let (x0, x1) = (start.0.min(end.0), start.0.max(end.0));
         let y0 = start.1 - width / 2;
-        (y0..y0 + width).flat_map(|y| (x0..=x1).map(move |x| Pos(x, y))).collect()
+        (y0..y0 + width)
+            .flat_map(|y| (x0..=x1).map(move |x| Pos(x, y)))
+            .collect()
     } else {
         let (y0, y1) = (start.1.min(end.1), start.1.max(end.1));
         let x0 = start.0 - width / 2;
-        (y0..=y1).flat_map(|y| (x0..x0 + width).map(move |x| Pos(x, y))).collect()
+        (y0..=y1)
+            .flat_map(|y| (x0..x0 + width).map(move |x| Pos(x, y)))
+            .collect()
     }
 }
 
@@ -397,7 +401,10 @@ pub fn sample_cell(cell: Pos, draft: &DraftState, map: &TableMap) -> Pick {
     if draft.zones.contains(&cell) {
         return Pick::Zone;
     }
-    if draft.carver.covers(f64::from(cell.0) + 0.5, f64::from(cell.1) + 0.5) {
+    if draft
+        .carver
+        .covers(f64::from(cell.0) + 0.5, f64::from(cell.1) + 0.5)
+    {
         return Pick::Floor;
     }
     if map.cells.get(&cell).is_some_and(|c| c.blocked) {
@@ -536,9 +543,9 @@ pub fn draft_input(
             || c.y > size.y - crate::chrome::TRAY_PX
             || c.x < crate::chrome::INIT_RAIL_PX + crate::chrome::LEFT_RAIL_PX
     });
-    let hover_now = windows.cursor_position().map(|c| {
-        crate::input::window_px_to_cell(c.x, c.y, size.x, size.y, cam.center, cam.zoom)
-    });
+    let hover_now = windows
+        .cursor_position()
+        .map(|c| crate::input::window_px_to_cell(c.x, c.y, size.x, size.y, cam.center, cam.zoom));
     if hover_now != draft.hover {
         draft.hover = hover_now;
         changed.0 = true;
@@ -657,7 +664,10 @@ pub fn draft_input(
             // Drag a rectangle of difficult terrain; Alt-drag
             // erases. Zones never touch the carver (no SDF bake).
             if buttons.just_pressed(MouseButton::Left) {
-                draft.drag = Some(Drag { start: hover, subtract });
+                draft.drag = Some(Drag {
+                    start: hover,
+                    subtract,
+                });
             } else if draft.drag.is_some() && buttons.just_released(MouseButton::Left) {
                 let drag_state = draft.drag.take().expect("checked above");
                 let cells = rect_cells(drag_state.start, hover);
@@ -678,7 +688,10 @@ pub fn draft_input(
         }
         Brush::Elevate => {
             if buttons.just_pressed(MouseButton::Left) {
-                draft.drag = Some(Drag { start: hover, subtract });
+                draft.drag = Some(Drag {
+                    start: hover,
+                    subtract,
+                });
             } else if draft.drag.is_some() && buttons.just_released(MouseButton::Left) {
                 let drag_state = draft.drag.take().expect("checked above");
                 let cells = rect_cells(drag_state.start, hover);
@@ -702,7 +715,10 @@ pub fn draft_input(
         }
         Brush::Room | Brush::Corridor | Brush::Door => {
             if buttons.just_pressed(MouseButton::Left) {
-                draft.drag = Some(Drag { start: hover, subtract });
+                draft.drag = Some(Drag {
+                    start: hover,
+                    subtract,
+                });
             } else if draft.drag.is_some() && buttons.just_released(MouseButton::Left) {
                 let drag_state = draft.drag.take().expect("checked above");
                 let start = drag_state.start;
@@ -716,12 +732,17 @@ pub fn draft_input(
                     } else {
                         rect_cells(start, hover)
                     };
-                    let (x0, y0, x1, y1) = cells.iter().fold(
-                        (i32::MAX, i32::MAX, i32::MIN, i32::MIN),
-                        |acc, p| {
-                            (acc.0.min(p.0), acc.1.min(p.1), acc.2.max(p.0), acc.3.max(p.1))
-                        },
-                    );
+                    let (x0, y0, x1, y1) =
+                        cells
+                            .iter()
+                            .fold((i32::MAX, i32::MAX, i32::MIN, i32::MIN), |acc, p| {
+                                (
+                                    acc.0.min(p.0),
+                                    acc.1.min(p.1),
+                                    acc.2.max(p.0),
+                                    acc.3.max(p.1),
+                                )
+                            });
                     draft.commit(move |c| {
                         let (a, b) = (f64::from(x0), f64::from(y0));
                         let (e, f) = (f64::from(x1 + 1), f64::from(y1 + 1));
@@ -783,7 +804,8 @@ fn fold_into_table(map: &mut TableMap, draft: &mut DraftState) {
         // Match to_cells' grown scan box (bounds grown one cell).
         for y in y0 - 1..=y1 {
             for x in x0 - 1..=x1 {
-                map.cells.insert(Pos(x, y), blackletter_table::grid::Cell::default());
+                map.cells
+                    .insert(Pos(x, y), blackletter_table::grid::Cell::default());
             }
         }
     }
@@ -942,7 +964,11 @@ pub fn sdf_image(baker: &SdfBaker) -> Image {
 pub fn elev_image(elev: &std::collections::HashMap<Pos, i16>) -> Image {
     let data = elev_texel_data(elev);
     let mut img = Image::new(
-        Extent3d { width: TEX_CELLS as u32, height: TEX_CELLS as u32, depth_or_array_layers: 1 },
+        Extent3d {
+            width: TEX_CELLS as u32,
+            height: TEX_CELLS as u32,
+            depth_or_array_layers: 1,
+        },
         TextureDimension::D2,
         data,
         TextureFormat::R8Unorm,
@@ -1064,7 +1090,11 @@ pub fn sync_draft_texture(
     let (ox0, oy0, ox1, oy1) = draft.baked_bounds.unwrap_or((0, 0, 0, 0));
     draft.baked_bounds = draft.carver.bounds();
     let clamp = |v: i32| v.clamp(TEX_ORIGIN, TEX_ORIGIN + TEX_CELLS);
-    if nx0 < TEX_ORIGIN || ny0 < TEX_ORIGIN || nx1 > TEX_ORIGIN + TEX_CELLS || ny1 > TEX_ORIGIN + TEX_CELLS {
+    if nx0 < TEX_ORIGIN
+        || ny0 < TEX_ORIGIN
+        || nx1 > TEX_ORIGIN + TEX_CELLS
+        || ny1 > TEX_ORIGIN + TEX_CELLS
+    {
         warn!("carving beyond the {TEX_CELLS}-cell draft texture extent — clamped");
     }
     let region = mapsdf::Rect {
@@ -1126,7 +1156,9 @@ pub struct DraftChanged(pub bool);
 /// Ghost cells for the current brush/hover/drag (pure; tested).
 #[must_use]
 pub fn ghost_cells(draft: &DraftState) -> Vec<Pos> {
-    let Some(hover) = draft.hover else { return Vec::new() };
+    let Some(hover) = draft.hover else {
+        return Vec::new();
+    };
     match draft.brush {
         Brush::Room => match draft.drag {
             Some(d) => rect_cells(d.start, hover),
@@ -1225,8 +1257,11 @@ pub fn draw_draft_ghost(
         let base = if raised { p.surface } else { p.bg };
         let shift = (0.10 * step * 255.0) as i16;
         let mix = |v: u8| -> u8 {
-            if raised { (i16::from(v) + shift).min(255) as u8 }
-            else { (i16::from(v) - shift).max(0) as u8 }
+            if raised {
+                (i16::from(v) + shift).min(255) as u8
+            } else {
+                (i16::from(v) - shift).max(0) as u8
+            }
         };
         let stepped = blackletter_theme::Rgb(mix(base.0), mix(base.1), mix(base.2));
         commands.spawn((
@@ -1269,11 +1304,7 @@ pub fn draw_draft_ghost(
     }
     for cell in ghost_cells(&draft) {
         commands.spawn((
-            crate::overlay::cased_quad(
-                Vec2::splat(CELL_PX * 0.9),
-                fill,
-                crate::chrome::col(p.bg),
-            ),
+            crate::overlay::cased_quad(Vec2::splat(CELL_PX * 0.9), fill, crate::chrome::col(p.bg)),
             // Above the draft quad (0.5): parent 2, casing child 1.
             Transform::from_translation(crate::mirror::cell_to_world(cell) + Vec3::splat(2.0)),
             DraftGhost,
@@ -1301,10 +1332,18 @@ pub fn draw_draft_ghost(
             // Live level readout: the hover cell's resulting level
             // (the drag's Alt state decides the verb).
             let lvl = draft.hover.map_or(0, |h| {
-                let d = if draft.drag.is_some_and(|d| d.subtract) { -1 } else { 1 };
+                let d = if draft.drag.is_some_and(|d| d.subtract) {
+                    -1
+                } else {
+                    1
+                };
                 *draft.elev.get(&h).unwrap_or(&0) + if draft.drag.is_some() { d } else { 0 }
             });
-            let verb = if draft.drag.is_some_and(|d| d.subtract) { "lower" } else { "raise" };
+            let verb = if draft.drag.is_some_and(|d| d.subtract) {
+                "lower"
+            } else {
+                "raise"
+            };
             format!("{verb} \u{b7} lvl {lvl}")
         }
     };
@@ -1314,7 +1353,9 @@ pub fn draw_draft_ghost(
         .pick_note
         .map_or_else(String::new, |n| format!(" \u{b7} picked: {n}"));
     commands.despawn_all::<With<DraftPill>>();
-    let Some(cursor) = windows.cursor_position() else { return };
+    let Some(cursor) = windows.cursor_position() else {
+        return;
+    };
     commands.spawn((
         Node {
             position_type: PositionType::Absolute,
@@ -1331,7 +1372,10 @@ pub fn draw_draft_ghost(
         bevy::picking::Pickable::IGNORE,
         children![(
             Text::new(format!("{brush}{dims}{picked}")),
-            TextFont { font_size: FontSize::Px(12.0), ..default() },
+            TextFont {
+                font_size: FontSize::Px(12.0),
+                ..default()
+            },
             TextColor(crate::chrome::col(p.text)),
         )],
     ));
@@ -1359,10 +1403,16 @@ mod tests {
         // portal at (2,2).
         draft.carver.union_rect(0.0, 0.0, 3.0, 3.0);
         draft.zones.push(Pos(1, 1));
-        draft.portals.push(Portal { cell: Pos(2, 2), kind: DoorKind::Secret });
+        draft.portals.push(Portal {
+            cell: Pos(2, 2),
+            kind: DoorKind::Secret,
+        });
         fold_into_table(&mut map, &mut draft);
 
-        assert_eq!(sample_cell(Pos(2, 2), &draft, &map), Pick::Portal(DoorKind::Secret));
+        assert_eq!(
+            sample_cell(Pos(2, 2), &draft, &map),
+            Pick::Portal(DoorKind::Secret)
+        );
         assert_eq!(sample_cell(Pos(1, 1), &draft, &map), Pick::Zone);
         assert_eq!(sample_cell(Pos(0, 0), &draft, &map), Pick::Floor);
         // The wall ring just outside the carve (to_cells grows the
@@ -1403,7 +1453,10 @@ mod tests {
     fn elev_texels_bias_z_by_64_and_wrap_at_the_extent() {
         let mut e = std::collections::HashMap::new();
         e.insert(Pos(TEX_ORIGIN, TEX_ORIGIN), 2); // first texel
-        e.insert(Pos(TEX_ORIGIN + TEX_CELLS - 1, TEX_ORIGIN + TEX_CELLS - 1), -3); // last
+        e.insert(
+            Pos(TEX_ORIGIN + TEX_CELLS - 1, TEX_ORIGIN + TEX_CELLS - 1),
+            -3,
+        ); // last
         e.insert(Pos(TEX_ORIGIN - 1, 0), 5); // outside: dropped
         let d = elev_texel_data(&e);
         assert_eq!(d.len(), (TEX_CELLS as usize) * (TEX_CELLS as usize));
@@ -1436,7 +1489,10 @@ mod tests {
         let mut map = empty_map();
         map.cells.insert(
             Pos(4, 4),
-            blackletter_table::grid::Cell { blocked: true, ..default() },
+            blackletter_table::grid::Cell {
+                blocked: true,
+                ..default()
+            },
         );
         assert_eq!(sample_cell(Pos(4, 4), &draft, &map), Pick::Wall);
     }
@@ -1492,7 +1548,12 @@ mod tests {
             poly_fill_cells(&poly, Pos(0, 4)).into_iter().collect();
         let mut c = FloorCarver::empty();
         for p in fill_cells(&poly) {
-            c.union_rect(f64::from(p.0), f64::from(p.1), f64::from(p.0 + 1), f64::from(p.1 + 1));
+            c.union_rect(
+                f64::from(p.0),
+                f64::from(p.1),
+                f64::from(p.0 + 1),
+                f64::from(p.1 + 1),
+            );
         }
         let carved: std::collections::HashSet<Pos> = c
             .to_cells()
@@ -1506,7 +1567,10 @@ mod tests {
         // centers and boundary cells count.
         assert_eq!(ghost.len(), 25, "a 5x5 cell interior");
         assert!(ghost.contains(&Pos(4, 4)) && ghost.contains(&Pos(0, 0)));
-        assert!(!ghost.contains(&Pos(-1, 0)) && !ghost.contains(&Pos(5, 0)), "outside stays wall");
+        assert!(
+            !ghost.contains(&Pos(-1, 0)) && !ghost.contains(&Pos(5, 0)),
+            "outside stays wall"
+        );
     }
 
     #[test]
@@ -1525,10 +1589,16 @@ mod tests {
         d.commit(|c| c.union_rect(0.0, 0.0, 4.0, 4.0));
         fold_into_table(&mut map, &mut d);
         assert!(!map.cells[&Pos(0, 0)].blocked, "interior floor");
-        assert!(map.cells[&Pos(-1, 0)].blocked, "wall ring outside the perimeter");
+        assert!(
+            map.cells[&Pos(-1, 0)].blocked,
+            "wall ring outside the perimeter"
+        );
         d.undo_last();
         fold_into_table(&mut map, &mut d);
-        assert!(!map.cells[&Pos(-1, 0)].blocked, "undo reset the folded bounds");
+        assert!(
+            !map.cells[&Pos(-1, 0)].blocked,
+            "undo reset the folded bounds"
+        );
     }
 
     #[test]
@@ -1540,13 +1610,22 @@ mod tests {
         d.commit(|c| c.union_rect(0.0, 0.0, 6.0, 6.0));
         fold_into_table(&mut map, &mut d);
         assert!(map.cells[&Pos(3, 3)].difficult && map.cells[&Pos(4, 3)].difficult);
-        assert!(!map.cells[&Pos(0, 0)].difficult, "unpainted floor stays normal");
+        assert!(
+            !map.cells[&Pos(0, 0)].difficult,
+            "unpainted floor stays normal"
+        );
         // Undo the room carve (zones survive: they were committed
         // first, and undo pops the newest snapshot).
         d.undo_last();
         fold_into_table(&mut map, &mut d);
-        assert!(map.cells[&Pos(3, 3)].difficult, "the zone outlives the carve undo");
-        assert!(!map.cells[&Pos(3, 3)].blocked, "the carve's bounds reset to open");
+        assert!(
+            map.cells[&Pos(3, 3)].difficult,
+            "the zone outlives the carve undo"
+        );
+        assert!(
+            !map.cells[&Pos(3, 3)].blocked,
+            "the carve's bounds reset to open"
+        );
         // Undo the zone paint too.
         d.undo_last();
         fold_into_table(&mut map, &mut d);
@@ -1566,7 +1645,17 @@ mod tests {
             k = k.next();
             seen.push(k.label());
         }
-        assert_eq!(seen, vec!["door", "double", "window", "portcullis", "secret", "archway"]);
+        assert_eq!(
+            seen,
+            vec![
+                "door",
+                "double",
+                "window",
+                "portcullis",
+                "secret",
+                "archway"
+            ]
+        );
         assert_eq!(k.next(), DoorKind::Door, "wraps");
         // Foundry semantics: windows/portcullises stop tokens, not
         // sight; the rest are passable.
@@ -1580,11 +1669,20 @@ mod tests {
         let mut d = DraftState::default();
         // Carve a room, then punch a door in its wall.
         d.commit(|c| c.union_rect(0.0, 0.0, 4.0, 4.0));
-        d.commit_portal(Portal { cell: Pos(-1, 1), kind: DoorKind::Door });
+        d.commit_portal(Portal {
+            cell: Pos(-1, 1),
+            kind: DoorKind::Door,
+        });
         fold_into_table(&mut map, &mut d);
-        assert!(!map.cells[&Pos(-1, 1)].blocked, "a door opens the wall cell");
+        assert!(
+            !map.cells[&Pos(-1, 1)].blocked,
+            "a door opens the wall cell"
+        );
         // A window in the same cell flips it back to blocked.
-        d.commit_portal(Portal { cell: Pos(-1, 1), kind: DoorKind::Window });
+        d.commit_portal(Portal {
+            cell: Pos(-1, 1),
+            kind: DoorKind::Window,
+        });
         fold_into_table(&mut map, &mut d);
         assert!(map.cells[&Pos(-1, 1)].blocked, "window blocks movement");
         assert_eq!(d.portals.len(), 1, "re-punching a cell updates the kind");
@@ -1601,8 +1699,13 @@ mod tests {
     fn sdf_texels_are_r16float() {
         let data = sdf_texel_data(&[0.0, 1.0, -2.5]);
         assert_eq!(data.len(), 6);
-        assert_eq!(half::f16::from_bits(u16::from_le_bytes([data[2], data[3]])).to_f32(), 1.0);
-        assert_eq!(half::f16::from_bits(u16::from_le_bytes([data[4], data[5]])).to_f32(), -2.5);
+        assert_eq!(
+            half::f16::from_bits(u16::from_le_bytes([data[2], data[3]])).to_f32(),
+            1.0
+        );
+        assert_eq!(
+            half::f16::from_bits(u16::from_le_bytes([data[4], data[5]])).to_f32(),
+            -2.5
+        );
     }
-
 }

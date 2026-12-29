@@ -78,11 +78,7 @@ impl<'a> WikiIndex<'a> {
                     facets: $facets,
                     links_out: $links,
                     house_ruled: corpus.house_rules.contains_key(&idx),
-                    visibility: corpus
-                        .visibility
-                        .get(&idx)
-                        .copied()
-                        .unwrap_or_default(),
+                    visibility: corpus.visibility.get(&idx).copied().unwrap_or_default(),
                 });
             }};
         }
@@ -1152,7 +1148,11 @@ mod tests {
             assert_eq!(row.facets.spell.as_ref().unwrap().school, "evocation");
             assert_eq!(row.facets.spell.as_ref().unwrap().level, 3);
         }
-        assert!(segs[1].siblings.contains(&(WikiKind::Spell, "fireball".to_string())));
+        assert!(
+            segs[1]
+                .siblings
+                .contains(&(WikiKind::Spell, "fireball".to_string()))
+        );
         // Subclass: Draconic's tier is Sorcerer. The SRD carries only
         // one sorcerer subclass, so the tier still names the class but
         // its chevron list holds just the one sibling.
@@ -1161,14 +1161,19 @@ mod tests {
         assert_eq!(segs.len(), 1, "{segs:?}");
         assert_eq!(segs[0].label, "Sorcerer");
         assert_eq!(segs[0].entry.as_ref().unwrap().1, "sorcerer");
-        assert_eq!(segs[0].siblings, vec![(WikiKind::Subclass, "draconic".to_string())]);
+        assert_eq!(
+            segs[0].siblings,
+            vec![(WikiKind::Subclass, "draconic".to_string())]
+        );
     }
 
     #[test]
     fn owned_rows_carry_lineage() {
         let (c, l) = fixture();
         let owned = WikiIndex::build(&c, &l, None).into_owned();
-        let i = owned.find(WikiKind::Feature, "draconic-resilience").unwrap();
+        let i = owned
+            .find(WikiKind::Feature, "draconic-resilience")
+            .unwrap();
         let segs = &owned.row(i).lineage;
         assert_eq!(segs.len(), 2);
         assert_eq!(segs[0].label, "Sorcerer");

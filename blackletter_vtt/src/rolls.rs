@@ -46,7 +46,7 @@ pub fn roll_key(
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
-                        tx_id: None,
+            tx_id: None,
             payload: CommandPayload::RequestRoll {
                 spec: blackletter_protocol::rolls::RollSpec {
                     label: "1d20".into(),
@@ -152,7 +152,13 @@ pub fn reaction_menu(
     fonts: Res<UiFonts>,
     cams: Res<crate::chrome::TableCameras>,
     mut slots: ResMut<ReactionSlots>,
-    mut last: Local<Option<(bool, Option<blackletter_protocol::ids::TokenId>, Option<u128>)>>,
+    mut last: Local<
+        Option<(
+            bool,
+            Option<blackletter_protocol::ids::TokenId>,
+            Option<u128>,
+        )>,
+    >,
     mut commands: Commands,
     roots: Query<Entity, With<ReactionMenuRoot>>,
     toasts: Query<Entity, With<RollToast>>,
@@ -242,7 +248,9 @@ pub fn reaction_menu(
             let line = format!(
                 "{}: {}{}",
                 c.spec.label,
-                c.total.map(|t| t.to_string()).unwrap_or_else(|| "pending".into()),
+                c.total
+                    .map(|t| t.to_string())
+                    .unwrap_or_else(|| "pending".into()),
                 if c.crit { " \u{2717} CRIT" } else { "" }
             );
             commands
@@ -299,7 +307,11 @@ pub fn reaction_menu(
     for (i, (slug, name, level)) in reactions.into_iter().enumerate() {
         // [1]-[9] slot hints (mono, the keycap tier): the digit keys
         // fire the same action as the click.
-        let hint = if i < 9 { format!("[{}]", i + 1) } else { "    ".into() };
+        let hint = if i < 9 {
+            format!("[{}]", i + 1)
+        } else {
+            "    ".into()
+        };
         commands.entity(root).with_child((
             Node {
                 display: Display::Flex,
@@ -371,8 +383,12 @@ pub fn reaction_slot_keys(
     else {
         return;
     };
-    let Some(slug) = slots.0.get(slot).cloned() else { return };
-    let Some(card) = target_card(&mirror, target.0) else { return };
+    let Some(slug) = slots.0.get(slot).cloned() else {
+        return;
+    };
+    let Some(card) = target_card(&mirror, target.0) else {
+        return;
+    };
     // The payer is the ROLLER of the targeted card, not the current
     // selection (the user: "I don't want to react selected onto a
     // token, I want to just target a roll"). A reaction answers a
@@ -383,7 +399,9 @@ pub fn reaction_slot_keys(
     // carry: register the intent, it confirms on the Applied ack.
     log.pending(
         crate::log::LogKind::Reaction,
-        tokens.iter().find(|v| v.id == token)
+        tokens
+            .iter()
+            .find(|v| v.id == token)
             .map(|v| crate::log::LogSegment::token(token, &v.instance_label)),
         vec![
             crate::log::LogSegment::text("reaction: "),
@@ -399,7 +417,7 @@ pub fn reaction_slot_keys(
             op_id,
             expected_build_revision: None,
             expected_combat_revision: None,
-                        tx_id: None,
+            tx_id: None,
             payload: CommandPayload::ResolveReaction {
                 reaction: slug,
                 source: token,
@@ -423,15 +441,21 @@ pub fn on_reaction_button(
     session: Res<LocalSession>,
     mut menu: ResMut<ReactionMenu>,
 ) {
-    let Ok(rb) = buttons.get(ev.entity) else { return };
-    let Some(card) = target_card(&mirror, target.0) else { return };
+    let Ok(rb) = buttons.get(ev.entity) else {
+        return;
+    };
+    let Some(card) = target_card(&mirror, target.0) else {
+        return;
+    };
     // Payer = the roller of the targeted card (see the slot path).
     let token = card.spec.token;
     info!("reaction {} against card {}", rb.0, card.spec_op);
     let op_id = OpId::new_v4();
     log.pending(
         crate::log::LogKind::Reaction,
-        tokens.iter().find(|v| v.id == token)
+        tokens
+            .iter()
+            .find(|v| v.id == token)
             .map(|v| crate::log::LogSegment::token(token, &v.instance_label)),
         vec![
             crate::log::LogSegment::text("reaction: "),
@@ -447,7 +471,7 @@ pub fn on_reaction_button(
             op_id,
             expected_build_revision: None,
             expected_combat_revision: None,
-                        tx_id: None,
+            tx_id: None,
             payload: CommandPayload::ResolveReaction {
                 reaction: rb.0.clone(),
                 source: token,

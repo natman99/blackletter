@@ -107,7 +107,10 @@ pub fn render_row(row: &Event) -> Option<String> {
             format!("physical roll submitted for {}", short(spec_op))
         }
         CommandPayload::RecordRoll { card } => {
-            let nat = card.natural.map(|n| format!(" nat {n}")).unwrap_or_default();
+            let nat = card
+                .natural
+                .map(|n| format!(" nat {n}"))
+                .unwrap_or_default();
             let total = card.total.map(|t| format!(" = {t}")).unwrap_or_default();
             let flags = match (card.crit, card.fumble) {
                 (true, _) => " CRIT",
@@ -224,8 +227,14 @@ pub fn recap_text(rows: &[Event]) -> String {
 
     out.push_str("\n## ledger\n");
     for row in rows {
-        let Some(line) = render_row(row) else { continue };
-        let mark = if stars.contains(&row.seq) { "\u{2605} " } else { "  " };
+        let Some(line) = render_row(row) else {
+            continue;
+        };
+        let mark = if stars.contains(&row.seq) {
+            "\u{2605} "
+        } else {
+            "  "
+        };
         out.push_str(&format!("{mark}{:>4}  {line}\n", row.seq));
     }
     out
@@ -270,18 +279,30 @@ mod tests {
                 &conn,
                 &cmd(CommandPayload::ApplySheetDelta {
                     token: tok,
-                    delta: SheetDelta::AdjustHp { amount: -9, temp: 0 },
+                    delta: SheetDelta::AdjustHp {
+                        amount: -9,
+                        temp: 0,
+                    },
                 }),
             )
             .unwrap();
-            blackletter_wal::append(&conn, &cmd(CommandPayload::MoveToken { token: tok, to: (3, 4) } ))
-                .unwrap();
+            blackletter_wal::append(
+                &conn,
+                &cmd(CommandPayload::MoveToken {
+                    token: tok,
+                    to: (3, 4),
+                }),
+            )
+            .unwrap();
             blackletter_wal::append(&conn, &cmd(CommandPayload::StarEntry { seq: dmg_seq }))
                 .unwrap();
         }
 
         let text = recap_file(&path).unwrap();
-        assert!(text.contains("damage -9"), "the damage line renders: {text}");
+        assert!(
+            text.contains("damage -9"),
+            "the damage line renders: {text}"
+        );
         assert!(text.contains("move"), "the move line renders");
         assert!(text.contains("## starred"), "the bookmarks lead");
         assert!(text.contains("\u{2605}"), "the star marks the weighted row");

@@ -82,15 +82,71 @@ mod cost_tests {
 
     #[test]
     fn srd_units_convert_to_exact_copper() {
-        assert_eq!(Cost { quantity: 1.0, unit: "cp".into() }.to_cp(), Some(1));
-        assert_eq!(Cost { quantity: 1.0, unit: "sp".into() }.to_cp(), Some(10));
-        assert_eq!(Cost { quantity: 2.0, unit: "ep".into() }.to_cp(), Some(100));
-        assert_eq!(Cost { quantity: 15.0, unit: "gp".into() }.to_cp(), Some(1500));
-        assert_eq!(Cost { quantity: 550.0, unit: "gp".into() }.to_cp(), Some(55000));
+        assert_eq!(
+            Cost {
+                quantity: 1.0,
+                unit: "cp".into()
+            }
+            .to_cp(),
+            Some(1)
+        );
+        assert_eq!(
+            Cost {
+                quantity: 1.0,
+                unit: "sp".into()
+            }
+            .to_cp(),
+            Some(10)
+        );
+        assert_eq!(
+            Cost {
+                quantity: 2.0,
+                unit: "ep".into()
+            }
+            .to_cp(),
+            Some(100)
+        );
+        assert_eq!(
+            Cost {
+                quantity: 15.0,
+                unit: "gp".into()
+            }
+            .to_cp(),
+            Some(1500)
+        );
+        assert_eq!(
+            Cost {
+                quantity: 550.0,
+                unit: "gp".into()
+            }
+            .to_cp(),
+            Some(55000)
+        );
         // Half pieces exist in the SRD (1/2 lb ball bearings pricing).
-        assert_eq!(Cost { quantity: 0.5, unit: "gp".into() }.to_cp(), Some(50));
+        assert_eq!(
+            Cost {
+                quantity: 0.5,
+                unit: "gp".into()
+            }
+            .to_cp(),
+            Some(50)
+        );
         // Unknown units and sub-copper values are None, not guesses.
-        assert_eq!(Cost { quantity: 1.0, unit: "bitcoin".into() }.to_cp(), None);
-        assert_eq!(Cost { quantity: 0.25, unit: "cp".into() }.to_cp(), None);
+        assert_eq!(
+            Cost {
+                quantity: 1.0,
+                unit: "bitcoin".into()
+            }
+            .to_cp(),
+            None
+        );
+        assert_eq!(
+            Cost {
+                quantity: 0.25,
+                unit: "cp".into()
+            }
+            .to_cp(),
+            None
+        );
     }
 }

@@ -68,13 +68,23 @@ mod tests {
     #[test]
     fn deltas_round_trip() {
         let ds = vec![
-            SheetDelta::AdjustHp { amount: -7, temp: 0 },
+            SheetDelta::AdjustHp {
+                amount: -7,
+                temp: 0,
+            },
             SheetDelta::SpendSlot { level: 3 },
-            SheetDelta::DeathSave { success: false, natural_20: false, natural_1: true },
-            SheetDelta::AddCondition { name: "Restrained".into() },
+            SheetDelta::DeathSave {
+                success: false,
+                natural_20: false,
+                natural_1: true,
+            },
+            SheetDelta::AddCondition {
+                name: "Restrained".into(),
+            },
         ];
         for d in ds {
-            let back: SheetDelta = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+            let back: SheetDelta =
+                serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
             assert_eq!(back, d);
         }
     }

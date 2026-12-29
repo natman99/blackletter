@@ -434,7 +434,8 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
             // wrapped feature (warforged Integrated Protection's AC
             // base); prose-only rows stay prose.
             if !row.effects.is_empty() {
-                tr.feature = Some(crate::feature::Feature { roll_triggers: Vec::new(),
+                tr.feature = Some(crate::feature::Feature {
+                    roll_triggers: Vec::new(),
                     name: row.name.clone(),
                     source: tr.source.clone(),
                     effects: row.effects.clone(),
@@ -460,7 +461,8 @@ pub fn build_character(corpus: &Corpus, draft: &Draft) -> anyhow::Result<Charact
         if let Some(m) = crate::sheet::feature::charge_meter(&f.name, &f.desc.join("\n")) {
             effects.push(crate::feature::Effect::Meter(m));
         }
-        let feat = crate::feature::Feature { roll_triggers: Vec::new(),
+        let feat = crate::feature::Feature {
+            roll_triggers: Vec::new(),
             name: f.name.clone(),
             source: Some(Source::Single("SRD (2014)".into())),
             effects,
@@ -1298,7 +1300,8 @@ pub fn resolve_companion_choices(
             .companion(&index)
             .map(|d| d.name.clone())
             .unwrap_or_else(|| index.clone());
-        c.add_feature(Feature { roll_triggers: Vec::new(),
+        c.add_feature(Feature {
+            roll_triggers: Vec::new(),
             name,
             source,
             effects: vec![Effect::Companion { index }],
@@ -2681,7 +2684,8 @@ mod companion_refresh_tests {
         c.classes.classes[0].set_class("ranger");
         c.classes.classes[0].level = crate::sheet::class::Level(level);
         c.sync_proficiency_bonus();
-        c.features.inner.push(Feature { roll_triggers: Vec::new(),
+        c.features.inner.push(Feature {
+            roll_triggers: Vec::new(),
             name: "Drake Companion".into(),
             source: None,
             effects: vec![Effect::Companion {
@@ -2808,7 +2812,8 @@ mod companion_refresh_tests {
 
         let mut c = drakewarden(8);
         c.features.inner.clear();
-        c.features.inner.push(Feature { roll_triggers: Vec::new(),
+        c.features.inner.push(Feature {
+            roll_triggers: Vec::new(),
             name: "Primal Companion".into(),
             source: None,
             effects: vec![Effect::CompanionChoice {
@@ -3057,7 +3062,8 @@ mod companion_refresh_tests {
         c.classes.classes[0].set_class("warlock");
         c.classes.classes[0].level = crate::sheet::class::Level(level);
         c.sync_proficiency_bonus();
-        c.features.inner.push(Feature { roll_triggers: Vec::new(),
+        c.features.inner.push(Feature {
+            roll_triggers: Vec::new(),
             name: "Pact of the Chain".into(),
             source: None,
             effects: vec![],
@@ -3264,7 +3270,8 @@ mod companion_refresh_tests {
         c.classes.classes[0].set_class("warlock");
         c.classes.classes[0].level = crate::sheet::class::Level(level);
         c.sync_proficiency_bonus();
-        c.features.inner.push(Feature { roll_triggers: Vec::new(),
+        c.features.inner.push(Feature {
+            roll_triggers: Vec::new(),
             name: "Pact of the Chain".into(),
             source: None,
             effects: vec![],

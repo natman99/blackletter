@@ -82,7 +82,9 @@ pub fn decoy_keys(
         return;
     }
     let Some(id) = selection.token else { return };
-    let Some(t) = tokens.iter().find(|v| v.id == id) else { return };
+    let Some(t) = tokens.iter().find(|v| v.id == id) else {
+        return;
+    };
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
     let decoy = if shift {
         None
@@ -98,11 +100,8 @@ pub fn decoy_keys(
             op_id: blackletter_protocol::ids::OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
-                        tx_id: None,
-            payload: blackletter_protocol::commands::CommandPayload::SetDecoy {
-                token: id,
-                decoy,
-            },
+            tx_id: None,
+            payload: blackletter_protocol::commands::CommandPayload::SetDecoy { token: id, decoy },
         },
     ));
 }
@@ -114,10 +113,20 @@ pub fn decoy_keys(
 /// the player's own concern, not the preview's).
 #[must_use]
 pub fn preview_hp(view: ViewAs, t: &TokenView) -> HpView {
-    let truth = policy::HpTruth { current: t.hp_current, max: t.hp_max };
-    let decoy = t.decoy_hp.map(|(c, m)| policy::HpTruth { current: c, max: m });
+    let truth = policy::HpTruth {
+        current: t.hp_current,
+        max: t.hp_max,
+    };
+    let decoy = t
+        .decoy_hp
+        .map(|(c, m)| policy::HpTruth { current: c, max: m });
     let viewer = match view {
-        ViewAs::Dm => return HpView::Number { current: truth.current, max: truth.max },
+        ViewAs::Dm => {
+            return HpView::Number {
+                current: truth.current,
+                max: truth.max,
+            };
+        }
         ViewAs::PublicScreen => Viewer::PublicScreen,
         ViewAs::Player => Viewer::Player(blackletter_protocol::ids::SessionId::new_v4()),
     };
@@ -194,8 +203,15 @@ pub fn view_as_banner(
 pub fn selected_hp_text(view: ViewAs, t: &TokenView) -> String {
     match view {
         ViewAs::Dm => {
-            let truth = policy::HpTruth { current: t.hp_current, max: t.hp_max };
-            policy::dm_annotate(truth, t.decoy_hp.map(|(c, m)| policy::HpTruth { current: c, max: m }))
+            let truth = policy::HpTruth {
+                current: t.hp_current,
+                max: t.hp_max,
+            };
+            policy::dm_annotate(
+                truth,
+                t.decoy_hp
+                    .map(|(c, m)| policy::HpTruth { current: c, max: m }),
+            )
         }
         _ => match preview_hp(view, t) {
             HpView::Number { current, max } => format!("{current}/{max}"),

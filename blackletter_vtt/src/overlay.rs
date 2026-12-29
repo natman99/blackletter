@@ -17,8 +17,8 @@ use bevy::ui::{BackgroundColor, BorderColor, UiTargetCamera};
 use crate::chrome::{TableCameras, col};
 use crate::input::{MovePreview, Selection};
 use crate::mirror::{CELL_PX, TokenView};
-use bevy::window::PrimaryWindow;
 use crate::theme::ActiveTheme;
+use bevy::window::PrimaryWindow;
 
 /// A cased quad (plan §3.7): `fill` at `size` with a 1px `bg`
 /// knock-out stroke — a `bg` quad 2px larger, 1 z behind, as a
@@ -55,7 +55,9 @@ pub fn draw_selection(
     *last = selection.token;
     commands.despawn_all::<With<SelectionRing>>();
     let Some(sel) = selection.token else { return };
-    let Some((_, t)) = tokens.iter().find(|(v, _)| v.id == sel) else { return };
+    let Some((_, t)) = tokens.iter().find(|(v, _)| v.id == sel) else {
+        return;
+    };
     let p = &theme.palette;
     let m = &theme.map_tokens;
     let size = Vec2::splat(CELL_PX * 0.8 + 6.0);
@@ -71,7 +73,6 @@ pub fn draw_selection(
     ));
 }
 
-
 /// Marks the turn-start anchor pip (rebuilt when the anchor moves).
 #[derive(Component)]
 pub struct TurnAnchorPip;
@@ -85,7 +86,12 @@ pub struct TurnAnchorPip;
 /// DM-side only: like the selection ring, it is cockpit state.
 pub fn draw_turn_anchor(
     selection: Res<Selection>,
-    mut last: Local<Option<(blackletter_protocol::ids::TokenId, blackletter_table::grid::Pos)>>,
+    mut last: Local<
+        Option<(
+            blackletter_protocol::ids::TokenId,
+            blackletter_table::grid::Pos,
+        )>,
+    >,
     theme: Res<ActiveTheme>,
     mut commands: Commands,
 ) {
@@ -114,7 +120,11 @@ pub fn draw_turn_anchor(
 /// sibling `Text` nodes, not sections inside one). `sections`
 /// carries the amber-flagged fragments of `label`; the rest renders
 /// in `text`. Returns spawn-ready child bundles.
-fn pill_runs(label: &str, sections: &[(String, bool)], p: &blackletter_theme::Palette) -> Vec<(String, Color)> {
+fn pill_runs(
+    label: &str,
+    sections: &[(String, bool)],
+    p: &blackletter_theme::Palette,
+) -> Vec<(String, Color)> {
     let mut runs: Vec<(String, bool)> = Vec::new();
     let mut rest = label;
     for (frag, amber) in sections {
@@ -188,11 +198,19 @@ pub fn readout_pill(
 
     for (win, window) in windows.iter() {
         let is_dm = Some(win) == dm_win;
-        let cam = if is_dm { Some(table_cams.dm) } else { table_cams.player };
+        let cam = if is_dm {
+            Some(table_cams.dm)
+        } else {
+            table_cams.player
+        };
         // No camera for this window (player window closed): skip.
         let Some(cam) = cam else { continue };
-        let Ok((xf, proj)) = cams.get(cam) else { continue };
-        let Projection::Orthographic(ortho) = proj else { continue };
+        let Ok((xf, proj)) = cams.get(cam) else {
+            continue;
+        };
+        let Projection::Orthographic(ortho) = proj else {
+            continue;
+        };
         let Some(cursor) = window.cursor_position() else {
             // Cursor outside this window: drop its pill.
             for (e, pill, _, _) in pills.iter() {
@@ -241,15 +259,10 @@ pub fn readout_pill(
             // known but suspect. Soft warning only: no hard block,
             // per the plan's "soft warnings, never hard locks".
             if let Some(sel) = selection.token
-                && let Some((view, t)) =
-                    tokens.iter().find(|(v, _)| v.id == sel)
+                && let Some((view, t)) = tokens.iter().find(|(v, _)| v.id == sel)
             {
                 let from = crate::mirror::world_to_cell(t.translation);
-                let ft = blackletter_table::grid::grid_distance(
-                    cfg.diagonals,
-                    from,
-                    cell,
-                );
+                let ft = blackletter_table::grid::grid_distance(cfg.diagonals, from, cell);
                 let blocked = !blackletter_table::grid::line_of_sight(
                     // Walls block sight; cells outside the map are
                     // transparent (same convention as the
@@ -258,7 +271,12 @@ pub fn readout_pill(
                     from,
                     cell,
                 );
-                let txt = format!(" \u{b7} {} {} ft{}", view.label, ft, if blocked { " (no LoS)" } else { "" });
+                let txt = format!(
+                    " \u{b7} {} {} ft{}",
+                    view.label,
+                    ft,
+                    if blocked { " (no LoS)" } else { "" }
+                );
                 label.push_str(&txt);
                 if blocked {
                     sections.push((txt, true));
@@ -269,16 +287,11 @@ pub fn readout_pill(
             // board marks where it began).
             if let Some((id, start)) = selection.turn_start
                 && selection.token == Some(id)
-                && let Some((_, t)) =
-                    tokens.iter().find(|(v, _)| v.id == id)
+                && let Some((_, t)) = tokens.iter().find(|(v, _)| v.id == id)
             {
                 let now = crate::mirror::world_to_cell(t.translation);
                 if now != start {
-                    let ft = blackletter_table::grid::grid_distance(
-                        cfg.diagonals,
-                        start,
-                        now,
-                    );
+                    let ft = blackletter_table::grid::grid_distance(cfg.diagonals, start, now);
                     label.push_str(&format!(" \u{b7} turn {} ft", ft));
                 }
             }

@@ -70,7 +70,8 @@ pub fn normalize_duration(s: &str) -> Option<DurationNorm> {
     let (n, unit) = rest.split_once(' ')?;
     let n: u32 = n.parse().ok()?;
     let per = unit_rounds(unit)?;
-    n.checked_mul(per).map(|rounds| DurationNorm::Timed { rounds, up_to })
+    n.checked_mul(per)
+        .map(|rounds| DurationNorm::Timed { rounds, up_to })
 }
 
 #[cfg(test)]
@@ -81,25 +82,121 @@ mod tests {
     fn every_srd_duration_normalizes() {
         // The full set enumerated from the vendored corpus 2026-12-21.
         let cases = [
-            ("1 hour", DurationNorm::Timed { rounds: 600, up_to: false }),
-            ("1 minute", DurationNorm::Timed { rounds: 10, up_to: false }),
-            ("1 round", DurationNorm::Timed { rounds: 1, up_to: false }),
-            ("10 days", DurationNorm::Timed { rounds: 144_000, up_to: false }),
-            ("10 minutes", DurationNorm::Timed { rounds: 100, up_to: false }),
-            ("24 hours", DurationNorm::Timed { rounds: 14_400, up_to: false }),
-            ("30 days", DurationNorm::Timed { rounds: 432_000, up_to: false }),
-            ("7 days", DurationNorm::Timed { rounds: 100_800, up_to: false }),
-            ("8 hours", DurationNorm::Timed { rounds: 4_800, up_to: false }),
+            (
+                "1 hour",
+                DurationNorm::Timed {
+                    rounds: 600,
+                    up_to: false,
+                },
+            ),
+            (
+                "1 minute",
+                DurationNorm::Timed {
+                    rounds: 10,
+                    up_to: false,
+                },
+            ),
+            (
+                "1 round",
+                DurationNorm::Timed {
+                    rounds: 1,
+                    up_to: false,
+                },
+            ),
+            (
+                "10 days",
+                DurationNorm::Timed {
+                    rounds: 144_000,
+                    up_to: false,
+                },
+            ),
+            (
+                "10 minutes",
+                DurationNorm::Timed {
+                    rounds: 100,
+                    up_to: false,
+                },
+            ),
+            (
+                "24 hours",
+                DurationNorm::Timed {
+                    rounds: 14_400,
+                    up_to: false,
+                },
+            ),
+            (
+                "30 days",
+                DurationNorm::Timed {
+                    rounds: 432_000,
+                    up_to: false,
+                },
+            ),
+            (
+                "7 days",
+                DurationNorm::Timed {
+                    rounds: 100_800,
+                    up_to: false,
+                },
+            ),
+            (
+                "8 hours",
+                DurationNorm::Timed {
+                    rounds: 4_800,
+                    up_to: false,
+                },
+            ),
             ("Instantaneous", DurationNorm::Instantaneous),
             ("Special", DurationNorm::Special),
             ("Until dispelled", DurationNorm::UntilDispelled),
-            ("Up to 1 hour", DurationNorm::Timed { rounds: 600, up_to: true }),
-            ("Up to 1 minute", DurationNorm::Timed { rounds: 10, up_to: true }),
-            ("Up to 1 round", DurationNorm::Timed { rounds: 1, up_to: true }),
-            ("Up to 10 minutes", DurationNorm::Timed { rounds: 100, up_to: true }),
-            ("Up to 2 hours", DurationNorm::Timed { rounds: 1_200, up_to: true }),
-            ("Up to 24 hours", DurationNorm::Timed { rounds: 14_400, up_to: true }),
-            ("Up to 8 hours", DurationNorm::Timed { rounds: 4_800, up_to: true }),
+            (
+                "Up to 1 hour",
+                DurationNorm::Timed {
+                    rounds: 600,
+                    up_to: true,
+                },
+            ),
+            (
+                "Up to 1 minute",
+                DurationNorm::Timed {
+                    rounds: 10,
+                    up_to: true,
+                },
+            ),
+            (
+                "Up to 1 round",
+                DurationNorm::Timed {
+                    rounds: 1,
+                    up_to: true,
+                },
+            ),
+            (
+                "Up to 10 minutes",
+                DurationNorm::Timed {
+                    rounds: 100,
+                    up_to: true,
+                },
+            ),
+            (
+                "Up to 2 hours",
+                DurationNorm::Timed {
+                    rounds: 1_200,
+                    up_to: true,
+                },
+            ),
+            (
+                "Up to 24 hours",
+                DurationNorm::Timed {
+                    rounds: 14_400,
+                    up_to: true,
+                },
+            ),
+            (
+                "Up to 8 hours",
+                DurationNorm::Timed {
+                    rounds: 4_800,
+                    up_to: true,
+                },
+            ),
         ];
         for (src, want) in cases {
             assert_eq!(normalize_duration(src), Some(want), "{src}");

@@ -66,7 +66,12 @@ impl SdfBaker {
             width,
             height,
             field: vec![DEFAULT_CLAMP; (width * height) as usize],
-            dirty: Some(Rect { x0: 0, y0: 0, x1: width, y1: height }),
+            dirty: Some(Rect {
+                x0: 0,
+                y0: 0,
+                x1: width,
+                y1: height,
+            }),
             clamp: DEFAULT_CLAMP,
         }
     }
@@ -127,10 +132,7 @@ impl SdfBaker {
     /// `inside(x, y)` classifies a texel center as floor (true =
     /// inside/negative side). Callers typically pass a CSG
     /// `covers()`-style test or a cell-map lookup.
-    pub fn bake_dirty(
-        &mut self,
-        inside: impl Fn(i32, i32) -> bool,
-    ) -> Option<Rect> {
+    pub fn bake_dirty(&mut self, inside: impl Fn(i32, i32) -> bool) -> Option<Rect> {
         let dirty = self.dirty.take()?;
         let grow = self.clamp.ceil() as i32 + DIRTY_GROW_MARGIN;
         let region = Rect {
@@ -166,7 +168,11 @@ impl SdfBaker {
                 let x = region.x0 + xi as i32;
                 for yi in 0..h {
                     let y = region.y0 + yi as i32;
-                    f[yi] = if inside(x, y) == seed { 0.0 } else { clamp * clamp };
+                    f[yi] = if inside(x, y) == seed {
+                        0.0
+                    } else {
+                        clamp * clamp
+                    };
                 }
                 edt_1d(&f, &mut g, &mut v, &mut z, h);
                 for yi in 0..h {
@@ -252,10 +258,18 @@ mod tests {
         b.bake_dirty(half_space(8)).unwrap();
         // Convention: distance to the nearest texel of the opposite
         // class, signed by the sample's own class.
-        assert_eq!(b.sample(7, 4), -1.0, "last inside texel before the boundary");
+        assert_eq!(
+            b.sample(7, 4),
+            -1.0,
+            "last inside texel before the boundary"
+        );
         assert_eq!(b.sample(8, 4), 1.0);
         assert_eq!(b.sample(11, 4), 4.0);
-        assert_eq!(b.sample(4, 4), -4.0, "inside is negative (4 texels from the boundary texel at x=8)");
+        assert_eq!(
+            b.sample(4, 4),
+            -4.0,
+            "inside is negative (4 texels from the boundary texel at x=8)"
+        );
     }
 
     #[test]
@@ -264,7 +278,10 @@ mod tests {
         let mut b = SdfBaker::new(10, 10);
         b.bake_dirty(|x, y| x == 4 && y == 4).unwrap();
         let d = b.sample(5, 5);
-        assert!((d - std::f32::consts::SQRT_2).abs() < 1e-4, "diagonal = sqrt(2), got {d}");
+        assert!(
+            (d - std::f32::consts::SQRT_2).abs() < 1e-4,
+            "diagonal = sqrt(2), got {d}"
+        );
         assert_eq!(b.sample(4, 6), 2.0);
     }
 
@@ -285,7 +302,12 @@ mod tests {
 
         let mut inc = SdfBaker::new(16, 16);
         inc.bake_dirty(|_x, _y| false).unwrap(); // empty baseline
-        inc.mark_dirty(Rect { x0: 2, y0: 2, x1: 6, y1: 6 });
+        inc.mark_dirty(Rect {
+            x0: 2,
+            y0: 2,
+            x1: 6,
+            y1: 6,
+        });
         inc.bake_dirty(inside).unwrap();
         assert_eq!(inc.field(), full.field(), "dirty rebake must be exact");
         assert!(inc.bake_dirty(inside).is_none(), "clean after bake");
@@ -295,6 +317,9 @@ mod tests {
     fn no_dirty_no_work() {
         let mut b = SdfBaker::new(4, 4);
         b.bake_dirty(|_x, _y| true).unwrap();
-        assert!(b.bake_dirty(|_x, _y| true).is_none(), "clean texture bakes nothing");
+        assert!(
+            b.bake_dirty(|_x, _y| true).is_none(),
+            "clean texture bakes nothing"
+        );
     }
 }

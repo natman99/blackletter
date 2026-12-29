@@ -28,7 +28,8 @@ fn cmd(payload: CommandPayload) -> ClientCommand {
     }
 }
 
-type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// One frame off a socket, decoded (with a timeout so a missing
 /// frame fails the test instead of hanging it).
@@ -38,18 +39,31 @@ async fn heard(ws: &mut Ws) -> MessageBody {
         .expect("a frame")
         .unwrap()
         .unwrap();
-    let Message::Text(text) = frame else { panic!("a text frame") };
+    let Message::Text(text) = frame else {
+        panic!("a text frame")
+    };
     let msg: ServerMessage = serde_json::from_str(text.as_str()).unwrap();
     msg.body
 }
 
-async fn connect(addr: SocketAddr, role: ClientRole, token: &str) -> (
+async fn connect(
+    addr: SocketAddr,
+    role: ClientRole,
+    token: &str,
+) -> (
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
     Welcome,
 ) {
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/")).await.unwrap();
-    let hello = ClientMessage::Hello { role, token: Some(token.into()) };
-    ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into())).await.unwrap();
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/"))
+        .await
+        .unwrap();
+    let hello = ClientMessage::Hello {
+        role,
+        token: Some(token.into()),
+    };
+    ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+        .await
+        .unwrap();
     match heard(&mut ws).await {
         MessageBody::Welcome(w) => (ws, w),
         other => panic!("expected Welcome, got {other:?}"),
@@ -100,7 +114,6 @@ async fn a_ws_session_hands_shakes_and_hears_the_table() {
         .await
         .unwrap();
 
-
     let dm_body = heard(&mut dm_ws).await;
     let p_body = heard(&mut p_ws).await;
     // The Applied ack arrives first on both (fan-out order); the
@@ -109,8 +122,18 @@ async fn a_ws_session_hands_shakes_and_hears_the_table() {
     let p_body2 = heard(&mut p_ws).await;
     let dm_all = [dm_body, dm_body2];
     let p_all = [p_body, p_body2];
-    assert!(dm_all.iter().any(|b| matches!(b, MessageBody::Chat { text, .. } if text == "initiative order")), "DM hears: {dm_all:?}");
-    assert!(p_all.iter().any(|b| matches!(b, MessageBody::Chat { text, .. } if text == "initiative order")), "player hears: {p_all:?}");
+    assert!(
+        dm_all
+            .iter()
+            .any(|b| matches!(b, MessageBody::Chat { text, .. } if text == "initiative order")),
+        "DM hears: {dm_all:?}"
+    );
+    assert!(
+        p_all
+            .iter()
+            .any(|b| matches!(b, MessageBody::Chat { text, .. } if text == "initiative order")),
+        "player hears: {p_all:?}"
+    );
 
     // A whisper over the wire, addressed to the player's session:
     // the player hears it; the DM (author) hears their own line.
@@ -127,15 +150,25 @@ async fn a_ws_session_hands_shakes_and_hears_the_table() {
         .unwrap();
     let mut p_saw_whisper = false;
     for _ in 0..2 {
-        if let MessageBody::Chat { whisper: true, text, .. } = heard(&mut p_ws).await {
+        if let MessageBody::Chat {
+            whisper: true,
+            text,
+            ..
+        } = heard(&mut p_ws).await
+        {
             assert_eq!(text, "secret");
             p_saw_whisper = true;
         }
     }
-    assert!(p_saw_whisper, "the whisper reached its recipient over the wire");
+    assert!(
+        p_saw_whisper,
+        "the whisper reached its recipient over the wire"
+    );
 
     // A bad token: refused, not welcomed.
-    let (mut bad_ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/")).await.unwrap();
+    let (mut bad_ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/"))
+        .await
+        .unwrap();
     bad_ws
         .send(Message::Text(
             serde_json::to_string(&ClientMessage::Hello {
@@ -147,7 +180,10 @@ async fn a_ws_session_hands_shakes_and_hears_the_table() {
         ))
         .await
         .unwrap();
-    assert!(matches!(heard(&mut bad_ws).await, MessageBody::Rejected { .. }), "refusal over the wire");
+    assert!(
+        matches!(heard(&mut bad_ws).await, MessageBody::Rejected { .. }),
+        "refusal over the wire"
+    );
 
     // Close the player's socket: the hub prunes (no panic; the DM
     // seat keeps working).
@@ -155,7 +191,9 @@ async fn a_ws_session_hands_shakes_and_hears_the_table() {
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     dm_ws
         .send(Message::Text(
-            serde_json::to_string(&ClientMessage::Command(cmd(CommandPayload::Ping { cell: (5, 5) })))
+            serde_json::to_string(&ClientMessage::Command(cmd(CommandPayload::Ping {
+                cell: (5, 5),
+            })))
             .unwrap()
             .into(),
         ))
@@ -166,11 +204,17 @@ async fn a_ws_session_hands_shakes_and_hears_the_table() {
     // Pinged. The pair IS the liveness proof.
     let mut pinged = false;
     for _ in 0..4 {
-        if matches!(heard(&mut dm_ws).await, MessageBody::Pinged { cell: (5, 5) }) {
+        if matches!(
+            heard(&mut dm_ws).await,
+            MessageBody::Pinged { cell: (5, 5) }
+        ) {
             pinged = true;
         }
     }
-    assert!(pinged, "the hub survived the disconnect (ack+pinged pair arrived)");
+    assert!(
+        pinged,
+        "the hub survived the disconnect (ack+pinged pair arrived)"
+    );
 
     // Clean shutdown: close the client sockets so the pumps exit
     // (their goodbye guards fire), let the hub process them, then

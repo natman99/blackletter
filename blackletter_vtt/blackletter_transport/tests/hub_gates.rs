@@ -5,8 +5,8 @@
 //! refusal, dedup acks, whispers routed by session, custom frames
 //! through the handler seam, and dead-channel pruning).
 
-use std::sync::mpsc;
 use std::sync::Arc;
+use std::sync::mpsc;
 
 use blackletter_protocol::commands::{ClientCommand, ClientRole, CommandPayload};
 use blackletter_protocol::ids::{EncounterId, OpId, TokenId};
@@ -54,9 +54,17 @@ fn seeded_hub(tag: &str, auth: Arc<dyn AuthHook>) -> hub::HubHandle {
     handle
 }
 
-fn hello(handle: &hub::HubHandle, role: ClientRole, token: Option<String>) -> (Welcome, mpsc::Receiver<ServerMessage>) {
+fn hello(
+    handle: &hub::HubHandle,
+    role: ClientRole,
+    token: Option<String>,
+) -> (Welcome, mpsc::Receiver<ServerMessage>) {
     let (out_tx, out_rx) = mpsc::channel::<ServerMessage>();
-    handle.send(HubIn::Hello { claimed: role, token, out: out_tx });
+    handle.send(HubIn::Hello {
+        claimed: role,
+        token,
+        out: out_tx,
+    });
     let first = out_rx.recv().expect("a first frame");
     match first.body {
         MessageBody::Welcome(w) => (w, out_rx),
@@ -91,43 +99,71 @@ fn cmd(payload: CommandPayload) -> ClientCommand {
 
 #[test]
 fn auth_refuses_without_a_token_and_opens_seats_with_one() {
-    let handle = seeded_hub("auth", Arc::new(SharedSecret {
-        dm_token: Some("dm-open-sesame".into()),
-        player_token: Some("table-invite".into()),
-    }));
+    let handle = seeded_hub(
+        "auth",
+        Arc::new(SharedSecret {
+            dm_token: Some("dm-open-sesame".into()),
+            player_token: Some("table-invite".into()),
+        }),
+    );
 
     // No token: a Rejected frame, no session.
     let (out_tx, out_rx) = mpsc::channel::<ServerMessage>();
-    handle.send(HubIn::Hello { claimed: ClientRole::Dm, token: None, out: out_tx });
+    handle.send(HubIn::Hello {
+        claimed: ClientRole::Dm,
+        token: None,
+        out: out_tx,
+    });
     let first = out_rx.recv().unwrap();
-    assert!(matches!(first.body, MessageBody::Rejected { .. }), "refusal on the wire");
+    assert!(
+        matches!(first.body, MessageBody::Rejected { .. }),
+        "refusal on the wire"
+    );
 
     // The DM token opens the DM seat; the Welcome names the session.
     let (welcome, _rx) = hello(&handle, ClientRole::Dm, Some("dm-open-sesame".into()));
     // A claimed role is not trusted: the hook's answer is what the
     // hub stores (the Welcome's projection proves the seat: the DM
     // sees everything the world holds).
-    assert_eq!(welcome.session.to_string().len(), 36, "the hub mints the session id");
+    assert_eq!(
+        welcome.session.to_string().len(),
+        36,
+        "the hub mints the session id"
+    );
 }
 
 #[test]
 fn commands_fan_out_projected_per_viewer() {
-    let handle = seeded_hub("fanout", Arc::new(SharedSecret {
-        dm_token: Some("dm".into()),
-        player_token: Some("p".into()),
-    }));
+    let handle = seeded_hub(
+        "fanout",
+        Arc::new(SharedSecret {
+            dm_token: Some("dm".into()),
+            player_token: Some("p".into()),
+        }),
+    );
     let (dm_welcome, dm_rx) = hello(&handle, ClientRole::Dm, Some("dm".into()));
-    let (_p_welcome, p_rx) = hello(&handle, ClientRole::Player { token: None }, Some("p".into()));
+    let (_p_welcome, p_rx) = hello(
+        &handle,
+        ClientRole::Player { token: None },
+        Some("p".into()),
+    );
 
     // The DM says something publicly: both seats receive the Chat.
     handle.send(HubIn::Command {
         session: dm_welcome.session,
-        cmd: cmd(CommandPayload::Say { text: "roll initiative".into(), whisper_to: vec![] }),
+        cmd: cmd(CommandPayload::Say {
+            text: "roll initiative".into(),
+            whisper_to: vec![],
+        }),
     });
     let dm_got = drain(&dm_rx);
     let p_got = drain(&p_rx);
-    assert!(dm_got.iter().any(|b| matches!(b, MessageBody::Chat { text, whisper: false, .. } if text == "roll initiative")));
-    assert!(p_got.iter().any(|b| matches!(b, MessageBody::Chat { text, whisper: false, .. } if text == "roll initiative")));
+    assert!(dm_got.iter().any(
+        |b| matches!(b, MessageBody::Chat { text, whisper: false, .. } if text == "roll initiative")
+    ));
+    assert!(p_got.iter().any(
+        |b| matches!(b, MessageBody::Chat { text, whisper: false, .. } if text == "roll initiative")
+    ));
 
     // A whisper to the player: the player's seat gets the Chat line;
     // the DM (author) sees it too; a third seat would get nothing
@@ -142,23 +178,62 @@ fn commands_fan_out_projected_per_viewer() {
     let p_got2 = drain(&p_rx);
     assert!(p_got2.iter().any(|b| matches!(b, MessageBody::Chat { whisper: true, text, .. } if text == "the goblin flanks you")));
     let dm_got2 = drain(&dm_rx);
-    assert!(dm_got2.iter().any(|b| matches!(b, MessageBody::Chat { whisper: true, .. })));
+    assert!(
+        dm_got2
+            .iter()
+            .any(|b| matches!(b, MessageBody::Chat { whisper: true, .. }))
+    );
 }
 
 #[test]
 fn a_replayed_op_id_acks_duplicate_without_double_applying() {
-    let handle = seeded_hub("dedup", Arc::new(SharedSecret {
-        dm_token: Some("dm".into()),
-        player_token: None,
-    }));
+    let handle = seeded_hub(
+        "dedup",
+        Arc::new(SharedSecret {
+            dm_token: Some("dm".into()),
+            player_token: None,
+        }),
+    );
     let (dm, dm_rx) = hello(&handle, ClientRole::Dm, Some("dm".into()));
     let c = cmd(CommandPayload::Ping { cell: (1, 2) });
-    handle.send(HubIn::Command { session: dm.session, cmd: c.clone() });
-    handle.send(HubIn::Command { session: dm.session, cmd: c.clone() });
+    handle.send(HubIn::Command {
+        session: dm.session,
+        cmd: c.clone(),
+    });
+    handle.send(HubIn::Command {
+        session: dm.session,
+        cmd: c.clone(),
+    });
     let bodies = drain(&dm_rx);
-    let dups = bodies.iter().filter(|b| matches!(b, MessageBody::Applied { duplicate: true, .. })).count();
-    let fresh = bodies.iter().filter(|b| matches!(b, MessageBody::Applied { duplicate: false, .. })).count();
-    assert_eq!((fresh, dups), (1, 1), "one apply, one duplicate ack: {bodies:?}");
+    let dups = bodies
+        .iter()
+        .filter(|b| {
+            matches!(
+                b,
+                MessageBody::Applied {
+                    duplicate: true,
+                    ..
+                }
+            )
+        })
+        .count();
+    let fresh = bodies
+        .iter()
+        .filter(|b| {
+            matches!(
+                b,
+                MessageBody::Applied {
+                    duplicate: false,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(
+        (fresh, dups),
+        (1, 1),
+        "one apply, one duplicate ack: {bodies:?}"
+    );
 }
 
 #[test]
@@ -174,7 +249,10 @@ fn unknown_custom_kinds_are_refused_and_registered_kinds_route() {
             kind: &str,
             payload: &serde_json::Value,
         ) -> Result<Vec<MessageBody>, String> {
-            Ok(vec![MessageBody::Custom { kind: kind.into(), payload: payload.clone() }])
+            Ok(vec![MessageBody::Custom {
+                kind: kind.into(),
+                payload: payload.clone(),
+            }])
         }
     }
 
@@ -185,43 +263,95 @@ fn unknown_custom_kinds_are_refused_and_registered_kinds_route() {
     let log = blackletter_wal::open(&path).unwrap();
     let h = hub::Hub::new(
         log,
-        Arc::new(SharedSecret { dm_token: Some("dm".into()), player_token: Some("p".into()) }),
+        Arc::new(SharedSecret {
+            dm_token: Some("dm".into()),
+            player_token: Some("p".into()),
+        }),
         vec![Arc::new(NoteHandler)],
         None,
     );
     let (handle, _rx) = hub::spawn_seeded(h);
     let (dm, dm_rx) = hello(&handle, ClientRole::Dm, Some("dm".into()));
 
-    handle.send(HubIn::Custom { session: dm.session, kind: "nope".into(), payload: serde_json::json!({}) });
-    handle.send(HubIn::Custom { session: dm.session, kind: "test:echo".into(), payload: serde_json::json!({"hi": 1}) });
+    handle.send(HubIn::Custom {
+        session: dm.session,
+        kind: "nope".into(),
+        payload: serde_json::json!({}),
+    });
+    handle.send(HubIn::Custom {
+        session: dm.session,
+        kind: "test:echo".into(),
+        payload: serde_json::json!({"hi": 1}),
+    });
 
     let bodies = drain(&dm_rx);
-    assert!(bodies.iter().any(|b| matches!(b, MessageBody::Rejected { reason, .. } if reason.contains("nope"))), "unknown kind refused: {bodies:?}");
-    assert!(bodies.iter().any(|b| matches!(b, MessageBody::Custom { kind, .. } if kind == "test:echo")), "registered kind fanned: {bodies:?}");
+    assert!(
+        bodies
+            .iter()
+            .any(|b| matches!(b, MessageBody::Rejected { reason, .. } if reason.contains("nope"))),
+        "unknown kind refused: {bodies:?}"
+    );
+    assert!(
+        bodies
+            .iter()
+            .any(|b| matches!(b, MessageBody::Custom { kind, .. } if kind == "test:echo")),
+        "registered kind fanned: {bodies:?}"
+    );
 }
 
 #[test]
 fn a_dead_channel_prunes_its_session() {
-    let handle = seeded_hub("prune", Arc::new(SharedSecret {
-        dm_token: Some("dm".into()),
-        player_token: Some("p".into()),
-    }));
+    let handle = seeded_hub(
+        "prune",
+        Arc::new(SharedSecret {
+            dm_token: Some("dm".into()),
+            player_token: Some("p".into()),
+        }),
+    );
     let (dm, dm_rx) = hello(&handle, ClientRole::Dm, Some("dm".into()));
     // A player seat whose receiver we drop (socket closed, no
     // Goodbye): the hub's send fails and prunes — self-healing.
-    let (p_welcome, p_rx) = hello(&handle, ClientRole::Player { token: None }, Some("p".into()));
+    let (p_welcome, p_rx) = hello(
+        &handle,
+        ClientRole::Player { token: None },
+        Some("p".into()),
+    );
     drop(p_rx);
     // Fan something out (touches the dead channel, prunes it)...
-    handle.send(HubIn::Command { session: dm.session, cmd: cmd(CommandPayload::Ping { cell: (0, 0) }) });
+    handle.send(HubIn::Command {
+        session: dm.session,
+        cmd: cmd(CommandPayload::Ping { cell: (0, 0) }),
+    });
     let after_prune = drain(&dm_rx);
-    assert!(after_prune.iter().any(|b| matches!(b, MessageBody::Pinged { cell: (0, 0) })), "the fan-out that pruned landed: {after_prune:?}");
+    assert!(
+        after_prune
+            .iter()
+            .any(|b| matches!(b, MessageBody::Pinged { cell: (0, 0) })),
+        "the fan-out that pruned landed: {after_prune:?}"
+    );
     // ...then the pruned session's commands are ignored (no panic,
     // no re-registration).
-    handle.send(HubIn::Command { session: p_welcome.session, cmd: cmd(CommandPayload::Ping { cell: (1, 1) }) });
+    handle.send(HubIn::Command {
+        session: p_welcome.session,
+        cmd: cmd(CommandPayload::Ping { cell: (1, 1) }),
+    });
     let ignored = drain(&dm_rx);
-    assert!(!ignored.iter().any(|b| matches!(b, MessageBody::Pinged { cell: (1, 1) })), "the pruned session's command was ignored: {ignored:?}");
+    assert!(
+        !ignored
+            .iter()
+            .any(|b| matches!(b, MessageBody::Pinged { cell: (1, 1) })),
+        "the pruned session's command was ignored: {ignored:?}"
+    );
     // The DM seat still works: the hub is alive after pruning.
-    handle.send(HubIn::Command { session: dm.session, cmd: cmd(CommandPayload::Ping { cell: (2, 2) }) });
+    handle.send(HubIn::Command {
+        session: dm.session,
+        cmd: cmd(CommandPayload::Ping { cell: (2, 2) }),
+    });
     let alive = drain(&dm_rx);
-    assert!(alive.iter().any(|b| matches!(b, MessageBody::Pinged { cell: (2, 2) })), "the hub survived the prune: {alive:?}");
+    assert!(
+        alive
+            .iter()
+            .any(|b| matches!(b, MessageBody::Pinged { cell: (2, 2) })),
+        "the hub survived the prune: {alive:?}"
+    );
 }

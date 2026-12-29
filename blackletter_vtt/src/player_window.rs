@@ -111,7 +111,10 @@ pub fn tray_button(p: &Palette) -> impl Bundle {
         PlayerWindowButton,
         children![(
             Text::new("player window"),
-            TextFont { font_size: FontSize::Px(11.0), ..default() },
+            TextFont {
+                font_size: FontSize::Px(11.0),
+                ..default()
+            },
             TextColor(chrome::col(p.text_dim)),
         )],
     )

@@ -24,7 +24,7 @@ pub mod view;
 
 pub use commands::{ClientCommand, CommandPayload};
 pub use deltas::SheetDelta;
-pub use ids::{EncounterId, EffectLinkId, OpId, SessionId, TokenId, ZoneId};
+pub use ids::{EffectLinkId, EncounterId, OpId, SessionId, TokenId, ZoneId};
 pub use messages::{ServerMessage, Welcome};
 pub use rolls::{RollCard, RollMethod, RollSpec};
 pub use view::{HpView, SlotView};

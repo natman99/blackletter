@@ -91,8 +91,16 @@ pub fn parse(text: &str) -> Result<DonjonMap, MapError> {
     let b_up = doc.bit("stair_up");
     let b_down = doc.bit("stair_down");
 
-    let open = b_room | b_corridor | b_door | b_locked | b_secret | b_portcullis | b_arch
-        | b_aperture | b_up | b_down;
+    let open = b_room
+        | b_corridor
+        | b_door
+        | b_locked
+        | b_secret
+        | b_portcullis
+        | b_arch
+        | b_aperture
+        | b_up
+        | b_down;
 
     let mut cells = std::collections::HashMap::new();
     let mut portals = Vec::new();
@@ -143,7 +151,12 @@ pub fn parse(text: &str) -> Result<DonjonMap, MapError> {
         }
     }
 
-    Ok(DonjonMap { cells, portals, cells_x: cols, cells_y: rows })
+    Ok(DonjonMap {
+        cells,
+        portals,
+        cells_x: cols,
+        cells_y: rows,
+    })
 }
 
 #[cfg(test)]

@@ -21,11 +21,9 @@
 //! spoiler-free by construction; the DM's scrim keeps the map
 //! readable underneath.
 
-use bevy::asset::{embedded_path, Asset, AssetPath, RenderAssetUsages};
+use bevy::asset::{Asset, AssetPath, RenderAssetUsages, embedded_path};
 use bevy::prelude::*;
-use bevy::render::render_resource::{
-    AsBindGroup, Extent3d, TextureDimension, TextureFormat,
-};
+use bevy::render::render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat};
 use bevy::shader::ShaderRef;
 use bevy::sprite_render::{AlphaMode2d, Material2d};
 
@@ -67,7 +65,12 @@ impl FogState {
     pub fn all_fogged(size: i32, origin: Pos) -> Self {
         let size = size.max(1) as u32;
         let n = (size * size) as usize;
-        Self { fogged: vec![true; n], sight: vec![false; n], size, origin }
+        Self {
+            fogged: vec![true; n],
+            sight: vec![false; n],
+            size,
+            origin,
+        }
     }
 
     #[must_use]
@@ -132,7 +135,9 @@ pub struct FogMaterial {
 
 impl Material2d for FogMaterial {
     fn fragment_shader() -> ShaderRef {
-        AssetPath::from_path_buf(embedded_path!("fog.wesl")).with_source("embedded").into()
+        AssetPath::from_path_buf(embedded_path!("fog.wesl"))
+            .with_source("embedded")
+            .into()
     }
 
     fn alpha_mode(&self) -> AlphaMode2d {
@@ -167,7 +172,9 @@ pub struct FogDmMaterial {
 
 impl Material2d for FogDmMaterial {
     fn fragment_shader() -> ShaderRef {
-        AssetPath::from_path_buf(embedded_path!("fog_dm.wesl")).with_source("embedded").into()
+        AssetPath::from_path_buf(embedded_path!("fog_dm.wesl"))
+            .with_source("embedded")
+            .into()
     }
 
     fn alpha_mode(&self) -> AlphaMode2d {
@@ -185,7 +192,11 @@ pub fn register_fog_shader(app: &mut bevy::app::App) {
 #[must_use]
 pub fn fog_image(state: &FogState) -> Image {
     Image::new(
-        Extent3d { width: state.size, height: state.size, depth_or_array_layers: 1 },
+        Extent3d {
+            width: state.size,
+            height: state.size,
+            depth_or_array_layers: 1,
+        },
         TextureDimension::D2,
         fog_texel_data(state),
         TextureFormat::R8Unorm,
@@ -362,13 +373,18 @@ mod tests {
     fn circular_reveal_and_fog_queries() {
         let mut s = FogState::new_all_fogged();
         assert!(s.is_fogged(Pos(0, 0)));
-        assert!(s.is_fogged(Pos(99, 99)), // off-map reads as fogged
-            "outside the map is fog");
+        assert!(
+            s.is_fogged(Pos(99, 99)), // off-map reads as fogged
+            "outside the map is fog"
+        );
         s.reveal(Pos(0, 0), 2);
         assert!(!s.is_fogged(Pos(0, 0)));
         assert!(!s.is_fogged(Pos(2, 0)));
         assert!(!s.is_fogged(Pos(1, 1)), "diagonal within radius clears");
-        assert!(s.is_fogged(Pos(2, 2)), "circular: corner outside radius stays fogged");
+        assert!(
+            s.is_fogged(Pos(2, 2)),
+            "circular: corner outside radius stays fogged"
+        );
     }
 
     #[test]
@@ -378,7 +394,10 @@ mod tests {
         let i = s.idx(Pos(0, 0)).unwrap();
         assert!(!s.fogged[i] && s.sight[i]);
         s.set_sight(false);
-        assert!(!s.fogged[i] && !s.sight[i], "explored survives the sight toggle");
+        assert!(
+            !s.fogged[i] && !s.sight[i],
+            "explored survives the sight toggle"
+        );
     }
 
     #[test]

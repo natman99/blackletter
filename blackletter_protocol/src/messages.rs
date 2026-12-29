@@ -274,7 +274,10 @@ mod tests {
             seq: 41,
             projection: PlayerProjection::default(),
         };
-        let msg = ServerMessage { seq: 42, body: MessageBody::Welcome(w) };
+        let msg = ServerMessage {
+            seq: 42,
+            body: MessageBody::Welcome(w),
+        };
         let wire = serde_json::to_string(&msg).unwrap();
         let back: ServerMessage = serde_json::from_str(&wire).unwrap();
         assert_eq!(back, msg);

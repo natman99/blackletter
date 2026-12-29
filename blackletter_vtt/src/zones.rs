@@ -74,12 +74,14 @@ impl ZoneState {
         let size = self.size_ft();
         match self.brush {
             ZoneBrush::Off => None,
-            ZoneBrush::Circle => {
-                Some(ZoneShape::Circle { center: (cell.0, cell.1), radius_ft: size })
-            }
-            ZoneBrush::Square => {
-                Some(ZoneShape::Square { center: (cell.0, cell.1), side_ft: size })
-            }
+            ZoneBrush::Circle => Some(ZoneShape::Circle {
+                center: (cell.0, cell.1),
+                radius_ft: size,
+            }),
+            ZoneBrush::Square => Some(ZoneShape::Square {
+                center: (cell.0, cell.1),
+                side_ft: size,
+            }),
         }
     }
 }
@@ -150,7 +152,9 @@ pub fn draw_zone_ghost(
         commands.entity(e).despawn();
     }
     let Some(cell) = preview.hover else { return };
-    let Some(shape) = zones.shape_at(cell) else { return };
+    let Some(shape) = zones.shape_at(cell) else {
+        return;
+    };
     let pos = crate::mirror::cell_to_world(cell);
     // Shared theme materials (the same handles live zones use): the
     // ghost reads as the placement's real colors, and a theme swap
@@ -168,15 +172,35 @@ pub fn draw_zone_ghost(
         ZoneShape::Circle { radius_ft, .. } => {
             let d = f32::from(radius_ft) * 2.0 / 5.0 * CELL_PX;
             let circle = meshes.add(Circle { radius: 1.0 });
-            spawn(circle.clone(), zone_mats.casing.clone(), Vec3::splat(d + 2.0), 1.9);
-            spawn(circle.clone(), zone_mats.stroke.clone(), Vec3::splat(d), 2.0);
+            spawn(
+                circle.clone(),
+                zone_mats.casing.clone(),
+                Vec3::splat(d + 2.0),
+                1.9,
+            );
+            spawn(
+                circle.clone(),
+                zone_mats.stroke.clone(),
+                Vec3::splat(d),
+                2.0,
+            );
             spawn(circle, zone_mats.fill.clone(), Vec3::splat(d), 2.1);
         }
         ZoneShape::Square { side_ft, .. } => {
             let s = f32::from(side_ft) / 5.0 * CELL_PX;
             let square = meshes.add(Rectangle::new(1.0, 1.0));
-            spawn(square.clone(), zone_mats.casing.clone(), Vec3::splat(s + 2.0), 1.9);
-            spawn(square.clone(), zone_mats.stroke.clone(), Vec3::splat(s), 2.0);
+            spawn(
+                square.clone(),
+                zone_mats.casing.clone(),
+                Vec3::splat(s + 2.0),
+                1.9,
+            );
+            spawn(
+                square.clone(),
+                zone_mats.stroke.clone(),
+                Vec3::splat(s),
+                2.0,
+            );
             spawn(square, zone_mats.fill.clone(), Vec3::splat(s), 2.1);
         }
         ZoneShape::Rect { .. } => {}
@@ -206,7 +230,7 @@ pub fn try_place_zone(
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
-                        tx_id: None,
+            tx_id: None,
             payload: CommandPayload::PlaceZone {
                 encounter: table.encounter,
                 zone: ZoneId::new_v4(),
@@ -243,7 +267,7 @@ pub fn concentration_keys(
                     op_id: OpId::new_v4(),
                     expected_build_revision: None,
                     expected_combat_revision: None,
-                                        tx_id: None,
+                    tx_id: None,
                     payload: CommandPayload::ApplySheetDelta {
                         token: caster,
                         delta: blackletter_protocol::deltas::SheetDelta::BreakConcentration,
@@ -260,8 +284,10 @@ pub fn concentration_keys(
                 op_id: OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
-                                tx_id: None,
-                payload: CommandPayload::EncounterTurn { encounter: table.encounter },
+                tx_id: None,
+                payload: CommandPayload::EncounterTurn {
+                    encounter: table.encounter,
+                },
             },
         ));
     }
@@ -333,14 +359,16 @@ pub fn end_zone_key(
         return;
     }
     let Some(cell) = preview.hover else { return };
-    let Some(zone) = mirror.zones_at(cell).last().copied() else { return };
+    let Some(zone) = mirror.zones_at(cell).last().copied() else {
+        return;
+    };
     session.send(crate::session::SessionIn::Command(
         session.dm_session,
         ClientCommand {
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
-                        tx_id: None,
+            tx_id: None,
             payload: CommandPayload::EndZone { zone },
         },
     ));
@@ -354,7 +382,11 @@ mod tests {
     fn brush_cycles_and_ladder_steps() {
         let mut z = ZoneState::default();
         assert_eq!(z.brush, ZoneBrush::Off);
-        assert_eq!(z.size_ft(), 20, "default ladder rung: Spike Growth's 20-ft radius");
+        assert_eq!(
+            z.size_ft(),
+            20,
+            "default ladder rung: Spike Growth's 20-ft radius"
+        );
         assert_eq!(z.spell_slug, "spike-growth");
         z.size_idx = 0;
         assert_eq!(z.size_ft(), 5);
@@ -370,12 +402,18 @@ mod tests {
         z.size_idx = 2;
         assert_eq!(
             z.shape_at(Pos(1, 2)),
-            Some(ZoneShape::Circle { center: (1, 2), radius_ft: 20 })
+            Some(ZoneShape::Circle {
+                center: (1, 2),
+                radius_ft: 20
+            })
         );
         z.brush = ZoneBrush::Square;
         assert_eq!(
             z.shape_at(Pos(1, 2)),
-            Some(ZoneShape::Square { center: (1, 2), side_ft: 20 })
+            Some(ZoneShape::Square {
+                center: (1, 2),
+                side_ft: 20
+            })
         );
     }
 }

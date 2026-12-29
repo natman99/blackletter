@@ -138,7 +138,12 @@ mod tests {
         // by serializing a real room and deleting the new key, so the
         // fixture can't drift from glam's serde shape.
         use crate::model::{FloorId, Room, RoomId};
-        let room = Room::new(RoomId(3), FloorId(0), glam::IVec2::new(1, 0), Some(RoomId(0)));
+        let room = Room::new(
+            RoomId(3),
+            FloorId(0),
+            glam::IVec2::new(1, 0),
+            Some(RoomId(0)),
+        );
         let mut json = serde_json::to_value(&room).expect("room serializes");
         let obj = json.as_object_mut().expect("room is an object");
         obj.remove("tactical_link");

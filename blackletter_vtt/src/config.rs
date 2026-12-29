@@ -84,9 +84,7 @@ impl TableConfig {
         let path = std::env::var("BLACKLETTER_CONFIG")
             .map(std::path::PathBuf::from)
             .ok()
-            .or_else(|| {
-                discover_map().and_then(|m| m.parent().map(|d| d.join("config.toml")))
-            })
+            .or_else(|| discover_map().and_then(|m| m.parent().map(|d| d.join("config.toml"))))
             .or_else(|| {
                 ["scratch/vtt-local", "test-assets"]
                     .iter()
@@ -115,11 +113,16 @@ impl TableConfig {
         if let Some(d) = file.table.diagonals {
             match parse_diagonals(&d) {
                 Some(m) => cfg.diagonals = m,
-                None => warn!("config diagonals {d:?}: expected 5-5-5 | 5-10-5 | euclidean — keeping default"),
+                None => warn!(
+                    "config diagonals {d:?}: expected 5-5-5 | 5-10-5 | euclidean — keeping default"
+                ),
             }
         }
         if let Some(t) = file.table.theme {
-            if matches!(t.as_str(), "charcoal_gold" | "vellum_light" | "high_contrast") {
+            if matches!(
+                t.as_str(),
+                "charcoal_gold" | "vellum_light" | "high_contrast"
+            ) {
                 cfg.theme = t;
             } else {
                 warn!("config theme {t:?}: unknown palette — keeping charcoal_gold");
@@ -166,12 +169,13 @@ mod tests {
 
     #[test]
     fn pack_dirs_parse_in_order() {
-        let c: FileShape = toml::from_str(
-            "[table]\npacks = [\"/srv/system-pack\", \"corpus\"]\n",
-        )
-        .unwrap();
+        let c: FileShape =
+            toml::from_str("[table]\npacks = [\"/srv/system-pack\", \"corpus\"]\n").unwrap();
         assert_eq!(c.table.packs.len(), 2);
-        assert_eq!(c.table.packs[0], std::path::PathBuf::from("/srv/system-pack"));
+        assert_eq!(
+            c.table.packs[0],
+            std::path::PathBuf::from("/srv/system-pack")
+        );
         assert_eq!(c.table.packs[1], std::path::PathBuf::from("corpus"));
     }
 
@@ -179,7 +183,10 @@ mod tests {
     fn dmg_spelling_selects_five_ten_five() {
         let c: FileShape =
             toml::from_str("[table]\ndiagonals = \"5-10-5\"\ntheme = \"vellum_light\"\n").unwrap();
-        assert_eq!(parse_diagonals(c.table.diagonals.as_deref().unwrap()), Some(DiagonalMode::FiveTenFive));
+        assert_eq!(
+            parse_diagonals(c.table.diagonals.as_deref().unwrap()),
+            Some(DiagonalMode::FiveTenFive)
+        );
         assert_eq!(c.table.theme.as_deref(), Some("vellum_light"));
     }
 

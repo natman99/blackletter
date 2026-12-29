@@ -245,8 +245,7 @@ mod tests {
         let loaded: Feature = serde_json::from_value(json).expect("legacy feature loads");
         assert!(loaded.roll_triggers.is_empty());
         // And the tagged form round-trips.
-        let back: Feature =
-            serde_json::from_value(serde_json::to_value(&f).unwrap()).unwrap();
+        let back: Feature = serde_json::from_value(serde_json::to_value(&f).unwrap()).unwrap();
         assert_eq!(back, f);
     }
 

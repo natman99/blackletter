@@ -259,9 +259,7 @@ impl Character {
             feat: None,
             superseded_features: {
                 let mut all = carried;
-                all.retain(|f| {
-                    !superseded_by_this_level.iter().any(|n| n.name == f.name)
-                });
+                all.retain(|f| !superseded_by_this_level.iter().any(|n| n.name == f.name));
                 all.extend(superseded_by_this_level);
                 all
             },
@@ -806,7 +804,8 @@ mod tests {
         let mut c = fighter(2);
         // Level-1 grants come from creation (the wizard), not level-up.
         for f in corpus.level_features("fighter", 1) {
-            c.add_feature(Feature { roll_triggers: Vec::new(),
+            c.add_feature(Feature {
+                roll_triggers: Vec::new(),
                 name: f.name.clone(),
                 source: Some(Source::Single("SRD (2014)".into())),
                 effects: Vec::new(),
@@ -866,8 +865,7 @@ mod tests {
         for name in &expected {
             if let Some((base, tier)) = crate::sheet::feature_tier(name)
                 && expected.iter().any(|other| {
-                    crate::sheet::feature_tier(other)
-                        .is_some_and(|(b, t)| b == base && t > tier)
+                    crate::sheet::feature_tier(other).is_some_and(|(b, t)| b == base && t > tier)
                 })
             {
                 continue;

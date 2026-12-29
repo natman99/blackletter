@@ -348,10 +348,10 @@ impl Interface {
         // Scripts see `gold` as a plain gp number; coins of other
         // denominations ride through untouched.
         let mut purse = blackletter_types::sheet::purse::Purse::from_gold(gold);
-        if let Some(p) = scope
-            .get("purse")
-            .and_then(|v| v.clone().try_cast::<blackletter_types::sheet::purse::Purse>())
-        {
+        if let Some(p) = scope.get("purse").and_then(|v| {
+            v.clone()
+                .try_cast::<blackletter_types::sheet::purse::Purse>()
+        }) {
             purse.cp = p.cp;
             purse.sp = p.sp;
             purse.ep = p.ep;

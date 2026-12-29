@@ -121,7 +121,10 @@ fn parse_dd2vtt(v: &serde_json::Value) -> Result<ImportedMap, MapError> {
     // Same y-flip as the uvtt path: dd2vtt pixel y=0 is the image
     // top, world cell y grows upward.
     let to_cell = |x: f64, y: f64| {
-        Pos((x / doc.ppi).floor() as i32, cells_y - 1 - (y / doc.ppi).floor() as i32)
+        Pos(
+            (x / doc.ppi).floor() as i32,
+            cells_y - 1 - (y / doc.ppi).floor() as i32,
+        )
     };
 
     let mut blocked = Vec::new();
@@ -154,7 +157,10 @@ fn parse_dd2vtt(v: &serde_json::Value) -> Result<ImportedMap, MapError> {
     let lights = doc
         .lights
         .iter()
-        .map(|l| LightSource { at: to_cell(l.x, l.y), radius_ft: l.radius_ft })
+        .map(|l| LightSource {
+            at: to_cell(l.x, l.y),
+            radius_ft: l.radius_ft,
+        })
         .collect();
     Ok(ImportedMap {
         image: doc.image,
@@ -248,19 +254,33 @@ fn parse_uvtt(v: &serde_json::Value) -> Result<ImportedMap, MapError> {
         serde_json::from_value(v.clone()).map_err(|e| MapError::Json(e.to_string()))?;
     // uvtt pixel coords are in grid pixels; if gridPixelSize is
     // absent, 1 unit = 1 cell is the community convention.
-    let ppi = if doc.resolution.ppi > 0.0 { doc.resolution.ppi } else { 1.0 };
+    let ppi = if doc.resolution.ppi > 0.0 {
+        doc.resolution.ppi
+    } else {
+        1.0
+    };
     let cells_x = doc.resolution.cells_x.max(1);
     let cells_y = doc.resolution.cells_y.max(1);
     // uvtt pixel y=0 is the TOP of the image (Foundry convention);
     // world cell y grows UPWARD, and the backdrop quad renders the
     // image's top row at the top of the world. Flip y on import or
     // every wall lands mirrored against the art it belongs to.
-    let to_cell =
-        |x: f64, y: f64| Pos((x / ppi).floor() as i32, cells_y - 1 - (y / ppi).floor() as i32);
+    let to_cell = |x: f64, y: f64| {
+        Pos(
+            (x / ppi).floor() as i32,
+            cells_y - 1 - (y / ppi).floor() as i32,
+        )
+    };
 
     let mut blocked = Vec::new();
     for w in &doc.objects.walls {
-        rasterize(to_cell(w.x1, w.y1), to_cell(w.x2, w.y2), cells_x, cells_y, &mut blocked);
+        rasterize(
+            to_cell(w.x1, w.y1),
+            to_cell(w.x2, w.y2),
+            cells_x,
+            cells_y,
+            &mut blocked,
+        );
     }
     // uvtt doors are portals (openable walls): record their
     // endpoints, and do NOT rasterize them into `blocked`. Doors sit
@@ -279,7 +299,10 @@ fn parse_uvtt(v: &serde_json::Value) -> Result<ImportedMap, MapError> {
         .objects
         .lights
         .iter()
-        .map(|l| LightSource { at: to_cell(l.x, l.y), radius_ft: l.radius_ft })
+        .map(|l| LightSource {
+            at: to_cell(l.x, l.y),
+            radius_ft: l.radius_ft,
+        })
         .collect();
     let difficult: Vec<Pos> = doc
         .blackletter
@@ -475,7 +498,7 @@ pub fn to_uvtt(m: &ExportMap) -> String {
 /// `[x1, y1, x2, y2, "door"]`.
 #[must_use]
 pub fn to_dd2vtt(m: &ExportMap) -> String {
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     let fy = |y: f64| flip_y(y, m.cells_y, m.ppi);
     let los: Vec<Vec<[f64; 2]>> = m
         .polylines
@@ -485,7 +508,15 @@ pub fn to_dd2vtt(m: &ExportMap) -> String {
     let portals: Vec<Vec<serde_json::Value>> = m
         .doors
         .iter()
-        .map(|(a, b)| vec![json!(a[0]), json!(fy(a[1])), json!(b[0]), json!(fy(b[1])), json!("door")])
+        .map(|(a, b)| {
+            vec![
+                json!(a[0]),
+                json!(fy(a[1])),
+                json!(b[0]),
+                json!(fy(b[1])),
+                json!("door"),
+            ]
+        })
         .collect();
     let lights: Vec<Value> = m
         .lights
@@ -578,7 +609,10 @@ mod tests {
             }
         }"#;
         let m = parse(doc).unwrap();
-        assert!(m.blocked.contains(&Pos(1, 2)), "top-edge wall blocks the top row");
+        assert!(
+            m.blocked.contains(&Pos(1, 2)),
+            "top-edge wall blocks the top row"
+        );
         assert!(!m.blocked.contains(&Pos(1, 0)));
         // Light at image (25,25) = cell (0,0) of the image = world cell (0, 2).
         assert_eq!(m.lights[0].at, Pos(0, 2));
@@ -610,14 +644,26 @@ mod tests {
         assert_eq!(m.difficult, vec![Pos(1, 2), Pos(2, 2)]);
         let cells = to_cells(&m);
         assert!(cells[&Pos(1, 2)].difficult && cells[&Pos(2, 2)].difficult);
-        assert!(!cells[&Pos(0, 0)].difficult, "non-terrain zones stay out of the grid");
+        assert!(
+            !cells[&Pos(0, 0)].difficult,
+            "non-terrain zones stay out of the grid"
+        );
     }
 
     #[test]
     fn uvtt_export_round_trips() {
-        let walls = vec![vec![[0.0, 0.0], [5.0, 0.0], [5.0, 5.0], [0.0, 5.0], [0.0, 0.0]]];
+        let walls = vec![vec![
+            [0.0, 0.0],
+            [5.0, 0.0],
+            [5.0, 5.0],
+            [0.0, 5.0],
+            [0.0, 0.0],
+        ]];
         let doors = vec![([2.0, 0.0], [3.0, 0.0])];
-        let lights = vec![LightSource { at: Pos(1, 1), radius_ft: 30.0 }];
+        let lights = vec![LightSource {
+            at: Pos(1, 1),
+            radius_ft: 30.0,
+        }];
         let zones = vec![BlZoneOut {
             kind: "difficult_terrain".into(),
             cells: vec![[2, 2], [3, 2]],
@@ -650,7 +696,10 @@ mod tests {
     fn dd2vtt_export_round_trips() {
         let walls = vec![vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0]]];
         let doors = vec![([50.0, 0.0], [50.0, 10.0])];
-        let lights = vec![LightSource { at: Pos(2, 2), radius_ft: 20.0 }];
+        let lights = vec![LightSource {
+            at: Pos(2, 2),
+            radius_ft: 20.0,
+        }];
         let m = ExportMap {
             polylines: &walls,
             doors: &doors,

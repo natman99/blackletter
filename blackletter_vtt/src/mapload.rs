@@ -14,9 +14,9 @@ use std::path::PathBuf;
 
 use bevy::prelude::*;
 
-use blackletter_table::grid::Pos;
-use blackletter_table::grid::Cell as GridCell;
 use blackletter_map::io::{self, ImportedMap};
+use blackletter_table::grid::Cell as GridCell;
+use blackletter_table::grid::Pos;
 
 use crate::fog::FogState;
 use crate::grade;
@@ -140,7 +140,10 @@ pub fn load_map(
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
 ) {
     let Some(path) = discover_map() else {
-        info!("no map file: Tactical Sketch fallback ({} cells)", table_map.cells.len());
+        info!(
+            "no map file: Tactical Sketch fallback ({} cells)",
+            table_map.cells.len()
+        );
         let win = windows.single().ok();
         center_cameras(&mut table_cam, &mut dm_cam, &table_map, win, &mut anchor);
         return;
@@ -161,7 +164,11 @@ pub fn load_map(
     };
     info!(
         "map loaded: {:?} {}x{} cells @ {} px/cell, {} blocked",
-        imported.format, imported.cells_x, imported.cells_y, imported.ppi, imported.blocked.len()
+        imported.format,
+        imported.cells_x,
+        imported.cells_y,
+        imported.ppi,
+        imported.blocked.len()
     );
 
     // Grid: fold the import into cells.

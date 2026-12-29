@@ -66,7 +66,12 @@ pub struct HpTruth {
 /// - DM-authored decoy on a token: every non-DM viewer gets
 ///   `Decoy(decoy_value)` instead of their default.
 #[must_use]
-pub fn hp_policy(viewer: &Viewer, own: bool, truth: HpTruth, decoy: Option<HpTruth>) -> FieldPolicy<HpTruth> {
+pub fn hp_policy(
+    viewer: &Viewer,
+    own: bool,
+    truth: HpTruth,
+    decoy: Option<HpTruth>,
+) -> FieldPolicy<HpTruth> {
     if *viewer == Viewer::Dm {
         return FieldPolicy::Full(truth);
     }
@@ -103,7 +108,9 @@ fn band(t: HpTruth) -> String {
 pub fn render_hp(policy: &FieldPolicy<HpTruth>) -> HpView {
     match policy {
         FieldPolicy::Hidden => HpView::Hidden,
-        FieldPolicy::Approx { label } => HpView::Band { label: label.clone() },
+        FieldPolicy::Approx { label } => HpView::Band {
+            label: label.clone(),
+        },
         FieldPolicy::Decoy(t) | FieldPolicy::Exact(t) | FieldPolicy::Full(t) => HpView::Number {
             current: t.current,
             max: t.max,
@@ -144,8 +151,14 @@ mod tests {
 
     #[test]
     fn decoy_renders_byte_identical_to_exact() {
-        let truth = HpTruth { current: 42, max: 42 };
-        let decoy = HpTruth { current: 7, max: 42 };
+        let truth = HpTruth {
+            current: 42,
+            max: 42,
+        };
+        let decoy = HpTruth {
+            current: 7,
+            max: 42,
+        };
         let viewer = Viewer::Player(SessionId::new_v4());
         let p_decoy = hp_policy(&viewer, false, truth, Some(decoy));
         let p_exact = hp_policy(&viewer, false, truth, None);
@@ -162,7 +175,10 @@ mod tests {
 
     #[test]
     fn viewer_tiers() {
-        let truth = HpTruth { current: 10, max: 42 };
+        let truth = HpTruth {
+            current: 10,
+            max: 42,
+        };
         assert_eq!(
             hp_policy(&Viewer::Dm, false, truth, None),
             FieldPolicy::Full(truth)
@@ -182,15 +198,39 @@ mod tests {
 
     #[test]
     fn bands_are_the_srd_free_display_read() {
-        assert_eq!(band(HpTruth { current: 0, max: 10 }), "down");
-        assert_eq!(band(HpTruth { current: 5, max: 10 }), "bloodied");
-        assert_eq!(band(HpTruth { current: 6, max: 10 }), "unharmed");
+        assert_eq!(
+            band(HpTruth {
+                current: 0,
+                max: 10
+            }),
+            "down"
+        );
+        assert_eq!(
+            band(HpTruth {
+                current: 5,
+                max: 10
+            }),
+            "bloodied"
+        );
+        assert_eq!(
+            band(HpTruth {
+                current: 6,
+                max: 10
+            }),
+            "unharmed"
+        );
     }
 
     #[test]
     fn dm_annotation_is_local_composition() {
-        let truth = HpTruth { current: 7, max: 42 };
-        let decoy = HpTruth { current: 42, max: 42 };
+        let truth = HpTruth {
+            current: 7,
+            max: 42,
+        };
+        let decoy = HpTruth {
+            current: 42,
+            max: 42,
+        };
         assert_eq!(dm_annotate(truth, Some(decoy)), "7/42 [decoy: 42/42]");
         assert_eq!(dm_annotate(truth, None), "7/42");
     }
@@ -199,6 +239,9 @@ mod tests {
     fn slots_hidden_from_others() {
         let v = Viewer::Player(SessionId::new_v4());
         assert_eq!(render_slots(&v, false, vec![(1, 4)]), SlotView::Hidden);
-        assert!(matches!(render_slots(&v, true, vec![(1, 4)]), SlotView::Levels { .. }));
+        assert!(matches!(
+            render_slots(&v, true, vec![(1, 4)]),
+            SlotView::Levels { .. }
+        ));
     }
 }

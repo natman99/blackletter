@@ -82,10 +82,20 @@ pub fn find_path<T: Terrain>(
     let mut g: std::collections::HashMap<Pos, u32> = std::collections::HashMap::new();
     let mut came: std::collections::HashMap<Pos, Pos> = std::collections::HashMap::new();
     g.insert(from, 0);
-    heap.push(Node { f: h(from), pos: from });
+    heap.push(Node {
+        f: h(from),
+        pos: from,
+    });
 
     const DIRS: [(i32, i32); 8] = [
-        (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1),
+        (1, 0),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (1, -1),
+        (-1, 1),
+        (-1, -1),
     ];
 
     while let Some(Node { f, pos }) = heap.pop() {
@@ -113,12 +123,8 @@ pub fn find_path<T: Terrain>(
             // blocked orthogonals is illegal (DMG 2014 tactical
             // guidance; the plan's cover raycasts assume it).
             if dx != 0 && dy != 0 {
-                let a_ok = map
-                    .cell(Pos(pos.0 + dx, pos.1))
-                    .is_some_and(|c| !c.blocked);
-                let b_ok = map
-                    .cell(Pos(pos.0, pos.1 + dy))
-                    .is_some_and(|c| !c.blocked);
+                let a_ok = map.cell(Pos(pos.0 + dx, pos.1)).is_some_and(|c| !c.blocked);
+                let b_ok = map.cell(Pos(pos.0, pos.1 + dy)).is_some_and(|c| !c.blocked);
                 if !a_ok || !b_ok {
                     continue;
                 }
@@ -134,7 +140,10 @@ pub fn find_path<T: Terrain>(
             if ng < *g.get(&nxt).unwrap_or(&u32::MAX) {
                 g.insert(nxt, ng);
                 came.insert(nxt, pos);
-                heap.push(Node { f: ng + h(nxt), pos: nxt });
+                heap.push(Node {
+                    f: ng + h(nxt),
+                    pos: nxt,
+                });
             }
         }
     }
@@ -158,7 +167,8 @@ mod tests {
     #[test]
     fn straight_line_costs() {
         let m = open_field(5);
-        let (path, cost) = find_path(&m, DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(4, 0), 100).unwrap();
+        let (path, cost) =
+            find_path(&m, DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(4, 0), 100).unwrap();
         assert_eq!(path.len(), 5); // 0,1,2,3,4
         assert_eq!(cost, 20);
     }
@@ -169,9 +179,16 @@ mod tests {
         // Wall of difficult terrain at x=1 so A* can't just route
         // around it (routing around is itself correct behavior).
         for y in -1..=1 {
-            m.cells.insert(Pos(1, y), Cell { difficult: true, ..Default::default() });
+            m.cells.insert(
+                Pos(1, y),
+                Cell {
+                    difficult: true,
+                    ..Default::default()
+                },
+            );
         }
-        let (_, cost) = find_path(&m, DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(2, 0), 100).unwrap();
+        let (_, cost) =
+            find_path(&m, DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(2, 0), 100).unwrap();
         assert_eq!(cost, 5 * 2 + 5); // hard + plain
     }
 
@@ -181,33 +198,65 @@ mod tests {
         // Wall column at x=1 except y=1.
         for y in -3..=3 {
             if y != 1 {
-                m.cells.insert(Pos(1, y), Cell { blocked: true, ..Default::default() });
+                m.cells.insert(
+                    Pos(1, y),
+                    Cell {
+                        blocked: true,
+                        ..Default::default()
+                    },
+                );
             }
         }
-        let (path, _) = find_path(&m, DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(2, 0), 200).unwrap();
-        assert!(path.iter().any(|p| p.0 == 1 && p.1 == 1), "must pass the gap");
-        assert!(!path.iter().any(|p| p.0 == 1 && p.1 != 1), "never through wall");
+        let (path, _) =
+            find_path(&m, DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(2, 0), 200).unwrap();
+        assert!(
+            path.iter().any(|p| p.0 == 1 && p.1 == 1),
+            "must pass the gap"
+        );
+        assert!(
+            !path.iter().any(|p| p.0 == 1 && p.1 != 1),
+            "never through wall"
+        );
     }
 
     #[test]
     fn no_corner_cutting() {
         let mut m = open_field(2);
-        m.cells.insert(Pos(1, 0), Cell { blocked: true, ..Default::default() });
-        m.cells.insert(Pos(0, 1), Cell { blocked: true, ..Default::default() });
+        m.cells.insert(
+            Pos(1, 0),
+            Cell {
+                blocked: true,
+                ..Default::default()
+            },
+        );
+        m.cells.insert(
+            Pos(0, 1),
+            Cell {
+                blocked: true,
+                ..Default::default()
+            },
+        );
         // The direct diagonal (0,0)->(1,1) is pinched between two
         // walls: that STEP is illegal, but the destination is still
         // reachable the long way.
-        let (path, _) = find_path(&m, DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(1, 1), 200).unwrap();
-        let direct = path.windows(2).any(|w| w[0] == Pos(0, 0) && w[1] == Pos(1, 1));
+        let (path, _) =
+            find_path(&m, DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(1, 1), 200).unwrap();
+        let direct = path
+            .windows(2)
+            .any(|w| w[0] == Pos(0, 0) && w[1] == Pos(1, 1));
         assert!(!direct, "no corner-cutting through the pinch");
-        assert!(!path.iter().any(|p| *p == Pos(1, 0) || *p == Pos(0, 1)), "never through walls");
+        assert!(
+            !path.iter().any(|p| *p == Pos(1, 0) || *p == Pos(0, 1)),
+            "never through walls"
+        );
     }
 
     #[test]
     fn budget_bounds_reach() {
         let m = open_field(10);
         assert!(find_path(&m, DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(8, 0), 30).is_err());
-        let (_, cost) = find_path(&m, DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(6, 0), 30).unwrap();
+        let (_, cost) =
+            find_path(&m, DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(6, 0), 30).unwrap();
         assert_eq!(cost, 30);
     }
 
@@ -220,16 +269,26 @@ mod tests {
         let mut m = open_field(3);
         for y in -3..=3 {
             if y != 2 {
-                m.cells.insert(Pos(1, y), Cell { z: 4, ..Default::default() });
+                m.cells.insert(
+                    Pos(1, y),
+                    Cell {
+                        z: 4,
+                        ..Default::default()
+                    },
+                );
             }
         }
-        let (path, cost) = find_path(&m, DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(2, 0), 100).unwrap();
+        let (path, cost) =
+            find_path(&m, DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(2, 0), 100).unwrap();
         // Gap route: (0,0)-(0,1)-(1,2)-(2,1)-(2,0): two straights +
         // two diagonals, all level = 20. Cliff route: 5 + 25 + 5 =
         // 35 straight, or 30 via cliff diagonals. Gap wins.
         assert_eq!(cost, 20);
         assert!(path.iter().any(|p| *p == Pos(1, 2)), "must use the gap");
-        assert!(!path.iter().any(|p| p.0 == 1 && p.1 != 2), "never over the cliff");
+        assert!(
+            !path.iter().any(|p| p.0 == 1 && p.1 != 2),
+            "never over the cliff"
+        );
     }
 
     #[test]
@@ -240,9 +299,16 @@ mod tests {
         // route would be 25 — A* must find the cheaper diagonal).
         let mut m = open_field(3);
         for y in -3..=3 {
-            m.cells.insert(Pos(1, y), Cell { z: 2, ..Default::default() });
+            m.cells.insert(
+                Pos(1, y),
+                Cell {
+                    z: 2,
+                    ..Default::default()
+                },
+            );
         }
-        let (path, cost) = find_path(&m, DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(2, 0), 100).unwrap();
+        let (path, cost) =
+            find_path(&m, DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(2, 0), 100).unwrap();
         assert_eq!(cost, 20);
         assert!(path.iter().any(|p| p.0 == 1), "must cross the ledge");
         // The climb itself is exactly one +10 charge: two level

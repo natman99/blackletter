@@ -144,7 +144,11 @@ pub fn load_fonts(mut commands: Commands, assets: Res<AssetServer>) {
 impl Default for ActiveTheme {
     fn default() -> Self {
         let (palette, map_tokens) = blackletter_theme::charcoal_gold();
-        Self { name: "charcoal_gold", palette, map_tokens }
+        Self {
+            name: "charcoal_gold",
+            palette,
+            map_tokens,
+        }
     }
 }
 
@@ -158,7 +162,11 @@ impl ActiveTheme {
             "high_contrast" => ("high_contrast", blackletter_theme::high_contrast()),
             _ => ("charcoal_gold", blackletter_theme::charcoal_gold()),
         };
-        Self { name: n, palette: pair.0, map_tokens: pair.1 }
+        Self {
+            name: n,
+            palette: pair.0,
+            map_tokens: pair.1,
+        }
     }
 
     /// Cycle Charcoal & Gold -> Vellum Light -> High Contrast.

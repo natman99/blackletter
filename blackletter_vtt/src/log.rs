@@ -58,7 +58,10 @@ pub enum LogKind {
 /// The kind of a named entity inside a log segment. The click
 /// router dispatches on this; icons (later) key off it too.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[allow(dead_code, reason = "Creature/Item are reserved for the item + creature click pass")]
+#[allow(
+    dead_code,
+    reason = "Creature/Item are reserved for the item + creature click pass"
+)]
 pub enum EntityKind {
     Token,
     Spell,
@@ -290,7 +293,11 @@ pub fn record(
     for body in &out.bodies {
         if let MessageBody::Applied { op_id, tx_id, .. } = body {
             ack_tx = *tx_id;
-            if let Some(e) = log.entries.iter_mut().rev().find(|e| e.op_id == Some(*op_id))
+            if let Some(e) = log
+                .entries
+                .iter_mut()
+                .rev()
+                .find(|e| e.op_id == Some(*op_id))
                 && e.seq == u64::MAX
             {
                 e.seq = out.seq;
@@ -356,7 +363,10 @@ pub fn record(
                     actor(*token),
                     vec![
                         LogSegment::text("moved "),
-                        LogSegment::Coord { x: from.0, y: from.1 },
+                        LogSegment::Coord {
+                            x: from.0,
+                            y: from.1,
+                        },
                         LogSegment::text(" \u{2192} "),
                         LogSegment::Coord { x: to.0, y: to.1 },
                     ],
@@ -367,9 +377,16 @@ pub fn record(
                 // change (temp absorption already folded in by the
                 // actor), as a signed Delta span.
                 log.push(entry(
-                    if *delta < 0 { LogKind::Damage } else { LogKind::Heal },
+                    if *delta < 0 {
+                        LogKind::Damage
+                    } else {
+                        LogKind::Heal
+                    },
                     actor(*token),
-                    vec![LogSegment::Delta { amount: *delta, unit: "HP" }],
+                    vec![LogSegment::Delta {
+                        amount: *delta,
+                        unit: "HP",
+                    }],
                 ));
             }
             MessageBody::DecoySet { token, decoy } => {
@@ -377,14 +394,22 @@ pub fn record(
                     Some((c, m)) => format!("decoy set {c}/{m}"),
                     None => "decoy cleared".into(),
                 };
-                log.push(entry(LogKind::Decoy, actor(*token), vec![LogSegment::text(what)]));
+                log.push(entry(
+                    LogKind::Decoy,
+                    actor(*token),
+                    vec![LogSegment::text(what)],
+                ));
             }
             MessageBody::TokenLight { token, radii_ft } => {
                 let what = match radii_ft {
                     Some((b, d)) => format!("light {b} ft / {d} ft"),
                     None => "light extinguished".into(),
                 };
-                log.push(entry(LogKind::Light, actor(*token), vec![LogSegment::text(what)]));
+                log.push(entry(
+                    LogKind::Light,
+                    actor(*token),
+                    vec![LogSegment::text(what)],
+                ));
             }
             MessageBody::Pinged { cell } => {
                 log.push(entry(
@@ -454,7 +479,9 @@ pub fn record(
                     ))],
                 ));
             }
-            MessageBody::RoundAdvanced { round: r, expired, .. } => {
+            MessageBody::RoundAdvanced {
+                round: r, expired, ..
+            } => {
                 log.push(entry(
                     LogKind::Round,
                     None,
@@ -501,7 +528,12 @@ pub fn record(
                     action_taken: None,
                 });
             }
-            MessageBody::Undone { target_op, target_ops, tokens, .. } => {
+            MessageBody::Undone {
+                target_op,
+                target_ops,
+                tokens,
+                ..
+            } => {
                 // Strike every entry the restore reverted (a merged
                 // tx group names all its ops; pre-tx rows carry only
                 // target_op).
@@ -513,7 +545,12 @@ pub fn record(
                 let who = tokens.first().and_then(|t| actor(*t));
                 log.push(entry(LogKind::Undo, who, vec![LogSegment::text("undone")]));
             }
-            MessageBody::Redone { target_op, target_ops, tokens, .. } => {
+            MessageBody::Redone {
+                target_op,
+                target_ops,
+                tokens,
+                ..
+            } => {
                 // The redo re-lives the entries: un-strike them.
                 if target_ops.is_empty() {
                     log.mark_redone(std::slice::from_ref(target_op));
@@ -573,8 +610,7 @@ pub fn record(
 // ---------------------------------------------------------------------------
 
 /// Panel visibility (`j` toggles; the tray chip mirrors the state).
-#[derive(Resource, Default)]
-#[derive(Clone, Copy)]
+#[derive(Resource, Default, Clone, Copy)]
 pub struct LogOpen(pub bool);
 
 /// Which entry is highlighted (a reaction row was clicked: scroll
@@ -751,7 +787,10 @@ pub struct LogToast;
 /// entry (muted checkmark) and, for command-backed actions, records
 /// the action's op_id.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[allow(dead_code, reason = "Apply/Half/Reveal are reserved for the contested-check + hidden-zone passes")]
+#[allow(
+    dead_code,
+    reason = "Apply/Half/Reveal are reserved for the contested-check + hidden-zone passes"
+)]
 pub enum LogInlineAction {
     /// Apply full damage (reserved: needs the contested-check card
     /// flow, which the actor does not issue yet).
@@ -848,8 +887,7 @@ pub struct LogTooltip;
 
 /// The hover visuals' despawn query (clippy's type_complexity: the
 /// Or-filter is the whole point, name it once).
-type HoverVisualQuery<'w, 's> =
-    Query<'w, 's, Entity, Or<(With<LogReticle>, With<LogTooltip>)>>;
+type HoverVisualQuery<'w, 's> = Query<'w, 's, Entity, Or<(With<LogReticle>, With<LogTooltip>)>>;
 
 /// Rebuild the reticle + tooltip when the hover target changes.
 #[allow(clippy::too_many_arguments)]
@@ -872,11 +910,15 @@ pub fn log_hover_visuals(
     for e in old.iter() {
         commands.entity(e).despawn();
     }
-    let Some((kind, id)) = hover.target.clone() else { return };
+    let Some((kind, id)) = hover.target.clone() else {
+        return;
+    };
     let p = &theme.palette;
     match kind {
         EntityKind::Token => {
-            let Ok(id) = id.parse::<TokenId>() else { return };
+            let Ok(id) = id.parse::<TokenId>() else {
+                return;
+            };
             let Some((view, t)) = tokens.iter().find(|(v, _)| v.id == id) else {
                 return;
             };
@@ -885,10 +927,7 @@ pub fn log_hover_visuals(
             let mut ring = crate::chrome::col(p.warning);
             ring.set_alpha(0.85);
             commands.spawn((
-                Sprite::from_color(
-                    ring,
-                    Vec2::splat(crate::mirror::CELL_PX * 1.12),
-                ),
+                Sprite::from_color(ring, Vec2::splat(crate::mirror::CELL_PX * 1.12)),
                 Transform::from_translation(t.translation + Vec3::Z * 0.02),
                 LogReticle,
                 crate::DM_LAYER,
@@ -901,7 +940,11 @@ pub fn log_hover_visuals(
                 None => format!("{}/{}", view.hp_current, view.hp_max),
             };
             let mut lines = vec![
-                format!("{} \u{b7} {}", view.label, crate::mirror::faction_str(view.faction)),
+                format!(
+                    "{} \u{b7} {}",
+                    view.label,
+                    crate::mirror::faction_str(view.faction)
+                ),
                 format!("HP {hp}"),
             ];
             if !view.conditions.is_empty() {
@@ -910,27 +953,62 @@ pub fn log_hover_visuals(
             if let Some((b, d)) = view.light {
                 lines.push(format!("light {b}/{d} ft"));
             }
-            spawn_tooltip(&mut commands, &fonts, p, cams, hover.at, windows.single().ok(), lines);
+            spawn_tooltip(
+                &mut commands,
+                &fonts,
+                p,
+                cams,
+                hover.at,
+                windows.single().ok(),
+                lines,
+            );
         }
         EntityKind::Spell => {
             let bundle = corpus.0.get();
-            let Some(sp) = bundle.corpus.spell(&id) else { return };
+            let Some(sp) = bundle.corpus.spell(&id) else {
+                return;
+            };
             let head = format!(
                 "{} \u{b7} {}{}",
                 sp.name,
-                if sp.level == 0 { "cantrip".to_string() } else { format!("level {}", sp.level) },
-                if sp.concentration { " \u{b7} concentration" } else { "" },
+                if sp.level == 0 {
+                    "cantrip".to_string()
+                } else {
+                    format!("level {}", sp.level)
+                },
+                if sp.concentration {
+                    " \u{b7} concentration"
+                } else {
+                    ""
+                },
             );
             let mut lines = vec![
                 head,
-                format!("{} \u{b7} {} \u{b7} {}", sp.casting_time, sp.range, sp.duration),
+                format!(
+                    "{} \u{b7} {} \u{b7} {}",
+                    sp.casting_time, sp.range, sp.duration
+                ),
             ];
             if let Some(first) = sp.desc.first() {
                 // Truncate: the popover is a summary, not the page.
                 let cut: String = first.chars().take(220).collect();
-                lines.push(cut + if first.chars().count() > 220 { "\u{2026}" } else { "" });
+                lines.push(
+                    cut + if first.chars().count() > 220 {
+                        "\u{2026}"
+                    } else {
+                        ""
+                    },
+                );
             }
-            spawn_tooltip(&mut commands, &fonts, p, cams, hover.at, windows.single().ok(), lines);
+            spawn_tooltip(
+                &mut commands,
+                &fonts,
+                p,
+                cams,
+                hover.at,
+                windows.single().ok(),
+                lines,
+            );
         }
         _ => {}
     }
@@ -949,7 +1027,9 @@ fn spawn_tooltip(
     // scroll body clips ChildOf-anchored popovers, so the tooltip
     // rides the window root instead; Bevy UI's Absolute bottom is
     // measured from the window's bottom edge).
-    let (Some(win), width) = (window, 260.0f32) else { return };
+    let (Some(win), width) = (window, 260.0f32) else {
+        return;
+    };
     let x = (at.x + 14.0).min(win.width() - width - 8.0).max(8.0);
     let bottom_from_top = at.y + 14.0; // tooltip top near the pointer
     let root = commands
@@ -975,7 +1055,12 @@ fn spawn_tooltip(
         commands.entity(root).with_child((
             Text::new(line),
             TextFont {
-                font: if i == 0 { fonts.bold.clone() } else { fonts.regular.clone() }.into(),
+                font: if i == 0 {
+                    fonts.bold.clone()
+                } else {
+                    fonts.regular.clone()
+                }
+                .into(),
                 font_size: FontSize::Px(if i == 0 { 11.0 } else { 10.0 }),
                 ..default()
             },
@@ -993,7 +1078,9 @@ pub fn on_log_star(
     mut table_log: ResMut<TableLog>,
     session: Res<crate::session::LocalSession>,
 ) {
-    let Ok(star) = stars.get(ev.entity) else { return };
+    let Ok(star) = stars.get(ev.entity) else {
+        return;
+    };
     let seq = star.seq;
     session.send(crate::session::SessionIn::Command(
         session.dm_session,
@@ -1106,11 +1193,13 @@ pub fn entry_passes(e: &LogEntry, tier: LogTier, token: Option<TokenId>) -> bool
     }
     if let Some(tok) = token {
         let id = tok.to_string();
-        let named = e.actor.as_ref().is_some_and(|a| {
-            matches!(a, LogSegment::Entity { id: aid, .. } if *aid == id)
-        }) || e.segments.iter().any(|s| {
-            matches!(s, LogSegment::Entity { id: sid, .. } if *sid == id)
-        });
+        let named = e
+            .actor
+            .as_ref()
+            .is_some_and(|a| matches!(a, LogSegment::Entity { id: aid, .. } if *aid == id))
+            || e.segments
+                .iter()
+                .any(|s| matches!(s, LogSegment::Entity { id: sid, .. } if *sid == id));
         if !named {
             return false;
         }
@@ -1163,7 +1252,15 @@ pub fn sync_log_panel(
     let newest = log.entries.last().map(|e| e.id).unwrap_or(0);
     let newest_seq = log.entries.last().map(|e| e.seq).unwrap_or(0);
     let window = log.recent_roll_ops(5).len();
-    let key = (open.0, inspector.0, newest, newest_seq, highlight.0, window, *filter);
+    let key = (
+        open.0,
+        inspector.0,
+        newest,
+        newest_seq,
+        highlight.0,
+        window,
+        *filter,
+    );
     if *last == key {
         return;
     }
@@ -1250,7 +1347,11 @@ pub fn sync_log_panel(
                 padding: UiRect::axes(Val::Px(5.0), Val::Px(1.0)),
                 ..default()
             },
-            BackgroundColor(crate::chrome::col(if active { p.accent_dim } else { p.surface })),
+            BackgroundColor(crate::chrome::col(if active {
+                p.accent_dim
+            } else {
+                p.surface
+            })),
             Text::new(match tier {
                 LogTier::All => "ALL",
                 LogTier::Combat => "CMB",
@@ -1262,7 +1363,11 @@ pub fn sync_log_panel(
                 font_size: FontSize::Px(9.0),
                 ..default()
             },
-            TextColor(crate::chrome::col(if active { p.accent } else { p.text_faint })),
+            TextColor(crate::chrome::col(if active {
+                p.accent
+            } else {
+                p.text_faint
+            })),
             bevy::ui_widgets::Button,
             bevy::ui_widgets::ActivateOnPress,
             LogPill(tier),
@@ -1277,7 +1382,11 @@ pub fn sync_log_panel(
                 padding: UiRect::axes(Val::Px(5.0), Val::Px(1.0)),
                 ..default()
             },
-            BackgroundColor(crate::chrome::col(if on { p.accent_dim } else { p.surface })),
+            BackgroundColor(crate::chrome::col(if on {
+                p.accent_dim
+            } else {
+                p.surface
+            })),
             Text::new("TOK"),
             TextFont {
                 font: fonts.regular.clone().into(),
@@ -1430,7 +1539,10 @@ pub fn sync_log_panel(
                 ..default()
             },
             BackgroundColor(crate::chrome::col(bg)),
-            LogRow { entry: e.id, roll_op: if is_roll { e.target_op } else { None } },
+            LogRow {
+                entry: e.id,
+                roll_op: if is_roll { e.target_op } else { None },
+            },
             // Rows are buttons: roll rows open the reaction menu for
             // their card, reaction rows jump to the roll they
             // answered, others no-op (the entity segments inside
@@ -1466,7 +1578,11 @@ pub fn sync_log_panel(
                     font_size: FontSize::Px(10.0),
                     ..default()
                 },
-                TextColor(crate::chrome::col(if starred { p.warning } else { p.text_faint })),
+                TextColor(crate::chrome::col(if starred {
+                    p.warning
+                } else {
+                    p.text_faint
+                })),
                 bevy::ui_widgets::Button,
                 bevy::ui_widgets::ActivateOnPress,
                 LogStar { seq: e.seq },
@@ -1512,7 +1628,11 @@ pub fn sync_log_panel(
                             ..default()
                         },
                         TextColor(crate::chrome::col(p.accent)),
-                        LogEntityRef { kind, id, entry: e.id },
+                        LogEntityRef {
+                            kind,
+                            id,
+                            entry: e.id,
+                        },
                     ));
                 }
                 LogSegment::Coord { x, y } => {
@@ -1574,13 +1694,10 @@ pub fn sync_log_panel(
             // The command target is the entry's actor (a prompt's
             // caster); baked into the button so the click handler
             // needs no lookup.
-            let caster = e
-                .actor
-                .as_ref()
-                .and_then(|a| match a {
-                    LogSegment::Entity { id, .. } => id.parse::<TokenId>().ok(),
-                    _ => None,
-                });
+            let caster = e.actor.as_ref().and_then(|a| match a {
+                LogSegment::Entity { id, .. } => id.parse::<TokenId>().ok(),
+                _ => None,
+            });
             if let Some(caster) = caster {
                 for &a in &e.actions {
                     row.with_child((
@@ -1599,7 +1716,11 @@ pub fn sync_log_panel(
                         TextColor(crate::chrome::col(p.warning)),
                         bevy::ui_widgets::Button,
                         bevy::ui_widgets::ActivateOnPress,
-                        LogAction { entry: e.id, action: a, caster },
+                        LogAction {
+                            entry: e.id,
+                            action: a,
+                            caster,
+                        },
                     ));
                 }
             }
@@ -1654,7 +1775,7 @@ pub fn on_log_row(
                         op_id,
                         expected_build_revision: None,
                         expected_combat_revision: None,
-                                                tx_id: None,
+                        tx_id: None,
                         payload: blackletter_protocol::commands::CommandPayload::ApplySheetDelta {
                             token: caster,
                             delta: blackletter_protocol::deltas::SheetDelta::BreakConcentration,
@@ -1712,7 +1833,9 @@ pub fn on_log_row(
         return;
     };
     let Some(tgt) = entry.target_op else { return };
-    let Some(roll) = table_log.roll_entry_for(tgt) else { return };
+    let Some(roll) = table_log.roll_entry_for(tgt) else {
+        return;
+    };
     highlight.0 = Some(roll.id);
     jump.0 = Some(roll.id);
 }
@@ -1727,7 +1850,10 @@ mod tests {
     fn out(seq: u64, bodies: Vec<MessageBody>) -> SessionOut {
         SessionOut {
             seq,
-            outcome: Outcome::Applied { seq, bodies: bodies.clone() },
+            outcome: Outcome::Applied {
+                seq,
+                bodies: bodies.clone(),
+            },
             bodies,
         }
     }
@@ -1756,7 +1882,12 @@ mod tests {
         let mut log = TableLog::default();
         let tok = TokenId::new_v4();
         let op = OpId::new_v4();
-        record(&mut log, &out(3, vec![roll_body(op, tok, "1d20")]), &[], &[]);
+        record(
+            &mut log,
+            &out(3, vec![roll_body(op, tok, "1d20")]),
+            &[],
+            &[],
+        );
         assert_eq!(log.entries.len(), 1);
         let e = &log.entries[0];
         assert_eq!(e.kind, LogKind::Roll);
@@ -1777,8 +1908,16 @@ mod tests {
             &out(
                 7,
                 vec![
-                    MessageBody::Applied { op_id: OpId::new_v4(), duplicate: false, tx_id: None },
-                    MessageBody::TokenMoved { token: tok, from: (1, 1), to: (2, 2) },
+                    MessageBody::Applied {
+                        op_id: OpId::new_v4(),
+                        duplicate: false,
+                        tx_id: None,
+                    },
+                    MessageBody::TokenMoved {
+                        token: tok,
+                        from: (1, 1),
+                        to: (2, 2),
+                    },
                 ],
             ),
             &[(tok, "Rell".into())],
@@ -1794,7 +1933,12 @@ mod tests {
         assert!(log.starred.contains(&7), "the seq is bookmarked");
         // A star for an unknown seq is a harmless no-op (the WAL is
         // the record; the view just has nothing to mark).
-        record(&mut log, &out(9, vec![MessageBody::Starred { seq: 99 }]), &[], &[]);
+        record(
+            &mut log,
+            &out(9, vec![MessageBody::Starred { seq: 99 }]),
+            &[],
+            &[],
+        );
         assert!(log.starred.contains(&99));
     }
 
@@ -1814,15 +1958,27 @@ mod tests {
             &out(
                 1,
                 vec![
-                    MessageBody::Applied { op_id: mv_op, duplicate: false, tx_id: Some(tx) },
-                    MessageBody::TokenMoved { token: tok, from: (5, 5), to: (1, 1) },
+                    MessageBody::Applied {
+                        op_id: mv_op,
+                        duplicate: false,
+                        tx_id: Some(tx),
+                    },
+                    MessageBody::TokenMoved {
+                        token: tok,
+                        from: (5, 5),
+                        to: (1, 1),
+                    },
                 ],
             ),
             &[(tok, "Rell".into())],
             &[],
         );
         let e = &log.entries[0];
-        assert_eq!(e.op_id, Some(mv_op), "the move entry carries the command op");
+        assert_eq!(
+            e.op_id,
+            Some(mv_op),
+            "the move entry carries the command op"
+        );
         assert_eq!(e.tx_id, Some(tx), "and the transaction group");
         // The merged group's Undone strikes it by target_ops.
         record(
@@ -1851,7 +2007,13 @@ mod tests {
         let tok = TokenId::new_v4();
         let (a, b, c) = (OpId::new_v4(), OpId::new_v4(), OpId::new_v4());
         for op in [a, b, c] {
-            log.pending(LogKind::Damage, None, vec![LogSegment::text("hit")], op, None);
+            log.pending(
+                LogKind::Damage,
+                None,
+                vec![LogSegment::text("hit")],
+                op,
+                None,
+            );
         }
         record(
             &mut log,
@@ -1868,7 +2030,10 @@ mod tests {
             &[],
             &[],
         );
-        assert!(log.entries.iter().take(3).all(|e| e.undone), "all three struck");
+        assert!(
+            log.entries.iter().take(3).all(|e| e.undone),
+            "all three struck"
+        );
     }
 
     #[test]
@@ -1886,7 +2051,14 @@ mod tests {
         assert_eq!(log.entries[0].seq, u64::MAX, "pending until acked");
         record(
             &mut log,
-            &out(9, vec![MessageBody::Applied { op_id: op, duplicate: false, tx_id: None }]),
+            &out(
+                9,
+                vec![MessageBody::Applied {
+                    op_id: op,
+                    duplicate: false,
+                    tx_id: None,
+                }],
+            ),
             &[],
             &[],
         );
@@ -1937,15 +2109,15 @@ mod tests {
         let caster = TokenId::new_v4();
         record(
             &mut log,
-            &out(
-                1,
-                vec![MessageBody::ConcentrationPrompt { caster, dc: 12 }],
-            ),
+            &out(1, vec![MessageBody::ConcentrationPrompt { caster, dc: 12 }]),
             &[(caster, "Druid".into())],
             &[],
         );
         let e = &log.entries[0];
-        assert_eq!(e.actions, vec![LogInlineAction::Break, LogInlineAction::MadeSave]);
+        assert_eq!(
+            e.actions,
+            vec![LogInlineAction::Break, LogInlineAction::MadeSave]
+        );
         assert!(e.action_taken.is_none());
         // The cascade (or the y key) resolves the prompt: the entry
         // records what happened as a taken action, not new buttons.
@@ -1953,7 +2125,10 @@ mod tests {
             &mut log,
             &out(
                 2,
-                vec![MessageBody::ConcentrationBroken { caster, zones: vec![] }],
+                vec![MessageBody::ConcentrationBroken {
+                    caster,
+                    zones: vec![],
+                }],
             ),
             &[(caster, "Druid".into())],
             &[],
@@ -1974,11 +2149,18 @@ mod tests {
             &out(
                 1,
                 vec![
-                    MessageBody::Applied { op_id: OpId::new_v4(), duplicate: false, tx_id: None },
+                    MessageBody::Applied {
+                        op_id: OpId::new_v4(),
+                        duplicate: false,
+                        tx_id: None,
+                    },
                     MessageBody::HpDelta {
                         token: tok,
                         delta: -12,
-                        hp: blackletter_protocol::view::HpView::Number { current: 18, max: 30 },
+                        hp: blackletter_protocol::view::HpView::Number {
+                            current: 18,
+                            max: 30,
+                        },
                     },
                 ],
             ),
@@ -1991,7 +2173,10 @@ mod tests {
         assert_eq!(e.kind, LogKind::Damage);
         assert!(matches!(
             e.segments.as_slice(),
-            [LogSegment::Delta { amount: -12, unit: "HP" }]
+            [LogSegment::Delta {
+                amount: -12,
+                unit: "HP"
+            }]
         ));
         assert!(e.actor.is_some(), "the victim is an entity segment");
     }
@@ -2002,20 +2187,47 @@ mod tests {
         let tok = TokenId::new_v4();
         record(
             &mut log,
-            &out(1, vec![MessageBody::RoundAdvanced { encounter: blackletter_protocol::ids::EncounterId::new_v4(), round: 2, expired: vec![] }]),
+            &out(
+                1,
+                vec![MessageBody::RoundAdvanced {
+                    encounter: blackletter_protocol::ids::EncounterId::new_v4(),
+                    round: 2,
+                    expired: vec![],
+                }],
+            ),
             &[],
             &[],
         );
-        assert_eq!(log.entries[0].round, Some(2), "the round header carries its own round");
+        assert_eq!(
+            log.entries[0].round,
+            Some(2),
+            "the round header carries its own round"
+        );
         record(
             &mut log,
-            &out(2, vec![MessageBody::TokenMoved { token: tok, from: (0, 0), to: (1, 1) }]),
+            &out(
+                2,
+                vec![MessageBody::TokenMoved {
+                    token: tok,
+                    from: (0, 0),
+                    to: (1, 1),
+                }],
+            ),
             &[(tok, "T".into())],
             &[],
         );
-        assert_eq!(log.entries[1].round, Some(2), "later entries inherit the round");
+        assert_eq!(
+            log.entries[1].round,
+            Some(2),
+            "later entries inherit the round"
+        );
         // The move renders as Coord spans, not a formatted string.
-        assert!(log.entries[1].segments.iter().any(|s| matches!(s, LogSegment::Coord { x: 1, y: 1 })));
+        assert!(
+            log.entries[1]
+                .segments
+                .iter()
+                .any(|s| matches!(s, LogSegment::Coord { x: 1, y: 1 }))
+        );
     }
 
     #[test]
@@ -2085,8 +2297,16 @@ mod tests {
             &out(
                 2,
                 vec![
-                    MessageBody::Applied { op_id: OpId::new_v4(), duplicate: false, tx_id: None },
-                    MessageBody::TokenMoved { token: tok, from: (4, 2), to: (0, 0) },
+                    MessageBody::Applied {
+                        op_id: OpId::new_v4(),
+                        duplicate: false,
+                        tx_id: None,
+                    },
+                    MessageBody::TokenMoved {
+                        token: tok,
+                        from: (4, 2),
+                        to: (0, 0),
+                    },
                     MessageBody::Undone {
                         op_id: OpId::new_v4(),
                         target_ops: vec![],
@@ -2150,7 +2370,12 @@ mod tests {
         let tok = TokenId::new_v4();
         let ops: Vec<OpId> = (0..7).map(|_| OpId::new_v4()).collect();
         for op in &ops {
-            record(&mut log, &out(1, vec![roll_body(*op, tok, "1d20")]), &[], &[]);
+            record(
+                &mut log,
+                &out(1, vec![roll_body(*op, tok, "1d20")]),
+                &[],
+                &[],
+            );
         }
         let window = log.recent_roll_ops(5);
         assert_eq!(window.len(), 5);
@@ -2169,8 +2394,10 @@ mod tests {
             &[(z, "Spike Growth".into())],
         );
         let segs = &log.entries[0].segments;
-        assert!(matches!(&segs[1], LogSegment::Entity { kind: EntityKind::Spell, label, .. }
-            if label == "Spike Growth"));
+        assert!(
+            matches!(&segs[1], LogSegment::Entity { kind: EntityKind::Spell, label, .. }
+            if label == "Spike Growth")
+        );
     }
 
     #[test]
@@ -2180,8 +2407,18 @@ mod tests {
         let mut log = TableLog::default();
         let tok = TokenId::new_v4();
         let op = OpId::new_v4();
-        record(&mut log, &out(1, vec![roll_body(op, tok, "1d20")]), &[], &[]);
-        record(&mut log, &out(2, vec![roll_body(op, tok, "1d20")]), &[], &[]);
+        record(
+            &mut log,
+            &out(1, vec![roll_body(op, tok, "1d20")]),
+            &[],
+            &[],
+        );
+        record(
+            &mut log,
+            &out(2, vec![roll_body(op, tok, "1d20")]),
+            &[],
+            &[],
+        );
         let e = log.roll_entry_for(op).unwrap();
         assert_eq!(e.seq, 2, "the reroll entry wins");
     }

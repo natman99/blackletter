@@ -311,10 +311,19 @@ pub enum LinkAnchorSnapshot {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "s", rename_all = "kebab-case")]
 pub enum ZoneShape {
-    Circle { center: (i32, i32), radius_ft: u16 },
-    Square { center: (i32, i32), side_ft: u16 },
+    Circle {
+        center: (i32, i32),
+        radius_ft: u16,
+    },
+    Square {
+        center: (i32, i32),
+        side_ft: u16,
+    },
     /// Rectangle for dungeon Region links.
-    Rect { min: (i32, i32), max: (i32, i32) },
+    Rect {
+        min: (i32, i32),
+        max: (i32, i32),
+    },
 }
 
 #[cfg(test)]
@@ -330,7 +339,10 @@ mod tests {
             tx_id: None,
             payload: CommandPayload::ApplySheetDelta {
                 token: TokenId::new_v4(),
-                delta: SheetDelta::AdjustHp { amount: -9, temp: 2 },
+                delta: SheetDelta::AdjustHp {
+                    amount: -9,
+                    temp: 2,
+                },
             },
         };
         let wire = serde_json::to_string(&cmd).unwrap();
@@ -367,7 +379,10 @@ mod tests {
             "ping",
         ];
         let payloads = [
-            CommandPayload::MoveToken { token: TokenId::new_v4(), to: (1, 1) },
+            CommandPayload::MoveToken {
+                token: TokenId::new_v4(),
+                to: (1, 1),
+            },
             CommandPayload::ApplySheetDelta {
                 token: TokenId::new_v4(),
                 delta: SheetDelta::BreakConcentration,
@@ -390,11 +405,18 @@ mod tests {
                 encounter: EncounterId::new_v4(),
                 zone: ZoneId::new_v4(),
                 spell_index: "spike-growth".into(),
-                shape: ZoneShape::Circle { center: (0, 0), radius_ft: 20 },
+                shape: ZoneShape::Circle {
+                    center: (0, 0),
+                    radius_ft: 20,
+                },
                 caster: None,
             },
-            CommandPayload::EndZone { zone: ZoneId::new_v4() },
-            CommandPayload::EncounterTurn { encounter: EncounterId::new_v4() },
+            CommandPayload::EndZone {
+                zone: ZoneId::new_v4(),
+            },
+            CommandPayload::EncounterTurn {
+                encounter: EncounterId::new_v4(),
+            },
             CommandPayload::ResolveReaction {
                 reaction: "silvery-barbs".into(),
                 source: TokenId::new_v4(),
@@ -418,11 +440,20 @@ mod tests {
                     outcome: None,
                 },
             },
-            CommandPayload::Say { text: "hi".into(), whisper_to: vec![] },
+            CommandPayload::Say {
+                text: "hi".into(),
+                whisper_to: vec![],
+            },
             CommandPayload::Undo {},
             CommandPayload::Redo {},
-            CommandPayload::SetTokenLight { token: TokenId::new_v4(), radii_ft: Some((20, 20)) },
-            CommandPayload::SetDecoy { token: TokenId::new_v4(), decoy: Some((42, 42)) },
+            CommandPayload::SetTokenLight {
+                token: TokenId::new_v4(),
+                radii_ft: Some((20, 20)),
+            },
+            CommandPayload::SetDecoy {
+                token: TokenId::new_v4(),
+                decoy: Some((42, 42)),
+            },
             CommandPayload::UndoState {
                 tokens: vec![(
                     TokenId::new_v4(),
@@ -442,7 +473,10 @@ mod tests {
                 )],
                 encounter: None,
             },
-            CommandPayload::RedoState { tokens: vec![], encounter: None },
+            CommandPayload::RedoState {
+                tokens: vec![],
+                encounter: None,
+            },
             CommandPayload::Ping { cell: (3, 4) },
         ];
         for (tag, p) in tags.iter().zip(payloads) {

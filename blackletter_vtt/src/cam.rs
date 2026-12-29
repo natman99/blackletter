@@ -40,19 +40,28 @@ pub struct FocusAnchor {
 
 impl Default for FocusAnchor {
     fn default() -> Self {
-        Self { center: Vec2::ZERO, zoom: 1.0 }
+        Self {
+            center: Vec2::ZERO,
+            zoom: 1.0,
+        }
     }
 }
 
 impl Default for TableCamera {
     fn default() -> Self {
-        Self { center: Vec2::ZERO, zoom: 1.0 }
+        Self {
+            center: Vec2::ZERO,
+            zoom: 1.0,
+        }
     }
 }
 
 impl Default for DmCamera {
     fn default() -> Self {
-        Self { center: Vec2::ZERO, zoom: 1.0 }
+        Self {
+            center: Vec2::ZERO,
+            zoom: 1.0,
+        }
     }
 }
 
@@ -101,9 +110,25 @@ pub fn camera_input(
                 .is_some_and(|c| crate::log::cursor_in_panel(c, w.size()))
         });
     if player_focused || !dm_alive {
-        drive_view(&mut table.center, &mut table.zoom, &keys, &mut wheels_ev, time.delta_secs(), wasd, over_log);
+        drive_view(
+            &mut table.center,
+            &mut table.zoom,
+            &keys,
+            &mut wheels_ev,
+            time.delta_secs(),
+            wasd,
+            over_log,
+        );
     } else {
-        drive_view(&mut dm.center, &mut dm.zoom, &keys, &mut wheels_ev, time.delta_secs(), wasd, over_log);
+        drive_view(
+            &mut dm.center,
+            &mut dm.zoom,
+            &keys,
+            &mut wheels_ev,
+            time.delta_secs(),
+            wasd,
+            over_log,
+        );
     }
 }
 

@@ -36,8 +36,8 @@
 
 use std::collections::HashMap;
 
-use bevy::prelude::*;
 use bevy::camera::RenderTarget;
+use bevy::prelude::*;
 use bevy::ui::widget::ImageNode;
 use bevy::ui::{BackgroundColor, BorderColor, BorderRadius, CornerRadius, UiTargetCamera};
 use bevy::ui_widgets::{Activate, ActivateOnPress, Button};
@@ -150,7 +150,11 @@ pub struct TableCameras {
 /// sRGB helper: theme token -> bevy color.
 #[must_use]
 pub(crate) fn col(c: blackletter_theme::Rgb) -> Color {
-    Color::srgb(f32::from(c.0) / 255.0, f32::from(c.1) / 255.0, f32::from(c.2) / 255.0)
+    Color::srgb(
+        f32::from(c.0) / 255.0,
+        f32::from(c.1) / 255.0,
+        f32::from(c.2) / 255.0,
+    )
 }
 
 /// Surface + hairline border for a chrome node. Rails are an
@@ -171,7 +175,10 @@ fn surface(p: &Palette) -> (BackgroundColor, BorderColor) {
 /// Opaque chrome surface (the top bar and inspector sit over the
 /// map as solid docked panes, per the mockup's frame).
 fn solid(p: &Palette) -> (BackgroundColor, BorderColor) {
-    (BackgroundColor(col(p.surface)), BorderColor::all(col(p.border)))
+    (
+        BackgroundColor(col(p.surface)),
+        BorderColor::all(col(p.border)),
+    )
 }
 
 /// Mono text at a size, in a palette color (0.20.1 UI text is
@@ -264,7 +271,16 @@ pub fn spawn_chrome(
     inspector: Res<InspectorOpen>,
     log_open: Res<crate::log::LogOpen>,
 ) {
-    spawn_chrome_for(&mut commands, cams.dm, &theme, &fonts, &assets, &inspector, &log_open, true);
+    spawn_chrome_for(
+        &mut commands,
+        cams.dm,
+        &theme,
+        &fonts,
+        &assets,
+        &inspector,
+        &log_open,
+        true,
+    );
     if let Some(p) = cams.player {
         spawn_chrome_for(
             &mut commands,
@@ -344,7 +360,12 @@ pub fn spawn_chrome_for(
                         },
                         children![
                             prose_medium(fonts, "BLACKLETTER TABLE", 14.0, p.text),
-                            prose(fonts, "local session \u{b7} tactical sketch", 11.0, p.text_faint),
+                            prose(
+                                fonts,
+                                "local session \u{b7} tactical sketch",
+                                11.0,
+                                p.text_faint
+                            ),
                         ],
                     ),
                 ],
@@ -376,7 +397,11 @@ pub fn spawn_chrome_for(
 
     // ---- coordinate rails (re-anchored inside the new frame) ----
     // Top coord rail: below the top bar, right of the coord column.
-    let lead_x = if is_dm { INIT_RAIL_PX + LEFT_RAIL_PX } else { LEFT_RAIL_PX };
+    let lead_x = if is_dm {
+        INIT_RAIL_PX + LEFT_RAIL_PX
+    } else {
+        LEFT_RAIL_PX
+    };
     let top = commands
         .spawn((
             Node {
@@ -385,7 +410,11 @@ pub fn spawn_chrome_for(
                 // The top rail stops at the inspector drawer (the
                 // drawer owns the right band; a rail running under
                 // it draws its numbers through the header).
-                right: if is_dm && inspector.0 { Val::Px(INSPECTOR_PX) } else { Val::ZERO },
+                right: if is_dm && inspector.0 {
+                    Val::Px(INSPECTOR_PX)
+                } else {
+                    Val::ZERO
+                },
                 top: Val::Px(if is_dm { TOP_BAR_PX } else { 0.0 }),
                 height: Val::Px(RAIL_PX),
                 display: Display::Flex,
@@ -395,30 +424,37 @@ pub fn spawn_chrome_for(
                 ..default()
             },
             surface(p),
-            RailBar { cam, axis: Axis::X, lead_px: lead_x, trail_px: if is_dm && inspector.0 { INSPECTOR_PX } else { 0.0 } },
-            children![(
-                (
-                    Node {
-                        width: Val::Px(LEFT_RAIL_PX),
-                        height: Val::Px(RAIL_PX),
-                        flex_shrink: 0.0,
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        border: UiRect::right(Val::Px(1.0)),
+            RailBar {
+                cam,
+                axis: Axis::X,
+                lead_px: lead_x,
+                trail_px: if is_dm && inspector.0 {
+                    INSPECTOR_PX
+                } else {
+                    0.0
+                },
+            },
+            children![((
+                Node {
+                    width: Val::Px(LEFT_RAIL_PX),
+                    height: Val::Px(RAIL_PX),
+                    flex_shrink: 0.0,
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::right(Val::Px(1.0)),
+                    ..default()
+                },
+                surface(p),
+                children![(
+                    Text::new("\u{2500}\u{2502}"), // ─│: the ledger corner (box-drawing lives in the mono face; U+25A3 is in neither vendored font)
+                    TextFont {
+                        font: fonts.regular.clone().into(),
+                        font_size: FontSize::Px(11.0),
                         ..default()
                     },
-                    surface(p),
-                    children![(
-                        Text::new("\u{2500}\u{2502}"), // ─│: the ledger corner (box-drawing lives in the mono face; U+25A3 is in neither vendored font)
-                        TextFont {
-                            font: fonts.regular.clone().into(),
-                            font_size: FontSize::Px(11.0),
-                            ..default()
-                        },
-                        TextColor(col(p.text_faint)),
-                    )],
-                ),
-            )],
+                    TextColor(col(p.text_faint)),
+                )],
+            ),)],
         ))
         .id();
 
@@ -440,7 +476,12 @@ pub fn spawn_chrome_for(
                 ..default()
             },
             surface(p),
-            RailBar { cam, axis: Axis::Y, lead_px: lead_y, trail_px: 0.0 },
+            RailBar {
+                cam,
+                axis: Axis::Y,
+                lead_px: lead_y,
+                trail_px: 0.0,
+            },
         ))
         .id();
 
@@ -463,26 +504,24 @@ pub fn spawn_chrome_for(
             },
             solid(p),
             InitRail,
-            children![(
-                (
-                    Node {
-                        height: Val::Px(22.0),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        border: UiRect::bottom(Val::Px(1.0)),
+            children![((
+                Node {
+                    height: Val::Px(22.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::bottom(Val::Px(1.0)),
+                    ..default()
+                },
+                children![(
+                    Text::new("\u{21c4}"), // turn-order sort mark
+                    TextFont {
+                        font: fonts.regular.clone().into(),
+                        font_size: FontSize::Px(12.0),
                         ..default()
                     },
-                    children![(
-                        Text::new("\u{21c4}"), // turn-order sort mark
-                        TextFont {
-                            font: fonts.regular.clone().into(),
-                            font_size: FontSize::Px(12.0),
-                            ..default()
-                        },
-                        TextColor(col(p.text_faint)),
-                    )],
-                ),
-            )],
+                    TextColor(col(p.text_faint)),
+                )],
+            ),)],
         ));
     }
 
@@ -622,25 +661,25 @@ fn chrome_button(p: &Palette, fonts: &UiFonts, label: &str) -> impl Bundle {
 /// `sync_inspector` (the text nodes carry marker components so the
 /// sync can rewrite them without rebuilding the panel).
 fn spawn_inspector(commands: &mut Commands, p: &Palette, fonts: &UiFonts, bottom: f32) -> Entity {
-    commands.spawn((
-        Node {
-            position_type: PositionType::Absolute,
-            right: Val::ZERO,
-            top: Val::Px(TOP_BAR_PX),
-            bottom: Val::Px(bottom),
-            width: Val::Px(INSPECTOR_PX),
-            display: Display::Flex,
-            flex_direction: FlexDirection::Column,
-            overflow: Overflow::clip_y(),
-            border: UiRect::left(Val::Px(1.0)),
-            ..default()
-        },
-        solid(p),
-        InspectorPanel,
-        children![
-            // Header
-            (
-                (
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::ZERO,
+                top: Val::Px(TOP_BAR_PX),
+                bottom: Val::Px(bottom),
+                width: Val::Px(INSPECTOR_PX),
+                display: Display::Flex,
+                flex_direction: FlexDirection::Column,
+                overflow: Overflow::clip_y(),
+                border: UiRect::left(Val::Px(1.0)),
+                ..default()
+            },
+            solid(p),
+            InspectorPanel,
+            children![
+                // Header
+                ((
                     Node {
                         height: Val::Px(30.0),
                         display: Display::Flex,
@@ -655,11 +694,9 @@ fn spawn_inspector(commands: &mut Commands, p: &Palette, fonts: &UiFonts, bottom
                         mono_bold(fonts, "ROOM INSPECTOR", 12.0, p.text),
                         mono(fonts, "\u{00d7}", 12.0, p.text_faint),
                     ],
-                ),
-            ),
-            // Telemetry rows (rewritten by sync_inspector).
-            (
-                (
+                ),),
+                // Telemetry rows (rewritten by sync_inspector).
+                ((
                     Node {
                         display: Display::Flex,
                         flex_direction: FlexDirection::Column,
@@ -678,11 +715,9 @@ fn spawn_inspector(commands: &mut Commands, p: &Palette, fonts: &UiFonts, bottom
                         inspector_row(fonts, p, "FOG", "fog"),
                         inspector_row(fonts, p, "SCENE", "scene"),
                     ],
-                ),
-            ),
-            // Token census header + rows.
-            (
-                (
+                ),),
+                // Token census header + rows.
+                ((
                     Node {
                         display: Display::Flex,
                         flex_direction: FlexDirection::Column,
@@ -698,11 +733,10 @@ fn spawn_inspector(commands: &mut Commands, p: &Palette, fonts: &UiFonts, bottom
                         inspector_row(fonts, p, "HP", "hp"),
                         inspector_row(fonts, p, "LAST ROLL", "roll"),
                     ],
-                ),
-            ),
-        ],
-    ))
-    .id()
+                ),),
+            ],
+        ))
+        .id()
 }
 
 /// One inspector row: a dim uppercase mono label (the design
@@ -865,9 +899,13 @@ pub fn cheat_overlay(
                 ChildOf(groups),
             ))
             .id();
-        commands.entity(col).with_child(mono_bold(&fonts, *group, 11.0, p.accent));
+        commands
+            .entity(col)
+            .with_child(mono_bold(&fonts, *group, 11.0, p.accent));
         for r in rows.iter() {
-            commands.entity(col).with_child(mono(&fonts, *r, 11.0, p.text));
+            commands
+                .entity(col)
+                .with_child(mono(&fonts, *r, 11.0, p.text));
         }
     }
     commands.entity(panel).with_child((
@@ -948,39 +986,48 @@ fn tray_keys(mode: InputMode) -> &'static [&'static str] {
 #[must_use]
 pub fn cheat_sheet() -> &'static [(&'static str, &'static [&'static str])] {
     &[
-        ("TABLE", &[
-            "Tab inspect mode",
-            "click select \u{b7} click cell move",
-            "esc deselect",
-            "z zone \u{b7} q end zone",
-            "n next round",
-            "r roll d20 \u{b7} x react menu",
-            "1-9 fire reaction slot",
-            "m view-as preview \u{b7} h set decoy",
-            "u undo \u{b7} shift+u redo",
-            "f toggle fog \u{b7} v toggle sight",
-            "p ping",
-            "c focus \u{b7} g grade \u{b7} t theme",
-            "i inspector panel",
-            "b draft mode",
-        ]),
-        ("MOVEMENT", &[
-            "WASD / arrows pan",
-            "wheel zoom",
-            "drag path preview \u{b7} release commits",
-        ]),
-        ("DRAFT", &[
-            "a room \u{b7} s corridor \u{b7} p polygon",
-            "d door \u{b7} z zone \u{b7} e elevate",
-            "[ ] brush width",
-            "Tab cycle kind \u{b7} i pick",
-            "Alt-drag subtract",
-            "u undo \u{b7} y redo",
-        ]),
-        ("INSPECT", &[
-            "Tab back to table",
-            "arrows pan \u{b7} wheel zoom",
-        ]),
+        (
+            "TABLE",
+            &[
+                "Tab inspect mode",
+                "click select \u{b7} click cell move",
+                "esc deselect",
+                "z zone \u{b7} q end zone",
+                "n next round",
+                "r roll d20 \u{b7} x react menu",
+                "1-9 fire reaction slot",
+                "m view-as preview \u{b7} h set decoy",
+                "u undo \u{b7} shift+u redo",
+                "f toggle fog \u{b7} v toggle sight",
+                "p ping",
+                "c focus \u{b7} g grade \u{b7} t theme",
+                "i inspector panel",
+                "b draft mode",
+            ],
+        ),
+        (
+            "MOVEMENT",
+            &[
+                "WASD / arrows pan",
+                "wheel zoom",
+                "drag path preview \u{b7} release commits",
+            ],
+        ),
+        (
+            "DRAFT",
+            &[
+                "a room \u{b7} s corridor \u{b7} p polygon",
+                "d door \u{b7} z zone \u{b7} e elevate",
+                "[ ] brush width",
+                "Tab cycle kind \u{b7} i pick",
+                "Alt-drag subtract",
+                "u undo \u{b7} y redo",
+            ],
+        ),
+        (
+            "INSPECT",
+            &["Tab back to table", "arrows pan \u{b7} wheel zoom"],
+        ),
     ]
 }
 
@@ -1042,12 +1089,7 @@ pub struct BrushButton(pub crate::draft::Brush);
 
 /// A tray brush button: chrome styling, active brush highlighted
 /// in accent (rubrication: gold = the live editing tool).
-fn brush_button(
-    p: &Palette,
-    fonts: &UiFonts,
-    b: crate::draft::Brush,
-    active: bool,
-) -> impl Bundle {
+fn brush_button(p: &Palette, fonts: &UiFonts, b: crate::draft::Brush, active: bool) -> impl Bundle {
     use crate::draft::Brush;
     let label = match b {
         Brush::Room => "r room",
@@ -1162,8 +1204,12 @@ pub fn sync_rails(
     for (bar_entity, bar) in bars.iter() {
         // Resolve this bar's camera -> window. Camera gone (window
         // closed): the chrome root goes with it; skip.
-        let Ok((xf, proj, target)) = cams.get(bar.cam) else { continue };
-        let RenderTarget::Window(wref) = *target else { continue };
+        let Ok((xf, proj, target)) = cams.get(bar.cam) else {
+            continue;
+        };
+        let RenderTarget::Window(wref) = *target else {
+            continue;
+        };
         let window: &Window = match wref {
             bevy::window::WindowRef::Primary => match primary.single() {
                 Ok(w) => w,
@@ -1174,7 +1220,9 @@ pub fn sync_rails(
                 Err(_) => continue,
             },
         };
-        let Projection::Orthographic(ortho) = proj else { continue };
+        let Projection::Orthographic(ortho) = proj else {
+            continue;
+        };
         let zoom = ortho.scale;
 
         // Bevy ortho semantics (verified against bevy_render's
@@ -1202,8 +1250,7 @@ pub fn sync_rails(
                 let world_left = cx - lw / 2.0 * zoom + bar.lead_px * zoom;
                 let rail_len = lw - bar.lead_px - bar.trail_px;
                 let start = world_left.div_euclid(CELL_PX) as i32;
-                let first_size =
-                    pitch - (world_left - start as f32 * CELL_PX) / zoom;
+                let first_size = pitch - (world_left - start as f32 * CELL_PX) / zoom;
                 make_plan(start, pitch, rail_len, first_size)
             }
             Axis::Y => {
@@ -1216,8 +1263,7 @@ pub fn sync_rails(
                 // The leading cell pokes ABOVE the rail's top edge:
                 // its visible height runs from its bottom (start*C)
                 // up to world_top.
-                let first_size =
-                    (world_top - start as f32 * CELL_PX) / zoom;
+                let first_size = (world_top - start as f32 * CELL_PX) / zoom;
                 make_plan(start, pitch, rail_len, first_size)
             }
         };
@@ -1266,8 +1312,16 @@ pub fn sync_rails(
                     Node {
                         // X cells size their width; Y cells their
                         // height. The other axis fills the bar.
-                        width: if bar.axis == Axis::X { Val::Px(along) } else { Val::Percent(100.0) },
-                        height: if bar.axis == Axis::Y { Val::Px(along) } else { Val::Percent(100.0) },
+                        width: if bar.axis == Axis::X {
+                            Val::Px(along)
+                        } else {
+                            Val::Percent(100.0)
+                        },
+                        height: if bar.axis == Axis::Y {
+                            Val::Px(along)
+                        } else {
+                            Val::Percent(100.0)
+                        },
                         flex_shrink: 0.0,
                         justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
@@ -1425,7 +1479,10 @@ pub fn sync_init_rail(
                             justify_content: JustifyContent::Center,
                             align_items: AlignItems::Center,
                             border: UiRect::all(Val::Px(if active { 2.0 } else { 1.0 })),
-                            border_radius: BorderRadius::all(CornerRadius { x: Val::Px(15.0), y: Val::Px(15.0) }),
+                            border_radius: BorderRadius::all(CornerRadius {
+                                x: Val::Px(15.0),
+                                y: Val::Px(15.0)
+                            }),
                             ..default()
                         },
                         BackgroundColor(col(p.surface_alt)),
@@ -1453,7 +1510,10 @@ pub fn sync_init_rail(
                                     height: Val::Px(14.0),
                                     justify_content: JustifyContent::Center,
                                     align_items: AlignItems::Center,
-                                    border_radius: BorderRadius::all(CornerRadius { x: Val::Px(7.0), y: Val::Px(7.0) }),
+                                    border_radius: BorderRadius::all(CornerRadius {
+                                        x: Val::Px(7.0),
+                                        y: Val::Px(7.0)
+                                    }),
                                     ..default()
                                 },
                                 BackgroundColor(col(p.bg)),
@@ -1490,11 +1550,18 @@ pub fn sync_init_rail(
                     Node {
                         padding: UiRect::axes(Val::Px(5.0), Val::Px(1.0)),
                         border: UiRect::all(Val::Px(1.0)),
-                        border_radius: BorderRadius::all(CornerRadius { x: Val::Px(3.0), y: Val::Px(3.0) }),
+                        border_radius: BorderRadius::all(CornerRadius {
+                            x: Val::Px(3.0),
+                            y: Val::Px(3.0),
+                        }),
                         ..default()
                     },
                     BackgroundColor(col(p.surface)),
-                    BorderColor::all(col(if cond == "concentrating" { p.warning } else { p.border })),
+                    BorderColor::all(col(if cond == "concentrating" {
+                        p.warning
+                    } else {
+                        p.border
+                    })),
                     children![(
                         Text::new(cond_abbr(cond)),
                         TextFont {
@@ -1502,7 +1569,11 @@ pub fn sync_init_rail(
                             font_size: FontSize::Px(9.0),
                             ..default()
                         },
-                        TextColor(col(if cond == "concentrating" { p.warning } else { p.text_faint })),
+                        TextColor(col(if cond == "concentrating" {
+                            p.warning
+                        } else {
+                            p.text_faint
+                        })),
                     )],
                 ))
                 .id();
@@ -1626,44 +1697,76 @@ pub fn sync_inspector(
         .and_then(|id| tokens.iter().find(|v| v.id == id));
     let texts = [
         ("scene", map.format.unwrap_or("tactical-sketch").to_string()),
-        ("extent", format!(
-            "{} x {} \u{b7} {} x {} ft",
-            map.cells_x, map.cells_y, map.cells_x * 5, map.cells_y * 5
-        )),
-        ("terrain", format!(
-            "{blocked} blocked \u{b7} {open} open \u{b7} {difficult} difficult"
-        )),
-        ("fog", format!(
-            "{explored}/{total} explored ({}%)",
-            if total == 0 { 0 } else { explored * 100 / total }
-        )),
-        ("census", format!(
-            "party {party} \u{b7} hostile {hostile} \u{b7} neutral {neutral}"
-        )),
-        ("selected", match selected {
-            Some(v) => format!("{} \u{b7} {}", v.label, v.faction_str),
-            None => "none".into(),
-        }),
+        (
+            "extent",
+            format!(
+                "{} x {} \u{b7} {} x {} ft",
+                map.cells_x,
+                map.cells_y,
+                map.cells_x * 5,
+                map.cells_y * 5
+            ),
+        ),
+        (
+            "terrain",
+            format!("{blocked} blocked \u{b7} {open} open \u{b7} {difficult} difficult"),
+        ),
+        (
+            "fog",
+            format!(
+                "{explored}/{total} explored ({}%)",
+                if total == 0 {
+                    0
+                } else {
+                    explored * 100 / total
+                }
+            ),
+        ),
+        (
+            "census",
+            format!("party {party} \u{b7} hostile {hostile} \u{b7} neutral {neutral}"),
+        ),
+        (
+            "selected",
+            match selected {
+                Some(v) => format!("{} \u{b7} {}", v.label, v.faction_str),
+                None => "none".into(),
+            },
+        ),
         // The inline HP/status widget (reviewer): the selected
         // token's tier-resolved HP plus its conditions, so the
         // panel is interactive rather than read-only prose.
-        ("hp", match selected {
-            Some(v) => {
-                let mut s = crate::viewas::selected_hp_text(*view_as, v);
-                if !v.conditions.is_empty() {
-                    s.push_str(&format!(" \u{b7} {}", v.conditions.join(", ")));
+        (
+            "hp",
+            match selected {
+                Some(v) => {
+                    let mut s = crate::viewas::selected_hp_text(*view_as, v);
+                    if !v.conditions.is_empty() {
+                        s.push_str(&format!(" \u{b7} {}", v.conditions.join(", ")));
+                    }
+                    s
                 }
-                s
-            }
-            None => "-".into(),
-        }),
+                None => "-".into(),
+            },
+        ),
         // The newest roll card (moved out of the floating pill).
-        ("roll", mirror.cards.last().map(|c| format!(
-            "{}: {}{}",
-            c.spec.label,
-            c.total.map(|t| t.to_string()).unwrap_or_else(|| "pending".into()),
-            if c.crit { " CRIT" } else { "" }
-        )).unwrap_or_else(|| "-".into())),
+        (
+            "roll",
+            mirror
+                .cards
+                .last()
+                .map(|c| {
+                    format!(
+                        "{}: {}{}",
+                        c.spec.label,
+                        c.total
+                            .map(|t| t.to_string())
+                            .unwrap_or_else(|| "pending".into()),
+                        if c.crit { " CRIT" } else { "" }
+                    )
+                })
+                .unwrap_or_else(|| "-".into()),
+        ),
     ];
     for (mut text, line) in lines.iter_mut() {
         if let Some((_, t)) = texts.iter().find(|(k, _)| *k == line.0) {
@@ -1804,9 +1907,26 @@ pub fn retheme_chrome(
     for cam in [Some(cams.dm), cams.player].into_iter().flatten() {
         if live.get(cam).is_ok() {
             let is_dm = cam == cams.dm;
-            let insp = if is_dm { *inspector } else { InspectorOpen(false) };
-            let log_open = if is_dm { *log_open } else { crate::log::LogOpen(false) };
-            spawn_chrome_for(&mut commands, cam, &theme, &fonts, &assets, &insp, &log_open, is_dm);
+            let insp = if is_dm {
+                *inspector
+            } else {
+                InspectorOpen(false)
+            };
+            let log_open = if is_dm {
+                *log_open
+            } else {
+                crate::log::LogOpen(false)
+            };
+            spawn_chrome_for(
+                &mut commands,
+                cam,
+                &theme,
+                &fonts,
+                &assets,
+                &insp,
+                &log_open,
+                is_dm,
+            );
         }
     }
 }

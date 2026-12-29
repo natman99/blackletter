@@ -18,7 +18,10 @@ use blackletter_table::state::{Encounter, Token};
 
 fn delta_strategy() -> BoxedStrategy<SheetDelta> {
     prop_oneof![
-        any::<i32>().prop_map(|a| SheetDelta::AdjustHp { amount: a % 50, temp: a % 10 }),
+        any::<i32>().prop_map(|a| SheetDelta::AdjustHp {
+            amount: a % 50,
+            temp: a % 10
+        }),
         (1u8..=5u8).prop_map(|l| SheetDelta::SpendSlot { level: l }),
         "[Blinded|Poisoned|Restrained]".prop_map(|n| SheetDelta::AddCondition { name: n }),
         "[Blinded|Poisoned|Restrained]".prop_map(|n| SheetDelta::RemoveCondition { name: n }),
@@ -42,12 +45,21 @@ fn temp_dir(tag: &str) -> PathBuf {
     d
 }
 
-fn seed_actor(dir: &PathBuf, n_tokens: usize, decoy: bool) -> (TableActor, EncounterId, Vec<TokenId>) {
+fn seed_actor(
+    dir: &PathBuf,
+    n_tokens: usize,
+    decoy: bool,
+) -> (TableActor, EncounterId, Vec<TokenId>) {
     let conn = wal::open(&dir.join("events.db")).unwrap();
     let mut a = TableActor::new(conn, 64);
     let enc = EncounterId::new_v4();
     let mut ids = Vec::new();
-    let mut e = Encounter { id: enc, tokens: vec![], zones: vec![], ..Default::default() };
+    let mut e = Encounter {
+        id: enc,
+        tokens: vec![],
+        zones: vec![],
+        ..Default::default()
+    };
     for i in 0..n_tokens {
         let t = Token {
             id: TokenId::new_v4(),

@@ -430,8 +430,8 @@ mod tests {
     fn spells_predate_zone_tags() {
         // Phase 0 back-compat: spell JSON written before zone_tags
         // existed loads with the tag list empty.
-        let mut json = serde_json::to_value(crate::sheet::spells::Spell::default())
-            .expect("spell serializes");
+        let mut json =
+            serde_json::to_value(crate::sheet::spells::Spell::default()).expect("spell serializes");
         let obj = json.as_object_mut().expect("spell is an object");
         obj.remove("zone_tags");
         let loaded: crate::sheet::spells::Spell =
@@ -479,7 +479,11 @@ mod tests {
             ]
         );
         let spell = Spell::try_from_database(tagged, &Character::default()).expect("converts");
-        assert_eq!(spell.zone_tags.len(), 3, "conversion carries the authored tags");
+        assert_eq!(
+            spell.zone_tags.len(),
+            3,
+            "conversion carries the authored tags"
+        );
     }
 
     #[test]
@@ -495,7 +499,8 @@ mod tests {
     /// "Missing component" with no way to find the row.
     #[cfg(feature = "serde")]
     #[test]
-    fn malformed_component_names_the_spell() {        let db = DatabaseSpell {
+    fn malformed_component_names_the_spell() {
+        let db = DatabaseSpell {
             name: "Leomund's Secret Chest".to_string(),
             components: vec!["V".to_string(), "3 feet by 2 feet by 2 feet".to_string()],
             ..Default::default()

@@ -236,12 +236,28 @@ mod tests {
         let d = grid_distance(DiagonalMode::FiveTenFive, Pos(0, 0), Pos(5, 3));
         assert_eq!(d, 40);
         // Pure orthogonal and pure diagonal sanity.
-        assert_eq!(grid_distance(DiagonalMode::FiveTenFive, Pos(0, 0), Pos(4, 0)), 20);
-        assert_eq!(grid_distance(DiagonalMode::FiveTenFive, Pos(0, 0), Pos(3, 3)), 30);
-        assert_eq!(grid_distance(DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(3, 3)), 15);
-        assert_eq!(grid_distance(DiagonalMode::Euclidean, Pos(0, 0), Pos(3, 3)), 24);
+        assert_eq!(
+            grid_distance(DiagonalMode::FiveTenFive, Pos(0, 0), Pos(4, 0)),
+            20
+        );
+        assert_eq!(
+            grid_distance(DiagonalMode::FiveTenFive, Pos(0, 0), Pos(3, 3)),
+            30
+        );
+        assert_eq!(
+            grid_distance(DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(3, 3)),
+            15
+        );
+        assert_eq!(
+            grid_distance(DiagonalMode::Euclidean, Pos(0, 0), Pos(3, 3)),
+            24
+        );
         // Self-distance is zero in every mode.
-        for m in [DiagonalMode::FiveFiveFive, DiagonalMode::FiveTenFive, DiagonalMode::Euclidean] {
+        for m in [
+            DiagonalMode::FiveFiveFive,
+            DiagonalMode::FiveTenFive,
+            DiagonalMode::Euclidean,
+        ] {
             assert_eq!(grid_distance(m, Pos(7, -2), Pos(7, -2)), 0);
         }
     }
@@ -249,29 +265,59 @@ mod tests {
     #[test]
     fn difficult_terrain_doubles_and_never_stacks() {
         let plain = Cell::default();
-        let hard = Cell { difficult: true, ..Default::default() };
+        let hard = Cell {
+            difficult: true,
+            ..Default::default()
+        };
         let o = Pos(0, 0);
-        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, o, Pos(1, 0), &plain, &plain), 5);
+        assert_eq!(
+            step_cost(DiagonalMode::FiveFiveFive, o, Pos(1, 0), &plain, &plain),
+            5
+        );
         // SRD: "costs 1 extra foot" per foot -> 2x, and multiple
         // sources (the bit is one bit) can't exceed that.
-        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, o, Pos(1, 0), &plain, &hard), 10);
-        assert_eq!(step_cost(DiagonalMode::FiveTenFive, o, Pos(1, 1), &plain, &hard), 20);
+        assert_eq!(
+            step_cost(DiagonalMode::FiveFiveFive, o, Pos(1, 0), &plain, &hard),
+            10
+        );
+        assert_eq!(
+            step_cost(DiagonalMode::FiveTenFive, o, Pos(1, 1), &plain, &hard),
+            20
+        );
     }
 
     #[test]
     fn diagonal_modes() {
         let o = Pos(0, 0);
         let c = Cell::default();
-        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, o, Pos(1, 1), &c, &c), 5);
-        assert_eq!(step_cost(DiagonalMode::FiveTenFive, o, Pos(1, 1), &c, &c), 10);
+        assert_eq!(
+            step_cost(DiagonalMode::FiveFiveFive, o, Pos(1, 1), &c, &c),
+            5
+        );
+        assert_eq!(
+            step_cost(DiagonalMode::FiveTenFive, o, Pos(1, 1), &c, &c),
+            10
+        );
         assert_eq!(step_cost(DiagonalMode::Euclidean, o, Pos(1, 1), &c, &c), 8);
     }
 
     #[test]
     fn elevation_adds_five_per_level_of_climb() {
-        let up = Cell { z: 2, ..Default::default() };
+        let up = Cell {
+            z: 2,
+            ..Default::default()
+        };
         let ground = Cell::default();
-        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(1, 0), &ground, &up), 15);
+        assert_eq!(
+            step_cost(
+                DiagonalMode::FiveFiveFive,
+                Pos(0, 0),
+                Pos(1, 0),
+                &ground,
+                &up
+            ),
+            15
+        );
     }
 
     #[test]
@@ -279,16 +325,70 @@ mod tests {
         // The 2026-12-23 fix: absolute-destination cost charged
         // every step ON a high plateau. Relative Δz: walking level
         // at level 3 costs the plain 5.
-        let high = Cell { z: 3, ..Default::default() };
-        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(1, 0), &high, &high), 5);
+        let high = Cell {
+            z: 3,
+            ..Default::default()
+        };
+        assert_eq!(
+            step_cost(
+                DiagonalMode::FiveFiveFive,
+                Pos(0, 0),
+                Pos(1, 0),
+                &high,
+                &high
+            ),
+            5
+        );
         // Descending is free (no refund, no charge).
-        let low = Cell { z: 1, ..Default::default() };
-        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(1, 0), &high, &low), 5);
+        let low = Cell {
+            z: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            step_cost(
+                DiagonalMode::FiveFiveFive,
+                Pos(0, 0),
+                Pos(1, 0),
+                &high,
+                &low
+            ),
+            5
+        );
         // One level up from the low cell: +5.
-        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(1, 0), &low, &high), 15);
+        assert_eq!(
+            step_cost(
+                DiagonalMode::FiveFiveFive,
+                Pos(0, 0),
+                Pos(1, 0),
+                &low,
+                &high
+            ),
+            15
+        );
         // Negative levels (a pit) climb relative to their neighbor.
-        let pit = Cell { z: -1, ..Default::default() };
-        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(1, 0), &Cell::default(), &pit), 5);
-        assert_eq!(step_cost(DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(1, 0), &pit, &Cell::default()), 10);
+        let pit = Cell {
+            z: -1,
+            ..Default::default()
+        };
+        assert_eq!(
+            step_cost(
+                DiagonalMode::FiveFiveFive,
+                Pos(0, 0),
+                Pos(1, 0),
+                &Cell::default(),
+                &pit
+            ),
+            5
+        );
+        assert_eq!(
+            step_cost(
+                DiagonalMode::FiveFiveFive,
+                Pos(0, 0),
+                Pos(1, 0),
+                &pit,
+                &Cell::default()
+            ),
+            10
+        );
     }
 }

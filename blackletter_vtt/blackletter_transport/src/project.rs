@@ -37,8 +37,8 @@ use blackletter_protocol::ids::{SessionId, TokenId, ZoneId};
 use blackletter_protocol::messages::{
     MessageBody, PlayerProjection, ProjectionToken, ProjectionZone,
 };
-use blackletter_table::policy::{HpTruth, Viewer, hp_policy, render_hp, render_slots};
 use blackletter_server::actor::World;
+use blackletter_table::policy::{HpTruth, Viewer, hp_policy, render_hp, render_slots};
 
 /// Who a registered session is, as the auth hook decided. The role
 /// a connection *claimed* in `Hello` is not trusted — this type is
@@ -96,7 +96,12 @@ impl HiddenZones {
 /// The per-viewer snapshot a Welcome carries (the connect/reconnect
 /// state a client renders before deltas arrive).
 #[must_use]
-pub fn welcome_projection(world: &World, hidden: &HiddenZones, role: &Role, session: SessionId) -> PlayerProjection {
+pub fn welcome_projection(
+    world: &World,
+    hidden: &HiddenZones,
+    role: &Role,
+    session: SessionId,
+) -> PlayerProjection {
     let viewer = role.viewer(session);
     let own = own_token(role);
     let mut tokens = Vec::new();
@@ -111,7 +116,10 @@ pub fn welcome_projection(world: &World, hidden: &HiddenZones, role: &Role, sess
                 hp: render_hp(&hp_policy(
                     &viewer,
                     own == Some(t.id),
-                    HpTruth { current: t.hp_current, max: t.hp_max },
+                    HpTruth {
+                        current: t.hp_current,
+                        max: t.hp_max,
+                    },
                     t.decoy_hp.map(decoy_truth),
                 )),
                 slots: render_slots(&viewer, own == Some(t.id), t.slots.clone()),
@@ -119,7 +127,9 @@ pub fn welcome_projection(world: &World, hidden: &HiddenZones, role: &Role, sess
             });
         }
         for z in &enc.zones {
-            if viewer != Viewer::Dm && (hidden.contains(&z.id) || z.tags.iter().any(|t| t.to_string() == "hidden")) {
+            if viewer != Viewer::Dm
+                && (hidden.contains(&z.id) || z.tags.iter().any(|t| t.to_string() == "hidden"))
+            {
                 continue; // absent, not flagged
             }
             zones.push(ProjectionZone {
@@ -143,7 +153,8 @@ fn own_token(role: &Role) -> Option<TokenId> {
 
 /// The campaign's optional policy over custom bodies: rewrite or
 /// drop. `None` result = the viewer receives nothing for it.
-pub type CustomFilter = dyn Fn(&str, &serde_json::Value, &Role) -> Option<serde_json::Value> + Send + Sync;
+pub type CustomFilter =
+    dyn Fn(&str, &serde_json::Value, &Role) -> Option<serde_json::Value> + Send + Sync;
 
 /// The world's truth for a token (None = unknown token: the body is
 /// stale, drop it rather than guess a view). The decoy mask is
@@ -155,15 +166,23 @@ fn truth(world: &World, token: TokenId) -> Option<(HpTruth, Option<HpTruth>)> {
         .values()
         .flat_map(|e| e.tokens.iter())
         .find(|t| t.id == token)
-        .map(|t| (
-            HpTruth { current: t.hp_current, max: t.hp_max },
-            t.decoy_hp.map(|(c, m)| HpTruth { current: c, max: m }),
-        ))
+        .map(|t| {
+            (
+                HpTruth {
+                    current: t.hp_current,
+                    max: t.hp_max,
+                },
+                t.decoy_hp.map(|(c, m)| HpTruth { current: c, max: m }),
+            )
+        })
 }
 
 /// The token's decoy mask as the policy engine wants it.
 fn decoy_truth(decoy: (i32, i32)) -> HpTruth {
-    HpTruth { current: decoy.0, max: decoy.1 }
+    HpTruth {
+        current: decoy.0,
+        max: decoy.1,
+    }
 }
 
 /// Project one DM-truth body for one viewer. `None` = the viewer
@@ -186,14 +205,18 @@ pub fn project(
     // Number is the DM-truth view; players get their tier).
     match body {
         MessageBody::TokenHp { token, .. } => {
-            let Some((truth, decoy)) = truth(world, *token) else { return Vec::new() };
+            let Some((truth, decoy)) = truth(world, *token) else {
+                return Vec::new();
+            };
             return vec![MessageBody::TokenHp {
                 token: *token,
                 hp: render_hp(&hp_policy(&viewer, own == Some(*token), truth, decoy)),
             }];
         }
         MessageBody::HpDelta { token, delta, .. } => {
-            let Some((truth, decoy)) = truth(world, *token) else { return Vec::new() };
+            let Some((truth, decoy)) = truth(world, *token) else {
+                return Vec::new();
+            };
             return vec![MessageBody::HpDelta {
                 token: *token,
                 delta: *delta,
@@ -208,12 +231,16 @@ pub fn project(
             if viewer == Viewer::Dm {
                 return vec![body.clone()];
             }
-            let Some((_, _)) = truth(world, *token) else { return Vec::new() };
+            let Some((_, _)) = truth(world, *token) else {
+                return Vec::new();
+            };
             let shown = match decoy {
                 Some(d) => decoy_truth(*d),
                 // Cleared: the player falls back to their tier.
                 None => {
-                    let Some((truth, _)) = truth(world, *token) else { return Vec::new() };
+                    let Some((truth, _)) = truth(world, *token) else {
+                        return Vec::new();
+                    };
                     return vec![MessageBody::TokenHp {
                         token: *token,
                         hp: render_hp(&hp_policy(&viewer, own == Some(*token), truth, None)),
@@ -237,7 +264,11 @@ pub fn project(
         MessageBody::Whispered { to, from, text } => {
             let recipient = viewer != Viewer::PublicScreen && to.contains(&session);
             if viewer == Viewer::Dm || recipient {
-                return vec![MessageBody::Chat { from: from.clone(), text: text.clone(), whisper: true }];
+                return vec![MessageBody::Chat {
+                    from: from.clone(),
+                    text: text.clone(),
+                    whisper: true,
+                }];
             }
             return Vec::new();
         }
@@ -247,7 +278,10 @@ pub fn project(
             None => return vec![body.clone()],
             Some(f) => {
                 return f(kind, payload, role)
-                    .map(|payload| MessageBody::Custom { kind: kind.clone(), payload })
+                    .map(|payload| MessageBody::Custom {
+                        kind: kind.clone(),
+                        payload,
+                    })
                     .into_iter()
                     .collect();
             }

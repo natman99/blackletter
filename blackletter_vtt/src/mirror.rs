@@ -82,7 +82,14 @@ pub fn instance_tags(labels: &[String]) -> Vec<(usize, String)> {
                 let initial = l.chars().next().unwrap_or('?').to_ascii_uppercase();
                 (n, format!("{initial}{n}"))
             } else {
-                (n, l.chars().next().unwrap_or('?').to_ascii_uppercase().to_string())
+                (
+                    n,
+                    l.chars()
+                        .next()
+                        .unwrap_or('?')
+                        .to_ascii_uppercase()
+                        .to_string(),
+                )
             }
         })
         .collect()
@@ -139,7 +146,10 @@ pub fn sync_tokens(
         table.encounter,
         // Seed at the map center so the tokens are on screen from
         // frame one (imported maps run 0..cells, not around origin).
-        Pos(map.origin.0 + map.cells_x / 2, map.origin.1 + map.cells_y / 2),
+        Pos(
+            map.origin.0 + map.cells_x / 2,
+            map.origin.1 + map.cells_y / 2,
+        ),
     );
     session.send(crate::session::SessionIn::Seed(enc.clone()));
     let p = &theme.palette;
@@ -178,13 +188,11 @@ pub fn sync_tokens(
         // without bright fills competing. The decoy marker keeps the
         // body but as a matte warm cast (DM-side tell only; the wire
         // never carries it).
-        let body_mat = materials.add(ColorMaterial::from(
-            if t.decoy_hp.is_some() {
-                Color::srgb(0.28, 0.19, 0.15) // decoyed: charcoal with a warm cast
-            } else {
-                crate::chrome::col(p.surface_alt)
-            },
-        ));
+        let body_mat = materials.add(ColorMaterial::from(if t.decoy_hp.is_some() {
+            Color::srgb(0.28, 0.19, 0.15) // decoyed: charcoal with a warm cast
+        } else {
+            crate::chrome::col(p.surface_alt)
+        }));
         let ring_mat = materials.add(ColorMaterial::from(ring));
         let casing_mat = materials.add(ColorMaterial::from(bg));
         // The tag chip carries the faction ring color (strict
@@ -205,63 +213,71 @@ pub fn sync_tokens(
             (
                 Mesh2d(circle_mesh.clone()),
                 MeshMaterial2d(mat),
-                Transform::from_xyz(0.0, 0.0, z).with_scale(Vec3::splat(diameter / CIRCLE_DIAMETER)),
+                Transform::from_xyz(0.0, 0.0, z)
+                    .with_scale(Vec3::splat(diameter / CIRCLE_DIAMETER)),
             )
         };
-        let token_entity = commands.spawn((
-            // The body disc is a child too (uniform treatment);
-            // the TokenView entity is the stack's anchor.
-            // Visibility on the anchor: the disc/tag/text children
-            // require it (via Sprite/Mesh2d/Text2d), and Bevy's
-            // B0004 check warns per child when the PARENT lacks
-            // InheritedVisibility (log spam every spawn/rebuild).
-            Visibility::default(),
-            Transform::from_translation(pos),
-            TokenView {
-                id: t.id,
-                label: t.label.clone(),
-                hp_current: t.hp_current,
-                hp_max: t.hp_max,
-                decoy_hp: t.decoy_hp,
-                body_mat: body_mat.clone(),
-                faction: t.faction,
-                order: i,
-                instance,
-                instance_label: instance_label.clone(),
-                conditions,
-                light: t.light,
-                faction_str: faction_str(t.faction),
-            },
-            // Shared table content: both windows draw it (layer 0).
-            crate::TABLE_LAYER,
-            children![
-                disc(body, body_mat, 0.0),
-                // 2.5px ring band + 1px bg knock-out casing (the
-                // reviewer's strict-rubrication widths).
-                disc(body + 5.0, ring_mat, -0.5),
-                disc(body + 7.0, casing_mat, -1.0),
-                (
-                    Mesh2d(square_mesh.clone()),
-                    MeshMaterial2d(tag_mat),
-                    Transform::from_xyz(body * 0.35, -body * 0.35, 0.1).with_scale(Vec3::splat(14.0)),
-                    TokenTag,
-                ),
-                // The instance letter rides the node center (mono,
-                // the vendored face): `M`, `S1`, ... — the rail and
-                // the map token read as the same combatant.
-                (
-                    Text2d(instance_label.clone()),
-                    TextFont {
-                        font: fonts.regular.clone().into(),
-                        font_size: FontSize::Px(if instance_label.len() > 1 { 12.0 } else { 16.0 }),
-                        ..default()
-                    },
-                    TextColor(crate::chrome::col(p.text)),
-                    crate::TABLE_LAYER,
-                    Transform::from_xyz(0.0, -2.0, 0.2),
-                ),
-            ],
-        )).id();
+        let token_entity = commands
+            .spawn((
+                // The body disc is a child too (uniform treatment);
+                // the TokenView entity is the stack's anchor.
+                // Visibility on the anchor: the disc/tag/text children
+                // require it (via Sprite/Mesh2d/Text2d), and Bevy's
+                // B0004 check warns per child when the PARENT lacks
+                // InheritedVisibility (log spam every spawn/rebuild).
+                Visibility::default(),
+                Transform::from_translation(pos),
+                TokenView {
+                    id: t.id,
+                    label: t.label.clone(),
+                    hp_current: t.hp_current,
+                    hp_max: t.hp_max,
+                    decoy_hp: t.decoy_hp,
+                    body_mat: body_mat.clone(),
+                    faction: t.faction,
+                    order: i,
+                    instance,
+                    instance_label: instance_label.clone(),
+                    conditions,
+                    light: t.light,
+                    faction_str: faction_str(t.faction),
+                },
+                // Shared table content: both windows draw it (layer 0).
+                crate::TABLE_LAYER,
+                children![
+                    disc(body, body_mat, 0.0),
+                    // 2.5px ring band + 1px bg knock-out casing (the
+                    // reviewer's strict-rubrication widths).
+                    disc(body + 5.0, ring_mat, -0.5),
+                    disc(body + 7.0, casing_mat, -1.0),
+                    (
+                        Mesh2d(square_mesh.clone()),
+                        MeshMaterial2d(tag_mat),
+                        Transform::from_xyz(body * 0.35, -body * 0.35, 0.1)
+                            .with_scale(Vec3::splat(14.0)),
+                        TokenTag,
+                    ),
+                    // The instance letter rides the node center (mono,
+                    // the vendored face): `M`, `S1`, ... — the rail and
+                    // the map token read as the same combatant.
+                    (
+                        Text2d(instance_label.clone()),
+                        TextFont {
+                            font: fonts.regular.clone().into(),
+                            font_size: FontSize::Px(if instance_label.len() > 1 {
+                                12.0
+                            } else {
+                                16.0
+                            }),
+                            ..default()
+                        },
+                        TextColor(crate::chrome::col(p.text)),
+                        crate::TABLE_LAYER,
+                        Transform::from_xyz(0.0, -2.0, 0.2),
+                    ),
+                ],
+            ))
+            .id();
         // Light discs attach after the spawn (the children! macro
         // takes bundles, not pre-spawned entities).
         if !light_children.is_empty() {
@@ -304,9 +320,9 @@ fn spawn_light_discs(
             commands
                 .spawn((
                     Mesh2d(circle.clone()),
-                    MeshMaterial2d(materials.add(ColorMaterial::from(Color::srgba(
-                        0.95, 0.80, 0.45, 0.06,
-                    )))),
+                    MeshMaterial2d(
+                        materials.add(ColorMaterial::from(Color::srgba(0.95, 0.80, 0.45, 0.06))),
+                    ),
                     Transform::from_xyz(0.0, 0.0, -0.7)
                         .with_scale(Vec3::splat(light_radius_px(dim))),
                     TokenLightDisc(owner),
@@ -320,9 +336,9 @@ fn spawn_light_discs(
             commands
                 .spawn((
                     Mesh2d(circle),
-                    MeshMaterial2d(materials.add(ColorMaterial::from(Color::srgba(
-                        0.95, 0.80, 0.45, 0.12,
-                    )))),
+                    MeshMaterial2d(
+                        materials.add(ColorMaterial::from(Color::srgba(0.95, 0.80, 0.45, 0.12))),
+                    ),
                     Transform::from_xyz(0.0, 0.0, -0.6)
                         .with_scale(Vec3::splat(light_radius_px(bright))),
                     TokenLightDisc(owner),
@@ -373,7 +389,10 @@ pub fn apply_outcomes(
         // Duplicate acks carry no bodies (the dedup ring caught a
         // replayed op): nothing to record, but read the outcome so
         // the field's use stays explicit.
-        if matches!(out.outcome, blackletter_server::actor::Outcome::Duplicate { .. }) {
+        if matches!(
+            out.outcome,
+            blackletter_server::actor::Outcome::Duplicate { .. }
+        ) {
             continue;
         }
         crate::log::record(&mut log, &out, &names, &zone_labels);
@@ -466,14 +485,20 @@ pub fn apply_outcomes(
                             Color::srgba(0.95, 0.85, 0.30, 0.9),
                             Vec2::splat(CELL_PX * 0.5),
                         ),
-                        Transform::from_translation(
-                            cell_to_world(Pos(cell.0, cell.1)) + Vec3::Z,
-                        ),
-                        Ping { born: time.elapsed_secs() },
+                        Transform::from_translation(cell_to_world(Pos(cell.0, cell.1)) + Vec3::Z),
+                        Ping {
+                            born: time.elapsed_secs(),
+                        },
                         crate::TABLE_LAYER,
                     ));
                 }
-                blackletter_protocol::messages::MessageBody::ZonePlaced { zone, label, shape, tags, .. } => {
+                blackletter_protocol::messages::MessageBody::ZonePlaced {
+                    zone,
+                    label,
+                    shape,
+                    tags,
+                    ..
+                } => {
                     // Mirror-side: the actor already resolved tags
                     // from the corpus; the view data caches what the
                     // renderer and hit-testing need. `hidden` zones
@@ -502,7 +527,10 @@ pub fn apply_outcomes(
                     zones.prompts.retain(|p| p.caster != caster);
                     zones.prompts.push(ConcPrompt { caster, dc });
                 }
-                blackletter_protocol::messages::MessageBody::ConcentrationBroken { caster, zones: gone } => {
+                blackletter_protocol::messages::MessageBody::ConcentrationBroken {
+                    caster,
+                    zones: gone,
+                } => {
                     zones.prompts.retain(|p| p.caster != caster);
                     for z in gone {
                         zones.zones.retain(|v| v.id != z);
@@ -532,7 +560,11 @@ pub fn apply_outcomes(
                         zones.cards.remove(0);
                     }
                 }
-                blackletter_protocol::messages::MessageBody::Rejected { op_id, kind, reason } => {
+                blackletter_protocol::messages::MessageBody::Rejected {
+                    op_id,
+                    kind,
+                    reason,
+                } => {
                     // The cockpit's rejection toast (DM layer 1): the
                     // player window never sees rejections for commands
                     // it didn't send.
@@ -595,7 +627,10 @@ impl ZoneMirror {
     /// Zones covering a cell, in placement order (last = drawn on
     /// top = the one `q` ends).
     #[must_use]
-    pub fn zones_at(&self, cell: blackletter_table::grid::Pos) -> Vec<blackletter_protocol::ids::ZoneId> {
+    pub fn zones_at(
+        &self,
+        cell: blackletter_table::grid::Pos,
+    ) -> Vec<blackletter_protocol::ids::ZoneId> {
         self.zones
             .iter()
             .filter(|z| blackletter_table::zones::shape_covers(&z.shape, cell))
@@ -648,7 +683,10 @@ pub fn zone_theme_sync(
     }
     let t = &theme.map_tokens;
     for (handle, color) in [
-        (&zone_mats.fill, crate::chrome::col(t.aoe_fill).with_alpha(0.22)),
+        (
+            &zone_mats.fill,
+            crate::chrome::col(t.aoe_fill).with_alpha(0.22),
+        ),
         (&zone_mats.stroke, crate::chrome::col(t.aoe_stroke)),
         (&zone_mats.casing, crate::chrome::col(theme.palette.bg)),
     ] {
@@ -670,7 +708,11 @@ pub fn spawn_zone(
     z: &ZoneViewData,
 ) {
     use blackletter_protocol::commands::ZoneShape;
-    let layers = if z.hidden { crate::DM_LAYER } else { crate::TABLE_LAYER };
+    let layers = if z.hidden {
+        crate::DM_LAYER
+    } else {
+        crate::TABLE_LAYER
+    };
     let center = match z.shape {
         ZoneShape::Circle { center, .. }
         | ZoneShape::Square { center, .. }
@@ -678,7 +720,12 @@ pub fn spawn_zone(
     };
     let pos = cell_to_world(blackletter_table::grid::Pos(center.0, center.1));
     let anchor = commands
-        .spawn((Visibility::default(), Transform::from_translation(pos), ZoneView { id: z.id }, layers))
+        .spawn((
+            Visibility::default(),
+            Transform::from_translation(pos),
+            ZoneView { id: z.id },
+            layers,
+        ))
         .id();
     match z.shape {
         ZoneShape::Circle { radius_ft, .. } => {
@@ -692,7 +739,9 @@ pub fn spawn_zone(
                 )
             };
             let kids = [
-                commands.spawn(ring(d + 2.0, zone_mats.casing.clone(), -0.4)).id(),
+                commands
+                    .spawn(ring(d + 2.0, zone_mats.casing.clone(), -0.4))
+                    .id(),
                 commands.spawn(ring(d, zone_mats.stroke.clone(), -0.3)).id(),
                 commands.spawn(ring(d, zone_mats.fill.clone(), -0.2)).id(),
             ];
@@ -709,7 +758,9 @@ pub fn spawn_zone(
                 )
             };
             let kids = [
-                commands.spawn(ring(s + 2.0, zone_mats.casing.clone(), -0.4)).id(),
+                commands
+                    .spawn(ring(s + 2.0, zone_mats.casing.clone(), -0.4))
+                    .id(),
                 commands.spawn(ring(s, zone_mats.stroke.clone(), -0.3)).id(),
                 commands.spawn(ring(s, zone_mats.fill.clone(), -0.2)).id(),
             ];
@@ -732,11 +783,19 @@ pub fn spawn_zone(
                 )
             };
             let kids = [
-                commands.spawn(ring(w + 2.0, h + 2.0, zone_mats.casing.clone(), -0.4)).id(),
-                commands.spawn(ring(w, h, zone_mats.stroke.clone(), -0.3)).id(),
-                commands.spawn(ring(w, h, zone_mats.fill.clone(), -0.2)).id(),
+                commands
+                    .spawn(ring(w + 2.0, h + 2.0, zone_mats.casing.clone(), -0.4))
+                    .id(),
+                commands
+                    .spawn(ring(w, h, zone_mats.stroke.clone(), -0.3))
+                    .id(),
+                commands
+                    .spawn(ring(w, h, zone_mats.fill.clone(), -0.2))
+                    .id(),
             ];
-            commands.entity(anchor).insert(Transform::from_xyz(cx, cy, 0.0));
+            commands
+                .entity(anchor)
+                .insert(Transform::from_xyz(cx, cy, 0.0));
             commands.entity(anchor).add_children(&kids);
         }
     }
@@ -767,7 +826,12 @@ mod tests {
 
     #[test]
     fn instance_tags_disambiguate_shared_names() {
-        let labels = ["Mira".to_string(), "Skeleton".into(), "Skeleton".into(), "Skeleton".into()];
+        let labels = [
+            "Mira".to_string(),
+            "Skeleton".into(),
+            "Skeleton".into(),
+            "Skeleton".into(),
+        ];
         let tags = instance_tags(&labels);
         assert_eq!(tags[0], (1, "M".into()));
         assert_eq!(tags[1], (1, "S1".into()));
@@ -792,6 +856,9 @@ mod tests {
         // Cell (x,y) covers [x*C, (x+1)*C): the far edge belongs to
         // the next cell.
         assert_eq!(world_to_cell(Vec3::new(CELL_PX, 0.0, 0.0)), Pos(1, 0));
-        assert_eq!(world_to_cell(Vec3::new(CELL_PX - 0.01, 0.0, 0.0)), Pos(0, 0));
+        assert_eq!(
+            world_to_cell(Vec3::new(CELL_PX - 0.01, 0.0, 0.0)),
+            Pos(0, 0)
+        );
     }
 }

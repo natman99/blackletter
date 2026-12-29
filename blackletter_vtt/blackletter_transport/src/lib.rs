@@ -23,5 +23,5 @@ pub mod hub;
 pub mod project;
 pub mod ws;
 
-pub use hub::{AuthHook, AuthDecision, CustomHandler, Hub, HubHandle, HubIn, SharedSecret, spawn};
+pub use hub::{AuthDecision, AuthHook, CustomHandler, Hub, HubHandle, HubIn, SharedSecret, spawn};
 pub use project::{CustomFilter, HiddenZones, Role, welcome_projection};

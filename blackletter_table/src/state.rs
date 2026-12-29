@@ -232,11 +232,13 @@ impl Encounter {
             .map(|l| crate::zones::EffectLink {
                 id: l.id,
                 anchor: match &l.anchor {
-                    blackletter_protocol::commands::LinkAnchorSnapshot::Concentration { caster } => {
-                        crate::zones::LinkAnchor::Concentration { caster: *caster }
-                    }
+                    blackletter_protocol::commands::LinkAnchorSnapshot::Concentration {
+                        caster,
+                    } => crate::zones::LinkAnchor::Concentration { caster: *caster },
                     blackletter_protocol::commands::LinkAnchorSnapshot::Status { effect } => {
-                        crate::zones::LinkAnchor::Status { effect: effect.clone() }
+                        crate::zones::LinkAnchor::Status {
+                            effect: effect.clone(),
+                        }
                     }
                 },
                 zones: l.zones.clone(),
@@ -264,7 +266,9 @@ impl Encounter {
         let dead: Vec<_> = self
             .links
             .iter()
-            .filter(|l| matches!(&l.anchor, LinkAnchor::Concentration { caster: c } if *c == caster))
+            .filter(
+                |l| matches!(&l.anchor, LinkAnchor::Concentration { caster: c } if *c == caster),
+            )
             .map(|l| l.id)
             .collect();
         if dead.is_empty() {
@@ -277,7 +281,8 @@ impl Encounter {
             .filter(|z| z.link.is_some_and(|lk| dead.contains(&lk)))
             .map(|z| z.id)
             .collect();
-        self.zones.retain(|z| !(z.link.is_some_and(|lk| dead.contains(&lk))));
+        self.zones
+            .retain(|z| !(z.link.is_some_and(|lk| dead.contains(&lk))));
         gone
     }
 
@@ -364,7 +369,11 @@ impl Encounter {
             SheetDelta::BreakConcentration => {
                 t.concentrating = false;
             }
-            SheetDelta::DeathSave { success, natural_20, natural_1 } => {
+            SheetDelta::DeathSave {
+                success,
+                natural_20,
+                natural_1,
+            } => {
                 if *success {
                     t.death_saves.0 = (t.death_saves.0 + 1).min(3);
                 } else {
@@ -393,8 +402,13 @@ impl Encounter {
     #[must_use]
     pub fn hp_view(&self, id: TokenId, viewer: &Viewer, own: bool) -> Option<HpView> {
         let t = self.token(id)?;
-        let truth = policy::HpTruth { current: t.hp_current, max: t.hp_max };
-        let decoy = t.decoy_hp.map(|(c, m)| policy::HpTruth { current: c, max: m });
+        let truth = policy::HpTruth {
+            current: t.hp_current,
+            max: t.hp_max,
+        };
+        let decoy = t
+            .decoy_hp
+            .map(|(c, m)| policy::HpTruth { current: c, max: m });
         let p = policy::hp_policy(viewer, own, truth, decoy);
         Some(policy::render_hp(&p))
     }
@@ -439,7 +453,13 @@ mod tests {
         t.decoy_hp = None;
         e.tokens.push(t.clone());
         e.apply_delta(t.id, &SheetDelta::AdjustHp { amount: 0, temp: 5 });
-        e.apply_delta(t.id, &SheetDelta::AdjustHp { amount: -7, temp: 0 });
+        e.apply_delta(
+            t.id,
+            &SheetDelta::AdjustHp {
+                amount: -7,
+                temp: 0,
+            },
+        );
         let t = e.token(t.id).unwrap();
         assert_eq!((t.hp_current, t.temp_hp), (8, 0), "5 absorbed, 2 through");
     }
@@ -450,7 +470,13 @@ mod tests {
         let t = token();
         let id = t.id;
         e.tokens.push(t);
-        e.apply_delta(id, &SheetDelta::AdjustHp { amount: -4, temp: 0 });
+        e.apply_delta(
+            id,
+            &SheetDelta::AdjustHp {
+                amount: -4,
+                temp: 0,
+            },
+        );
         e.apply_delta(id, &SheetDelta::AdjustHp { amount: 9, temp: 0 });
         assert_eq!(e.token(id).unwrap().hp_current, 10);
     }
@@ -463,7 +489,14 @@ mod tests {
         t.conditions.push("Unconscious".into());
         let id = t.id;
         e.tokens.push(t);
-        e.apply_delta(id, &SheetDelta::DeathSave { success: false, natural_20: true, natural_1: false });
+        e.apply_delta(
+            id,
+            &SheetDelta::DeathSave {
+                success: false,
+                natural_20: true,
+                natural_1: false,
+            },
+        );
         let t = e.token(id).unwrap();
         assert_eq!(t.hp_current, 1);
         assert_eq!(t.death_saves, (0, 0));
@@ -476,7 +509,14 @@ mod tests {
         let t = token();
         let id = t.id;
         e.tokens.push(t);
-        e.apply_delta(id, &SheetDelta::DeathSave { success: false, natural_20: false, natural_1: true });
+        e.apply_delta(
+            id,
+            &SheetDelta::DeathSave {
+                success: false,
+                natural_20: false,
+                natural_1: true,
+            },
+        );
         assert_eq!(e.token(id).unwrap().death_saves.1, 2);
     }
 

@@ -76,7 +76,9 @@ pub enum LinkAnchor {
     /// A caster's concentration: a failed CON save (server-issued
     /// Contested Check card) breaks the anchor and tears down every
     /// linked zone/status in one event.
-    Concentration { caster: blackletter_protocol::ids::TokenId },
+    Concentration {
+        caster: blackletter_protocol::ids::TokenId,
+    },
     /// A status with its own lifecycle.
     Status { effect: String },
 }
@@ -103,8 +105,15 @@ mod tests {
             encounter: EncounterId::new_v4(),
             spell_index: Some("spike-growth".into()),
             label: "Spike Growth".into(),
-            shape: ZoneShape::Circle { center: (0, 0), radius_ft: r },
-            tags: vec![ZoneTag::DifficultTerrain, ZoneTag::MovementHazard, ZoneTag::Hidden],
+            shape: ZoneShape::Circle {
+                center: (0, 0),
+                radius_ft: r,
+            },
+            tags: vec![
+                ZoneTag::DifficultTerrain,
+                ZoneTag::MovementHazard,
+                ZoneTag::Hidden,
+            ],
             rounds_left: Some(10),
             link: None,
         }
@@ -126,9 +135,15 @@ mod tests {
     #[test]
     fn rect_and_square_coverage() {
         let mut z = circle(0);
-        z.shape = ZoneShape::Rect { min: (1, 1), max: (3, 2) };
+        z.shape = ZoneShape::Rect {
+            min: (1, 1),
+            max: (3, 2),
+        };
         assert!(z.covers(Pos(2, 1)) && !z.covers(Pos(0, 1)) && !z.covers(Pos(3, 3)));
-        z.shape = ZoneShape::Square { center: (0, 0), side_ft: 20 };
+        z.shape = ZoneShape::Square {
+            center: (0, 0),
+            side_ft: 20,
+        };
         assert!(z.covers(Pos(2, 2)) && !z.covers(Pos(3, 3)));
     }
 }

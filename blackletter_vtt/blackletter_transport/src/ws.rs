@@ -11,8 +11,8 @@ use std::net::SocketAddr;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::accept_async;
+use tokio_tungstenite::tungstenite::Message;
 
 use blackletter_protocol::commands::ClientMessage;
 use blackletter_protocol::ids::SessionId;
@@ -41,12 +41,19 @@ async fn connection(hub: HubHandle, stream: TcpStream) -> anyhow::Result<()> {
     let mut ws = accept_async(stream).await?;
 
     // First frame must be a Hello.
-    let first = ws.next().await.ok_or_else(|| anyhow::anyhow!("closed pre-Hello"))??;
+    let first = ws
+        .next()
+        .await
+        .ok_or_else(|| anyhow::anyhow!("closed pre-Hello"))??;
     let Message::Text(raw) = first else {
         let _ = ws.close(None).await;
         anyhow::bail!("first frame was not text");
     };
-    let ClientMessage::Hello { role: claimed, token } = serde_json::from_str(raw.as_str())? else {
+    let ClientMessage::Hello {
+        role: claimed,
+        token,
+    } = serde_json::from_str(raw.as_str())?
+    else {
         let _ = ws.close(None).await;
         anyhow::bail!("first frame was not a hello");
     };
@@ -65,15 +72,23 @@ async fn connection(hub: HubHandle, stream: TcpStream) -> anyhow::Result<()> {
             let _ = shim_tx.send(m);
         }
     });
-    hub.send(HubIn::Hello { claimed, token, out: std_tx });
+    hub.send(HubIn::Hello {
+        claimed,
+        token,
+        out: std_tx,
+    });
 
     // The Welcome is the first frame out: it names the session this
     // connection owns. Every later inbound frame is stamped with it.
-    let welcome = out_rx.recv().await.ok_or_else(|| anyhow::anyhow!("no Welcome"))?;
+    let welcome = out_rx
+        .recv()
+        .await
+        .ok_or_else(|| anyhow::anyhow!("no Welcome"))?;
     let MessageBody::Welcome(w) = &welcome.body else {
         // A refusal (Rejected): forward it, then close. No guard:
         // the hub never registered this connection.
-        ws.send(Message::Text(serde_json::to_string(&welcome)?.into())).await?;
+        ws.send(Message::Text(serde_json::to_string(&welcome)?.into()))
+            .await?;
         let _ = ws.close(None).await;
         anyhow::bail!("hello refused");
     };
@@ -83,8 +98,12 @@ async fn connection(hub: HubHandle, stream: TcpStream) -> anyhow::Result<()> {
     // which unblocks the shim task (blocked on std_rx.recv) and lets
     // the runtime shut down cleanly. A missed Goodbye would hang the
     // runtime's task drain.
-    let _goodbye = GoodbyeGuard { hub: hub.clone(), session };
-    ws.send(Message::Text(serde_json::to_string(&welcome)?.into())).await?;
+    let _goodbye = GoodbyeGuard {
+        hub: hub.clone(),
+        session,
+    };
+    ws.send(Message::Text(serde_json::to_string(&welcome)?.into()))
+        .await?;
 
     // Pump both directions until either side ends.
     loop {
@@ -127,7 +146,9 @@ struct GoodbyeGuard {
 
 impl Drop for GoodbyeGuard {
     fn drop(&mut self) {
-        self.hub.send(HubIn::Goodbye { session: self.session });
+        self.hub.send(HubIn::Goodbye {
+            session: self.session,
+        });
     }
 }
 

@@ -37,7 +37,9 @@ pub enum HpView {
 pub enum SlotView {
     Hidden,
     /// (slot level, remaining) pairs the viewer may see.
-    Levels { slots: Vec<(u8, u8)> },
+    Levels {
+        slots: Vec<(u8, u8)>,
+    },
 }
 
 #[cfg(test)]

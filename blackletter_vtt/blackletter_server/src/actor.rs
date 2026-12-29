@@ -122,12 +122,20 @@ fn spec_bonus(spec: &blackletter_protocol::rolls::RollSpec) -> i64 {
 /// largest SRD spell area (80 ft). Rect corners are cell-aligned by
 /// construction (dungeon Region links), so they pass through.
 #[must_use]
-fn clamp_shape(shape: blackletter_protocol::commands::ZoneShape) -> blackletter_protocol::commands::ZoneShape {
+fn clamp_shape(
+    shape: blackletter_protocol::commands::ZoneShape,
+) -> blackletter_protocol::commands::ZoneShape {
     use blackletter_protocol::commands::ZoneShape;
     const MAX_FT: u16 = 200;
     match shape {
-        ZoneShape::Circle { center, radius_ft } => ZoneShape::Circle { center, radius_ft: radius_ft.min(MAX_FT) },
-        ZoneShape::Square { center, side_ft } => ZoneShape::Square { center, side_ft: side_ft.min(MAX_FT) },
+        ZoneShape::Circle { center, radius_ft } => ZoneShape::Circle {
+            center,
+            radius_ft: radius_ft.min(MAX_FT),
+        },
+        ZoneShape::Square { center, side_ft } => ZoneShape::Square {
+            center,
+            side_ft: side_ft.min(MAX_FT),
+        },
         ZoneShape::Rect { min, max } => ZoneShape::Rect { min, max },
     }
 }
@@ -138,7 +146,15 @@ fn clamp_shape(shape: blackletter_protocol::commands::ZoneShape) -> blackletter_
 /// Shared by the live path and WAL replay so both agree. A free
 /// function over the corpus handle so the live path can call it
 /// while holding a mutable borrow of one encounter.
-fn zone_row(corpus: &CorpusHandle, spell_index: &str) -> (String, Vec<blackletter_types::sheet::spells::ZoneTag>, Option<i32>, Option<String>) {
+fn zone_row(
+    corpus: &CorpusHandle,
+    spell_index: &str,
+) -> (
+    String,
+    Vec<blackletter_types::sheet::spells::ZoneTag>,
+    Option<i32>,
+    Option<String>,
+) {
     let bundle = corpus.get();
     match bundle.corpus.spell(spell_index) {
         Some(sp) => {
@@ -148,11 +164,17 @@ fn zone_row(corpus: &CorpusHandle, spell_index: &str) -> (String, Vec<blacklette
             let rounds =
                 blackletter_types::sheet::spells::duration::normalize_duration(&sp.duration)
                     .and_then(|d| match d {
-                        blackletter_types::sheet::spells::DurationNorm::Timed { rounds, .. } =>
-                            Some(rounds as i32),
+                        blackletter_types::sheet::spells::DurationNorm::Timed {
+                            rounds, ..
+                        } => Some(rounds as i32),
                         _ => None,
                     });
-            (sp.name.clone(), sp.zone_tags.clone(), rounds, Some(spell_index.to_string()))
+            (
+                sp.name.clone(),
+                sp.zone_tags.clone(),
+                rounds,
+                Some(spell_index.to_string()),
+            )
         }
         None => (spell_index.to_string(), Vec::new(), None, None),
     }
@@ -178,7 +200,10 @@ struct UndoGroup {
     /// The transaction this group belongs to (None = a lone
     /// command). Consecutive same-tx groups merge on push.
     tx_id: Option<blackletter_protocol::ids::TxId>,
-    tokens: Vec<(blackletter_protocol::ids::TokenId, blackletter_protocol::commands::TokenSnapshot)>,
+    tokens: Vec<(
+        blackletter_protocol::ids::TokenId,
+        blackletter_protocol::commands::TokenSnapshot,
+    )>,
     encounter: Option<(
         blackletter_protocol::ids::EncounterId,
         blackletter_protocol::commands::EncounterSnapshot,
@@ -221,14 +246,21 @@ fn is_undoable(payload: &CommandPayload) -> bool {
 #[must_use]
 fn same_subjects(
     group: &UndoGroup,
-    tokens: &[(blackletter_protocol::ids::TokenId, blackletter_protocol::commands::TokenSnapshot)],
+    tokens: &[(
+        blackletter_protocol::ids::TokenId,
+        blackletter_protocol::commands::TokenSnapshot,
+    )],
     encounter: &Option<(
         blackletter_protocol::ids::EncounterId,
         blackletter_protocol::commands::EncounterSnapshot,
     )>,
 ) -> bool {
     group.tokens.len() == tokens.len()
-        && group.tokens.iter().zip(tokens).all(|((a, _), (b, _))| a == b)
+        && group
+            .tokens
+            .iter()
+            .zip(tokens)
+            .all(|((a, _), (b, _))| a == b)
         && match (&group.encounter, encounter) {
             (Some((a, _)), Some((b, _))) => a == b,
             (None, None) => true,
@@ -396,10 +428,7 @@ impl TableActor {
                 self.note_card(card.clone());
                 return Outcome::Applied {
                     seq,
-                    bodies: vec![
-                        applied_ack(cmd),
-                        MessageBody::Roll(card.clone()),
-                    ],
+                    bodies: vec![applied_ack(cmd), MessageBody::Roll(card.clone())],
                 };
             }
             CommandPayload::RequestRoll { spec, method } => {
@@ -420,48 +449,46 @@ impl TableActor {
                 // re-rolling. Physical/AnnounceOnly: the card exists
                 // with the value hidden until SubmitPhysicalRoll (or
                 // never, for AnnounceOnly).
-                let card = match method {
-                    blackletter_protocol::rolls::RollMethod::Digital => {
-                        let Some(parsed) = spec.dice.as_deref().and_then(|d| {
-                            d.parse::<blackletter_types::sheet::roll::Roll>().ok()
-                        }) else {
-                            return Outcome::Rejected {
-                                kind: RejectKind::UnknownId,
-                                reason: format!("unparseable dice {:?}", spec.dice),
+                let card =
+                    match method {
+                        blackletter_protocol::rolls::RollMethod::Digital => {
+                            let Some(parsed) = spec.dice.as_deref().and_then(|d| {
+                                d.parse::<blackletter_types::sheet::roll::Roll>().ok()
+                            }) else {
+                                return Outcome::Rejected {
+                                    kind: RejectKind::UnknownId,
+                                    reason: format!("unparseable dice {:?}", spec.dice),
+                                };
                             };
-                        };
-                        let parsed = blackletter_types::sheet::roll::Roll {
-                            dice: parsed.dice,
-                            bonus: parsed.bonus + i32::try_from(spec.bonus).unwrap_or(i32::MAX),
-                        };
-                        let res = parsed.roll(self.rng(), None);
-                        blackletter_protocol::rolls::RollCard {
+                            let parsed = blackletter_types::sheet::roll::Roll {
+                                dice: parsed.dice,
+                                bonus: parsed.bonus + i32::try_from(spec.bonus).unwrap_or(i32::MAX),
+                            };
+                            let res = parsed.roll(self.rng(), None);
+                            blackletter_protocol::rolls::RollCard {
+                                spec_op: cmd.op_id,
+                                spec: spec.clone(),
+                                method: method.clone(),
+                                natural: res.natural,
+                                total: Some(res.total),
+                                crit: res.is_critical_hit(),
+                                fumble: res.is_critical_miss(),
+                                outcome: None,
+                            }
+                        }
+                        _ => blackletter_protocol::rolls::RollCard {
                             spec_op: cmd.op_id,
                             spec: spec.clone(),
                             method: method.clone(),
-                            natural: res.natural,
-                            total: Some(res.total),
-                            crit: res.is_critical_hit(),
-                            fumble: res.is_critical_miss(),
+                            natural: None,
+                            total: None,
+                            crit: false,
+                            fumble: false,
                             outcome: None,
-                        }
-                    }
-                    _ => blackletter_protocol::rolls::RollCard {
-                        spec_op: cmd.op_id,
-                        spec: spec.clone(),
-                        method: method.clone(),
-                        natural: None,
-                        total: None,
-                        crit: false,
-                        fumble: false,
-                        outcome: None,
-                    },
-                };
+                        },
+                    };
                 self.note_card(card.clone());
-                let bodies = vec![
-                    applied_ack(cmd),
-                    MessageBody::Roll(card.clone()),
-                ];
+                let bodies = vec![applied_ack(cmd), MessageBody::Roll(card.clone())];
                 if matches!(method, blackletter_protocol::rolls::RollMethod::Digital) {
                     let record = ClientCommand {
                         op_id: OpId::new_v4(),
@@ -530,10 +557,7 @@ impl TableActor {
                 self.note_card(card.clone());
                 return Outcome::Applied {
                     seq,
-                    bodies: vec![
-                        applied_ack(cmd),
-                        MessageBody::Roll(card),
-                    ],
+                    bodies: vec![applied_ack(cmd), MessageBody::Roll(card)],
                 };
             }
             CommandPayload::StarEntry { seq: target } => {
@@ -555,10 +579,7 @@ impl TableActor {
                 self.seq = seq;
                 return Outcome::Applied {
                     seq,
-                    bodies: vec![
-                        applied_ack(cmd),
-                        MessageBody::Starred { seq: *target },
-                    ],
+                    bodies: vec![applied_ack(cmd), MessageBody::Starred { seq: *target }],
                 };
             }
             CommandPayload::Say { text, whisper_to } => {
@@ -613,13 +634,14 @@ impl TableActor {
                 self.seq = seq;
                 return Outcome::Applied {
                     seq,
-                    bodies: vec![
-                        applied_ack(cmd),
-                        MessageBody::Pinged { cell: *cell },
-                    ],
+                    bodies: vec![applied_ack(cmd), MessageBody::Pinged { cell: *cell }],
                 };
             }
-            CommandPayload::ResolveReaction { reaction, source, target_op } => {
+            CommandPayload::ResolveReaction {
+                reaction,
+                source,
+                target_op,
+            } => {
                 // Corpus-resolved reaction (the client names a slug;
                 // the actor verifies the row IS a reaction and reads
                 // its level — authored semantics, never client data).
@@ -648,7 +670,8 @@ impl TableActor {
                 }
                 let level = row.level.clamp(0, 9) as u8;
                 drop(bundle);
-                let Some(target) = self.cards.iter().find(|c| c.spec_op == *target_op).cloned() else {
+                let Some(target) = self.cards.iter().find(|c| c.spec_op == *target_op).cloned()
+                else {
                     return Outcome::Rejected {
                         kind: RejectKind::UnknownId,
                         reason: format!("no roll card {target_op} to react to"),
@@ -670,7 +693,9 @@ impl TableActor {
                     let enc = self.world.encounters.get_mut(&enc_id).expect("just found");
                     match enc.token_mut(*source) {
                         Some(t) => {
-                            if let Some(slot) = t.slots.iter_mut().find(|(l, n)| *l == level && *n > 0) {
+                            if let Some(slot) =
+                                t.slots.iter_mut().find(|(l, n)| *l == level && *n > 0)
+                            {
                                 slot.1 -= 1;
                                 true
                             } else {
@@ -865,14 +890,16 @@ impl TableActor {
         };
         // 3. CAS: combat deltas check expected_combat_revision.
         if let Some(expected) = cmd.expected_combat_revision {
-            let enc = self.world.encounters.get(&encounter_id).expect("just found");
+            let enc = self
+                .world
+                .encounters
+                .get(&encounter_id)
+                .expect("just found");
             let cur = token.and_then(|t| enc.token(t)).map(|t| t.combat_revision);
             if cur != Some(expected) {
                 return Outcome::Rejected {
                     kind: RejectKind::StaleRevision,
-                    reason: format!(
-                        "expected combat revision {expected}, table is at {cur:?}"
-                    ),
+                    reason: format!("expected combat revision {expected}, table is at {cur:?}"),
                 };
             }
         }
@@ -904,7 +931,11 @@ impl TableActor {
             let group = self.capture_undoable(cmd);
             self.push_undo_group(group);
         }
-        let enc = self.world.encounters.get_mut(&encounter_id).expect("just found");
+        let enc = self
+            .world
+            .encounters
+            .get_mut(&encounter_id)
+            .expect("just found");
         let bodies = match &cmd.payload {
             CommandPayload::ApplySheetDelta { token, delta } => {
                 // Damage is the NEGATIVE amount (apply_delta's
@@ -973,10 +1004,8 @@ impl TableActor {
                                 })
                                 .map(|_| (10u8).max((dmg as i64 / 2).min(255) as u8));
                             if let Some(dc) = prompt {
-                                bodies.push(MessageBody::ConcentrationPrompt {
-                                    caster: *token,
-                                    dc,
-                                });
+                                bodies
+                                    .push(MessageBody::ConcentrationPrompt { caster: *token, dc });
                             }
                         }
                         bodies
@@ -1001,7 +1030,10 @@ impl TableActor {
                 t.light = clamped;
                 vec![
                     applied_ack(cmd),
-                    MessageBody::TokenLight { token: *token, radii_ft: clamped },
+                    MessageBody::TokenLight {
+                        token: *token,
+                        radii_ft: clamped,
+                    },
                 ]
             }
             CommandPayload::SetDecoy { token, decoy } => {
@@ -1017,7 +1049,10 @@ impl TableActor {
                 t.decoy_hp = *decoy;
                 vec![
                     applied_ack(cmd),
-                    MessageBody::DecoySet { token: *token, decoy: *decoy },
+                    MessageBody::DecoySet {
+                        token: *token,
+                        decoy: *decoy,
+                    },
                 ]
             }
             CommandPayload::MoveToken { token, to } => {
@@ -1043,7 +1078,13 @@ impl TableActor {
                     };
                 }
             }
-            CommandPayload::PlaceZone { encounter: _, zone, spell_index, shape, caster } => {
+            CommandPayload::PlaceZone {
+                encounter: _,
+                zone,
+                spell_index,
+                shape,
+                caster,
+            } => {
                 // Tags are resolved SERVER-side from the corpus row
                 // (the client sends a slug, never tags — authored
                 // semantics can't be client-forged). Same helper WAL
@@ -1110,10 +1151,7 @@ impl TableActor {
                 if let Some(lk) = z.link {
                     enc.links.retain(|l| l.id != lk);
                 }
-                vec![
-                    applied_ack(cmd),
-                    MessageBody::ZoneEnded { zone: z.id },
-                ]
+                vec![applied_ack(cmd), MessageBody::ZoneEnded { zone: z.id }]
             }
             CommandPayload::EncounterTurn { .. } => {
                 // Anchors before the tick: casters whose every linked
@@ -1123,8 +1161,9 @@ impl TableActor {
                     .links
                     .iter()
                     .filter_map(|l| match &l.anchor {
-                        blackletter_table::zones::LinkAnchor::Concentration { caster } =>
-                            Some(*caster),
+                        blackletter_table::zones::LinkAnchor::Concentration { caster } => {
+                            Some(*caster)
+                        }
                         _ => None,
                     })
                     .collect();
@@ -1142,7 +1181,10 @@ impl TableActor {
                         matches!(&l.anchor, blackletter_table::zones::LinkAnchor::Concentration { caster: c } if *c == caster)
                     });
                     if !still_held {
-                        bodies.push(MessageBody::ConcentrationBroken { caster, zones: vec![] });
+                        bodies.push(MessageBody::ConcentrationBroken {
+                            caster,
+                            zones: vec![],
+                        });
                     }
                 }
                 bodies
@@ -1163,7 +1205,10 @@ impl TableActor {
         Outcome::Applied { seq, bodies }
     }
 
-    fn find_token_encounter(&self, token: TokenId) -> Option<blackletter_protocol::ids::EncounterId> {
+    fn find_token_encounter(
+        &self,
+        token: TokenId,
+    ) -> Option<blackletter_protocol::ids::EncounterId> {
         self.world
             .encounters
             .iter()
@@ -1171,7 +1216,10 @@ impl TableActor {
             .map(|(id, _)| *id)
     }
 
-    fn find_zone_encounter(&self, zone: blackletter_protocol::ids::ZoneId) -> Option<blackletter_protocol::ids::EncounterId> {
+    fn find_zone_encounter(
+        &self,
+        zone: blackletter_protocol::ids::ZoneId,
+    ) -> Option<blackletter_protocol::ids::EncounterId> {
         self.world
             .encounters
             .iter()
@@ -1402,8 +1450,10 @@ impl TableActor {
                             // The teardown cascade replays identically
                             // (zones gone in the live run are gone in
                             // replay — the delta row is the trigger).
-                            if matches!(delta, blackletter_protocol::deltas::SheetDelta::BreakConcentration)
-                            {
+                            if matches!(
+                                delta,
+                                blackletter_protocol::deltas::SheetDelta::BreakConcentration
+                            ) {
                                 enc.break_concentration(*token);
                             }
                             applied += 1;
@@ -1441,7 +1491,13 @@ impl TableActor {
                         }
                     }
                 }
-                CommandPayload::PlaceZone { encounter, zone, spell_index, shape, caster } => {
+                CommandPayload::PlaceZone {
+                    encounter,
+                    zone,
+                    spell_index,
+                    shape,
+                    caster,
+                } => {
                     // Replay resolves tags from the CURRENT corpus
                     // (authored semantics are pack truth, and a pack
                     // edit between crash and replay re-tags the zone
@@ -1452,7 +1508,9 @@ impl TableActor {
                     // live/replay only need link<->zone consistency
                     // within one actor.
                     let (label, tags, rounds_left, slug) = zone_row(&self.corpus, spell_index);
-                    let Some(enc) = self.world.encounters.get_mut(encounter) else { continue };
+                    let Some(enc) = self.world.encounters.get_mut(encounter) else {
+                        continue;
+                    };
                     if enc.zone(*zone).is_some() {
                         continue;
                     }
@@ -1517,11 +1575,15 @@ impl TableActor {
                     if let Some(card) = self.cards.iter().find(|c| c.spec_op == *spec_op).cloned() {
                         let (natural, total, crit) = match method {
                             blackletter_protocol::rolls::RollMethod::PhysicalRawDie { natural } => {
-                                (*natural, Some(*natural + spec_bonus(&card.spec)), *natural == 20)
+                                (
+                                    *natural,
+                                    Some(*natural + spec_bonus(&card.spec)),
+                                    *natural == 20,
+                                )
                             }
-                            blackletter_protocol::rolls::RollMethod::PhysicalFinalTotal { total } => {
-                                (0, Some(*total), false)
-                            }
+                            blackletter_protocol::rolls::RollMethod::PhysicalFinalTotal {
+                                total,
+                            } => (0, Some(*total), false),
                             _ => (0, None, false),
                         };
                         self.note_card(blackletter_protocol::rolls::RollCard {
@@ -1537,7 +1599,11 @@ impl TableActor {
                         applied += 1;
                     }
                 }
-                CommandPayload::ResolveReaction { reaction, source, target_op } => {
+                CommandPayload::ResolveReaction {
+                    reaction,
+                    source,
+                    target_op,
+                } => {
                     // Pay the slot (deterministic) and trust the
                     // RecordRoll row for the reroll result.
                     let bundle = self.corpus.get();
@@ -1549,7 +1615,9 @@ impl TableActor {
                     drop(bundle);
                     for enc in self.world.encounters.values_mut() {
                         if let Some(t) = enc.token_mut(*source) {
-                            if let Some(slot) = t.slots.iter_mut().find(|(l, n)| *l == level && *n > 0) {
+                            if let Some(slot) =
+                                t.slots.iter_mut().find(|(l, n)| *l == level && *n > 0)
+                            {
                                 slot.1 -= 1;
                             }
                             let _ = target_op;
@@ -1673,7 +1741,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let spell = r#"[{"index":"silvery-barbs","name":"Silvery Barbs","desc":["x"],"range":"60 feet","components":["V"],"material":null,"ritual":false,"casting_time":"1 reaction, which you take when a creature you can see within 60 feet of yourself succeeds on an attack roll, an ability check, or a saving throw","level":1,"school":{"index":"enchantment","name":"Enchantment","url":""},"duration":"Instantaneous","concentration":false,"classes":[],"subclasses":[],"url":""},{"index":"spike-growth","name":"Spike Growth","desc":["x"],"range":"150 feet","components":["V","S","M"],"material":null,"ritual":false,"casting_time":"1 action","level":2,"school":{"index":"transmutation","name":"Transmutation","url":""},"duration":"Up to 10 minutes","concentration":true,"classes":[],"subclasses":[],"url":""}]"#;
         std::fs::write(dir.join("5e-SRD-Spells.json"), spell).unwrap();
-        (CorpusHandle::load(&dir, blackletter_types::database::reference::Edition::Y2014).unwrap(), dir)
+        (
+            CorpusHandle::load(&dir, blackletter_types::database::reference::Edition::Y2014)
+                .unwrap(),
+            dir,
+        )
     }
 
     fn roll_spec(token: TokenId) -> blackletter_protocol::rolls::RollSpec {
@@ -1693,19 +1765,30 @@ mod tests {
         let (enc, tok) = seed_token(&mut a);
         let session = blackletter_protocol::ids::SessionId::new_v4();
         let spec_op = OpId::new_v4();
-        let out = a.handle(session, &ClientCommand {
-            op_id: spec_op, expected_build_revision: None, expected_combat_revision: None,
-                        tx_id: None,
-            payload: CommandPayload::RequestRoll {
-                spec: roll_spec(tok),
-                method: blackletter_protocol::rolls::RollMethod::Digital,
+        let out = a.handle(
+            session,
+            &ClientCommand {
+                op_id: spec_op,
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::RequestRoll {
+                    spec: roll_spec(tok),
+                    method: blackletter_protocol::rolls::RollMethod::Digital,
+                },
             },
-        });
-        let bodies = match out { Outcome::Applied { bodies, .. } => bodies, o => panic!("{o:?}") };
-        let card = bodies.iter().find_map(|b| match b {
-            MessageBody::Roll(c) => Some(c.clone()),
-            _ => None,
-        }).expect("a Roll body");
+        );
+        let bodies = match out {
+            Outcome::Applied { bodies, .. } => bodies,
+            o => panic!("{o:?}"),
+        };
+        let card = bodies
+            .iter()
+            .find_map(|b| match b {
+                MessageBody::Roll(c) => Some(c.clone()),
+                _ => None,
+            })
+            .expect("a Roll body");
         let natural = card.natural.expect("digital natural");
         assert!((1..=20).contains(&natural), "d20 face: {natural}");
         assert_eq!(card.total, Some(natural + 5), "the app adds the modifier");
@@ -1715,9 +1798,15 @@ mod tests {
         // actor (with NO seed) rebuilds the identical card.
         let conn = wal::open(&dir.join("events.db")).unwrap();
         let mut a2 = TableActor::new(conn, 8);
-        a2.world.encounters.insert(enc, a.world.encounters[&enc].clone());
+        a2.world
+            .encounters
+            .insert(enc, a.world.encounters[&enc].clone());
         a2.replay().unwrap();
-        let replayed = a2.cards.iter().find(|c| c.spec_op == spec_op).expect("card after replay");
+        let replayed = a2
+            .cards
+            .iter()
+            .find(|c| c.spec_op == spec_op)
+            .expect("card after replay");
         assert_eq!(replayed.natural, Some(natural), "replay does not re-roll");
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1728,29 +1817,49 @@ mod tests {
         let (_enc, tok) = seed_token(&mut a);
         let session = blackletter_protocol::ids::SessionId::new_v4();
         let spec_op = OpId::new_v4();
-        a.handle(session, &ClientCommand {
-            op_id: spec_op, expected_build_revision: None, expected_combat_revision: None,
-                        tx_id: None,
-            payload: CommandPayload::RequestRoll {
-                spec: roll_spec(tok),
-                method: blackletter_protocol::rolls::RollMethod::PhysicalRawDie { natural: 0 },
+        a.handle(
+            session,
+            &ClientCommand {
+                op_id: spec_op,
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::RequestRoll {
+                    spec: roll_spec(tok),
+                    method: blackletter_protocol::rolls::RollMethod::PhysicalRawDie { natural: 0 },
+                },
             },
-        });
-        let out = a.handle(session, &ClientCommand {
-            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
-                        tx_id: None,
-            payload: CommandPayload::SubmitPhysicalRoll {
-                spec_op,
-                method: blackletter_protocol::rolls::RollMethod::PhysicalRawDie { natural: 20 },
+        );
+        let out = a.handle(
+            session,
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::SubmitPhysicalRoll {
+                    spec_op,
+                    method: blackletter_protocol::rolls::RollMethod::PhysicalRawDie { natural: 20 },
+                },
             },
-        });
-        let bodies = match out { Outcome::Applied { bodies, .. } => bodies, o => panic!("{o:?}") };
-        let card = bodies.iter().find_map(|b| match b {
-            MessageBody::Roll(c) => Some(c.clone()),
-            _ => None,
-        }).expect("a Roll body");
+        );
+        let bodies = match out {
+            Outcome::Applied { bodies, .. } => bodies,
+            o => panic!("{o:?}"),
+        };
+        let card = bodies
+            .iter()
+            .find_map(|b| match b {
+                MessageBody::Roll(c) => Some(c.clone()),
+                _ => None,
+            })
+            .expect("a Roll body");
         assert_eq!(card.natural, Some(20));
-        assert_eq!(card.total, Some(25), "app adds the +5 modifier to the attested face");
+        assert_eq!(
+            card.total,
+            Some(25),
+            "app adds the +5 modifier to the attested face"
+        );
         assert!(card.crit, "natural 20 is app-flagged, not player-flagged");
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1763,33 +1872,62 @@ mod tests {
         a.corpus = corpus;
         let (enc, tok) = seed_token(&mut a);
         // Give the source a 1st-level slot (Silvery Barbs' cost).
-        a.world.encounters.get_mut(&enc).unwrap().token_mut(tok).unwrap().slots.push((1, 1));
+        a.world
+            .encounters
+            .get_mut(&enc)
+            .unwrap()
+            .token_mut(tok)
+            .unwrap()
+            .slots
+            .push((1, 1));
         let session = blackletter_protocol::ids::SessionId::new_v4();
         let spec_op = OpId::new_v4();
-        a.handle(session, &ClientCommand {
-            op_id: spec_op, expected_build_revision: None, expected_combat_revision: None,
-                        tx_id: None,
-            payload: CommandPayload::RequestRoll {
-                spec: roll_spec(tok),
-                method: blackletter_protocol::rolls::RollMethod::Digital,
+        a.handle(
+            session,
+            &ClientCommand {
+                op_id: spec_op,
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::RequestRoll {
+                    spec: roll_spec(tok),
+                    method: blackletter_protocol::rolls::RollMethod::Digital,
+                },
             },
-        });
-        let out = a.handle(session, &ClientCommand {
-            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
-                        tx_id: None,
-            payload: CommandPayload::ResolveReaction {
-                reaction: "silvery-barbs".into(),
-                source: tok,
-                target_op: spec_op,
+        );
+        let out = a.handle(
+            session,
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::ResolveReaction {
+                    reaction: "silvery-barbs".into(),
+                    source: tok,
+                    target_op: spec_op,
+                },
             },
-        });
-        let bodies = match out { Outcome::Applied { bodies, .. } => bodies, o => panic!("{o:?}") };
-        let reroll = bodies.iter().find_map(|b| match b {
-            MessageBody::Roll(c) => Some(c.clone()),
-            _ => None,
-        }).expect("the forced reroll card");
+        );
+        let bodies = match out {
+            Outcome::Applied { bodies, .. } => bodies,
+            o => panic!("{o:?}"),
+        };
+        let reroll = bodies
+            .iter()
+            .find_map(|b| match b {
+                MessageBody::Roll(c) => Some(c.clone()),
+                _ => None,
+            })
+            .expect("the forced reroll card");
         assert_eq!(reroll.spec_op, spec_op, "the reroll replaces the same card");
-        assert!(reroll.outcome.as_deref().unwrap().contains("must use the new roll"));
+        assert!(
+            reroll
+                .outcome
+                .as_deref()
+                .unwrap()
+                .contains("must use the new roll")
+        );
         assert_eq!(
             a.world.encounters[&enc].token(tok).unwrap().slots,
             vec![(1, 0)],
@@ -1797,38 +1935,72 @@ mod tests {
         );
         // A second reaction: no slot left — rejected, and the corpus
         // gate rejects non-reactions too.
-        let out = a.handle(session, &ClientCommand {
-            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
-                        tx_id: None,
-            payload: CommandPayload::ResolveReaction {
-                reaction: "silvery-barbs".into(),
-                source: tok,
-                target_op: spec_op,
+        let out = a.handle(
+            session,
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::ResolveReaction {
+                    reaction: "silvery-barbs".into(),
+                    source: tok,
+                    target_op: spec_op,
+                },
             },
-        });
-        assert!(matches!(&out, Outcome::Rejected { reason, .. } if reason.contains("no level-1 slot")), "{out:?}");
-        let out = a.handle(session, &ClientCommand {
-            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
-                        tx_id: None,
-            payload: CommandPayload::ResolveReaction {
-                reaction: "spike-growth".into(),
-                source: tok,
-                target_op: spec_op,
+        );
+        assert!(
+            matches!(&out, Outcome::Rejected { reason, .. } if reason.contains("no level-1 slot")),
+            "{out:?}"
+        );
+        let out = a.handle(
+            session,
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::ResolveReaction {
+                    reaction: "spike-growth".into(),
+                    source: tok,
+                    target_op: spec_op,
+                },
             },
-        });
-        assert!(matches!(&out, Outcome::Rejected { reason, .. } if reason.contains("not a reaction")), "{out:?}");
+        );
+        assert!(
+            matches!(&out, Outcome::Rejected { reason, .. } if reason.contains("not a reaction")),
+            "{out:?}"
+        );
         // Replay: the slot is spent exactly once (the ResolveReaction
         // row pays; the RecordRoll row carries the reroll result).
         let conn = wal::open(&dir.join("events.db")).unwrap();
         let mut a2 = TableActor::new(conn, 8);
-        a2.corpus = CorpusHandle::load(&corpus_dir, blackletter_types::database::reference::Edition::Y2014).unwrap();
-        a2.world.encounters.insert(enc, a.world.encounters[&enc].clone());
+        a2.corpus = CorpusHandle::load(
+            &corpus_dir,
+            blackletter_types::database::reference::Edition::Y2014,
+        )
+        .unwrap();
+        a2.world
+            .encounters
+            .insert(enc, a.world.encounters[&enc].clone());
         // Undo the live slot spend before replay re-pays it.
-        a2.world.encounters.get_mut(&enc).unwrap().token_mut(tok).unwrap().slots = vec![(1, 1)];
+        a2.world
+            .encounters
+            .get_mut(&enc)
+            .unwrap()
+            .token_mut(tok)
+            .unwrap()
+            .slots = vec![(1, 1)];
         a2.replay().unwrap();
-        assert_eq!(a2.world.encounters[&enc].token(tok).unwrap().slots, vec![(1, 0)]);
+        assert_eq!(
+            a2.world.encounters[&enc].token(tok).unwrap().slots,
+            vec![(1, 0)]
+        );
         let replayed = a2.cards.iter().find(|c| c.spec_op == spec_op).unwrap();
-        assert_eq!(replayed.natural, reroll.natural, "replay lands the same reroll");
+        assert_eq!(
+            replayed.natural, reroll.natural,
+            "replay lands the same reroll"
+        );
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&corpus_dir).ok();
     }
@@ -1838,31 +2010,64 @@ mod tests {
         let (mut a, dir) = actor("decoy");
         let (enc, tok) = seed_token(&mut a);
         let session = blackletter_protocol::ids::SessionId::new_v4();
-        let out = a.handle(session, &ClientCommand {
-            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
-                        tx_id: None,
-            payload: CommandPayload::SetDecoy { token: tok, decoy: Some((42, 42)) },
-        });
-        let bodies = match out { Outcome::Applied { bodies, .. } => bodies, o => panic!("{o:?}") };
-        assert!(bodies.contains(&MessageBody::DecoySet { token: tok, decoy: Some((42, 42)) }));
-        assert_eq!(a.world.encounters[&enc].token(tok).unwrap().decoy_hp, Some((42, 42)));
+        let out = a.handle(
+            session,
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::SetDecoy {
+                    token: tok,
+                    decoy: Some((42, 42)),
+                },
+            },
+        );
+        let bodies = match out {
+            Outcome::Applied { bodies, .. } => bodies,
+            o => panic!("{o:?}"),
+        };
+        assert!(bodies.contains(&MessageBody::DecoySet {
+            token: tok,
+            decoy: Some((42, 42))
+        }));
+        assert_eq!(
+            a.world.encounters[&enc].token(tok).unwrap().decoy_hp,
+            Some((42, 42))
+        );
         // Zero-leak spot check: the non-DM HP view is the decoy
         // number, byte-identical to what an Exact(42/42) renders.
         let e = &a.world.encounters[&enc];
-        let player = blackletter_table::policy::Viewer::Player(blackletter_protocol::ids::SessionId::new_v4());
+        let player = blackletter_table::policy::Viewer::Player(
+            blackletter_protocol::ids::SessionId::new_v4(),
+        );
         let view = e.hp_view(tok, &player, false).unwrap();
         assert_eq!(
             view,
-            blackletter_protocol::view::HpView::Number { current: 42, max: 42 },
+            blackletter_protocol::view::HpView::Number {
+                current: 42,
+                max: 42
+            },
             "the decoy renders as a plain number",
         );
         // Replay reconstructs the mask.
         let conn = wal::open(&dir.join("events.db")).unwrap();
         let mut a2 = TableActor::new(conn, 8);
-        a2.world.encounters.insert(enc, a.world.encounters[&enc].clone());
-        a2.world.encounters.get_mut(&enc).unwrap().token_mut(tok).unwrap().decoy_hp = None;
+        a2.world
+            .encounters
+            .insert(enc, a.world.encounters[&enc].clone());
+        a2.world
+            .encounters
+            .get_mut(&enc)
+            .unwrap()
+            .token_mut(tok)
+            .unwrap()
+            .decoy_hp = None;
         a2.replay().unwrap();
-        assert_eq!(a2.world.encounters[&enc].token(tok).unwrap().decoy_hp, Some((42, 42)));
+        assert_eq!(
+            a2.world.encounters[&enc].token(tok).unwrap().decoy_hp,
+            Some((42, 42))
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1888,7 +2093,10 @@ mod tests {
             tx_id: None,
             payload: CommandPayload::ApplySheetDelta {
                 token,
-                delta: SheetDelta::AdjustHp { amount: -4, temp: 0 },
+                delta: SheetDelta::AdjustHp {
+                    amount: -4,
+                    temp: 0,
+                },
             },
         };
         let out = a.handle(session, &cmd);
@@ -1896,7 +2104,15 @@ mod tests {
         // Same op_id again: duplicate, no double-apply.
         let out2 = a.handle(session, &cmd);
         assert!(matches!(out2, Outcome::Duplicate { .. }));
-        let hp = a.world.encounters.values().next().unwrap().token(token).unwrap().hp_current;
+        let hp = a
+            .world
+            .encounters
+            .values()
+            .next()
+            .unwrap()
+            .token(token)
+            .unwrap()
+            .hp_current;
         assert_eq!(hp, 6, "applied exactly once");
         // Stale CAS: expected 0 again after the bump.
         let stale = ClientCommand {
@@ -1905,7 +2121,13 @@ mod tests {
             ..cmd.clone()
         };
         let out3 = a.handle(session, &stale);
-        assert!(matches!(out3, Outcome::Rejected { kind: RejectKind::StaleRevision, .. }));
+        assert!(matches!(
+            out3,
+            Outcome::Rejected {
+                kind: RejectKind::StaleRevision,
+                ..
+            }
+        ));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1919,10 +2141,13 @@ mod tests {
                 op_id: OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
-                                tx_id: None,
+                tx_id: None,
                 payload: CommandPayload::ApplySheetDelta {
                     token,
-                    delta: SheetDelta::AdjustHp { amount: amt, temp: 0 },
+                    delta: SheetDelta::AdjustHp {
+                        amount: amt,
+                        temp: 0,
+                    },
                 },
             };
             assert!(matches!(a.handle(session, &cmd), Outcome::Applied { .. }));
@@ -1965,26 +2190,35 @@ mod tests {
         std::fs::create_dir_all(dir).unwrap();
         let conn = wal::open(&dir.join("events.db")).unwrap();
         let mut a = TableActor::new(conn, 8);
-        let (session, enc, token) = (SessionId::new_v4(), EncounterId::new_v4(), TokenId::new_v4());
-        a.world.encounters.entry(enc).or_default().tokens.push(Token {
-            id: token,
-            encounter: enc,
-            label: "T".into(),
-            pos: blackletter_table::grid::Pos(0, 0),
-            faction: blackletter_table::state::Faction::Hostile,
-            hp_current: 10,
-            hp_max: 10,
-            temp_hp: 0,
-            decoy_hp: None,
-            slots: vec![],
-            conditions: vec![],
-            concentrating: false,
-            exhaustion: 0,
-            death_saves: (0, 0),
-            light: None,
-            combat_revision: 0,
-            sheet: None,
-        });
+        let (session, enc, token) = (
+            SessionId::new_v4(),
+            EncounterId::new_v4(),
+            TokenId::new_v4(),
+        );
+        a.world
+            .encounters
+            .entry(enc)
+            .or_default()
+            .tokens
+            .push(Token {
+                id: token,
+                encounter: enc,
+                label: "T".into(),
+                pos: blackletter_table::grid::Pos(0, 0),
+                faction: blackletter_table::state::Faction::Hostile,
+                hp_current: 10,
+                hp_max: 10,
+                temp_hp: 0,
+                decoy_hp: None,
+                slots: vec![],
+                conditions: vec![],
+                concentrating: false,
+                exhaustion: 0,
+                death_saves: (0, 0),
+                light: None,
+                combat_revision: 0,
+                sheet: None,
+            });
         (a, session, enc, token)
     }
 
@@ -1999,30 +2233,56 @@ mod tests {
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
-                        tx_id: None,
+            tx_id: None,
             payload: CommandPayload::ApplySheetDelta {
                 token,
-                delta: SheetDelta::AdjustHp { amount: -5, temp: 3 },
+                delta: SheetDelta::AdjustHp {
+                    amount: -5,
+                    temp: 3,
+                },
             },
         };
         assert!(matches!(a.handle(session, &dmg), Outcome::Applied { .. }));
         {
-            let t = a.world.encounters.values().next().unwrap().token(token).unwrap();
+            let t = a
+                .world
+                .encounters
+                .values()
+                .next()
+                .unwrap()
+                .token(token)
+                .unwrap();
             assert_eq!((t.hp_current, t.temp_hp), (8, 0));
         }
         let undo = ClientCommand {
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
-                        tx_id: None,
+            tx_id: None,
             payload: CommandPayload::Undo {},
         };
         assert!(matches!(a.handle(session, &undo), Outcome::Applied { .. }));
-        let t = a.world.encounters.values().next().unwrap().token(token).unwrap();
+        let t = a
+            .world
+            .encounters
+            .values()
+            .next()
+            .unwrap()
+            .token(token)
+            .unwrap();
         assert_eq!((t.hp_current, t.temp_hp), (10, 0), "exact snapshot restore");
         // Undo with an empty stack rejects.
-        let undo2 = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, tx_id: None, payload: CommandPayload::Undo {} };
-        assert!(matches!(a.handle(session, &undo2), Outcome::Rejected { .. }));
+        let undo2 = ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            tx_id: None,
+            payload: CommandPayload::Undo {},
+        };
+        assert!(matches!(
+            a.handle(session, &undo2),
+            Outcome::Rejected { .. }
+        ));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2034,29 +2294,57 @@ mod tests {
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
-                        tx_id: None,
+            tx_id: None,
             payload: CommandPayload::MoveToken { token, to: (4, 2) },
         };
         assert!(matches!(a.handle(session, &mv), Outcome::Applied { .. }));
-        let undo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, tx_id: None, payload: CommandPayload::Undo {} };
+        let undo = ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            tx_id: None,
+            payload: CommandPayload::Undo {},
+        };
         assert!(matches!(a.handle(session, &undo), Outcome::Applied { .. }));
         // Live state: back at (0,0) via undo.
-        assert_eq!(a.world.encounters[&enc].token(token).unwrap().pos, blackletter_table::grid::Pos(0, 0));
+        assert_eq!(
+            a.world.encounters[&enc].token(token).unwrap().pos,
+            blackletter_table::grid::Pos(0, 0)
+        );
         // Fresh actor on the same log: move + UndoState replay to the
         // same final state.
         let conn = wal::open(&dir.join("events.db")).unwrap();
         let mut a2 = TableActor::new(conn, 8);
-        a2.world.encounters.entry(enc).or_default().tokens.push(Token {
-            id: token, encounter: enc, label: "T".into(),
-            pos: blackletter_table::grid::Pos(0, 0),
-            faction: blackletter_table::state::Faction::Hostile,
-            hp_current: 10, hp_max: 10, temp_hp: 0, decoy_hp: None,
-            slots: vec![], conditions: vec![], concentrating: false,
-            exhaustion: 0, death_saves: (0, 0), light: None, combat_revision: 0, sheet: None,
-        });
+        a2.world
+            .encounters
+            .entry(enc)
+            .or_default()
+            .tokens
+            .push(Token {
+                id: token,
+                encounter: enc,
+                label: "T".into(),
+                pos: blackletter_table::grid::Pos(0, 0),
+                faction: blackletter_table::state::Faction::Hostile,
+                hp_current: 10,
+                hp_max: 10,
+                temp_hp: 0,
+                decoy_hp: None,
+                slots: vec![],
+                conditions: vec![],
+                concentrating: false,
+                exhaustion: 0,
+                death_saves: (0, 0),
+                light: None,
+                combat_revision: 0,
+                sheet: None,
+            });
         a2.replay().unwrap();
-        assert_eq!(a2.world.encounters[&enc].token(token).unwrap().pos, blackletter_table::grid::Pos(0, 0),
-            "replay: move then restore lands the live state");
+        assert_eq!(
+            a2.world.encounters[&enc].token(token).unwrap().pos,
+            blackletter_table::grid::Pos(0, 0),
+            "replay: move then restore lands the live state"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2071,9 +2359,18 @@ mod tests {
                 label: "T".into(),
                 pos: blackletter_table::grid::Pos(0, 0),
                 faction: blackletter_table::state::Faction::Party,
-                hp_current: 10, hp_max: 10, temp_hp: 0, decoy_hp: None,
-                slots: vec![], conditions: vec![], concentrating: false,
-                exhaustion: 0, death_saves: (0, 0), light: None, combat_revision: 0, sheet: None,
+                hp_current: 10,
+                hp_max: 10,
+                temp_hp: 0,
+                decoy_hp: None,
+                slots: vec![],
+                conditions: vec![],
+                concentrating: false,
+                exhaustion: 0,
+                death_saves: (0, 0),
+                light: None,
+                combat_revision: 0,
+                sheet: None,
             };
             let id = t.id;
             a.world.encounters.entry(enc).or_default().tokens.push(t);
@@ -2086,12 +2383,18 @@ mod tests {
                 op_id: OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
-                                tx_id: None,
-                payload: CommandPayload::SetTokenLight { token, radii_ft: Some((0, 20)) },
+                tx_id: None,
+                payload: CommandPayload::SetTokenLight {
+                    token,
+                    radii_ft: Some((0, 20)),
+                },
             },
         );
         assert!(matches!(out, Outcome::Applied { .. }));
-        assert_eq!(a.world.encounters[&enc].token(token).unwrap().light, Some((0, 20)));
+        assert_eq!(
+            a.world.encounters[&enc].token(token).unwrap().light,
+            Some((0, 20))
+        );
         // Out-of-range radii clamp rather than trusting the client.
         a.handle(
             blackletter_protocol::ids::SessionId::new_v4(),
@@ -2099,11 +2402,17 @@ mod tests {
                 op_id: OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
-                                tx_id: None,
-                payload: CommandPayload::SetTokenLight { token, radii_ft: Some((9999, 9999)) },
+                tx_id: None,
+                payload: CommandPayload::SetTokenLight {
+                    token,
+                    radii_ft: Some((9999, 9999)),
+                },
             },
         );
-        assert_eq!(a.world.encounters[&enc].token(token).unwrap().light, Some((300, 600)));
+        assert_eq!(
+            a.world.encounters[&enc].token(token).unwrap().light,
+            Some((300, 600))
+        );
         // Undo (light rides the token snapshot).
         a.handle(
             blackletter_protocol::ids::SessionId::new_v4(),
@@ -2111,26 +2420,48 @@ mod tests {
                 op_id: OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
-                                tx_id: None,
+                tx_id: None,
                 payload: CommandPayload::Undo {},
             },
         );
-        assert_eq!(a.world.encounters[&enc].token(token).unwrap().light, Some((0, 20)));
+        assert_eq!(
+            a.world.encounters[&enc].token(token).unwrap().light,
+            Some((0, 20))
+        );
         // Replay onto a fresh unlit token: both sets replay, the
         // final state matches the live run.
         let conn = wal::open(&dir.join("events.db")).unwrap();
         let mut a2 = TableActor::new(conn, 8);
-        a2.world.encounters.entry(enc).or_default().tokens.push(Token {
-            id: token, encounter: enc, label: "T".into(),
-            pos: blackletter_table::grid::Pos(0, 0),
-            faction: blackletter_table::state::Faction::Party,
-            hp_current: 10, hp_max: 10, temp_hp: 0, decoy_hp: None,
-            slots: vec![], conditions: vec![], concentrating: false,
-            exhaustion: 0, death_saves: (0, 0), light: None, combat_revision: 0, sheet: None,
-        });
+        a2.world
+            .encounters
+            .entry(enc)
+            .or_default()
+            .tokens
+            .push(Token {
+                id: token,
+                encounter: enc,
+                label: "T".into(),
+                pos: blackletter_table::grid::Pos(0, 0),
+                faction: blackletter_table::state::Faction::Party,
+                hp_current: 10,
+                hp_max: 10,
+                temp_hp: 0,
+                decoy_hp: None,
+                slots: vec![],
+                conditions: vec![],
+                concentrating: false,
+                exhaustion: 0,
+                death_saves: (0, 0),
+                light: None,
+                combat_revision: 0,
+                sheet: None,
+            });
         a2.replay().unwrap();
-        assert_eq!(a2.world.encounters[&enc].token(token).unwrap().light, Some((0, 20)),
-            "replay: light + clamp + undo land the live state");
+        assert_eq!(
+            a2.world.encounters[&enc].token(token).unwrap().light,
+            Some((0, 20)),
+            "replay: light + clamp + undo land the live state"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2141,7 +2472,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let spell = r#"[{"index":"spike-growth","name":"Spike Growth","desc":["x"],"range":"150 feet","components":["V","S","M"],"material":null,"ritual":false,"casting_time":"1 action","level":2,"school":{"index":"transmutation","name":"Transmutation","url":""},"duration":"Up to 10 minutes","concentration":true,"classes":[],"subclasses":[],"url":"","area_of_effect":{"type":"cylinder","size":20},"zone_tags":["difficult-terrain","movement-hazard","hidden"]}]"#;
         std::fs::write(dir.join("5e-SRD-Spells.json"), spell).unwrap();
-        (CorpusHandle::load(&dir, blackletter_types::database::reference::Edition::Y2014).unwrap(), dir)
+        (
+            CorpusHandle::load(&dir, blackletter_types::database::reference::Edition::Y2014)
+                .unwrap(),
+            dir,
+        )
     }
 
     #[test]
@@ -2157,12 +2492,15 @@ mod tests {
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
-                        tx_id: None,
+            tx_id: None,
             payload: CommandPayload::PlaceZone {
                 encounter: enc,
                 zone,
                 spell_index: "spike-growth".into(),
-                shape: blackletter_protocol::commands::ZoneShape::Circle { center: (3, 3), radius_ft: 999 },
+                shape: blackletter_protocol::commands::ZoneShape::Circle {
+                    center: (3, 3),
+                    radius_ft: 999,
+                },
                 caster: None,
             },
         };
@@ -2172,22 +2510,35 @@ mod tests {
             other => panic!("expected applied, got {other:?}"),
         };
         // The ZonePlaced body carries the corpus-resolved tags.
-        let placed = bodies.iter().find_map(|b| match b {
-            MessageBody::ZonePlaced { label, tags, shape, .. } => Some((label.clone(), tags.clone(), shape.clone())),
-            _ => None,
-        })
-        .expect("ZonePlaced body");
+        let placed = bodies
+            .iter()
+            .find_map(|b| match b {
+                MessageBody::ZonePlaced {
+                    label, tags, shape, ..
+                } => Some((label.clone(), tags.clone(), shape.clone())),
+                _ => None,
+            })
+            .expect("ZonePlaced body");
         assert_eq!(placed.0, "Spike Growth");
         assert_eq!(
             placed.1,
-            vec!["difficult-terrain".to_string(), "movement-hazard".into(), "hidden".into()]
+            vec![
+                "difficult-terrain".to_string(),
+                "movement-hazard".into(),
+                "hidden".into()
+            ]
         );
         // The client's 999 ft radius clamps to the table max.
         assert_eq!(
             placed.2,
-            blackletter_protocol::commands::ZoneShape::Circle { center: (3, 3), radius_ft: 200 }
+            blackletter_protocol::commands::ZoneShape::Circle {
+                center: (3, 3),
+                radius_ft: 200
+            }
         );
-        let z = a.world.encounters[&enc].zone(zone).expect("zone on the table");
+        let z = a.world.encounters[&enc]
+            .zone(zone)
+            .expect("zone on the table");
         // "Concentration, Up to 10 minutes" -> 100 rounds cap.
         assert_eq!(z.rounds_left, Some(100));
         assert_eq!(z.spell_index.as_deref(), Some("spike-growth"));
@@ -2197,7 +2548,7 @@ mod tests {
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
-                        tx_id: None,
+            tx_id: None,
             payload: CommandPayload::EndZone { zone },
         };
         assert!(matches!(a.handle(session, &end), Outcome::Applied { .. }));
@@ -2207,20 +2558,33 @@ mod tests {
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
-                        tx_id: None,
+            tx_id: None,
             payload: CommandPayload::EndZone { zone },
         };
-        assert!(matches!(a.handle(session, &end2), Outcome::Rejected { kind: RejectKind::UnknownId, .. }));
+        assert!(matches!(
+            a.handle(session, &end2),
+            Outcome::Rejected {
+                kind: RejectKind::UnknownId,
+                ..
+            }
+        ));
 
         // Replay onto a fresh actor + empty encounter: place + end
         // replay to the same (empty) zone set, and a place-only log
         // reconstructs the zone with the same id.
         let conn = wal::open(&dir.join("events.db")).unwrap();
         let mut a2 = TableActor::new(conn, 8);
-        a2.corpus = CorpusHandle::load(&corpus_dir, blackletter_types::database::reference::Edition::Y2014).unwrap();
+        a2.corpus = CorpusHandle::load(
+            &corpus_dir,
+            blackletter_types::database::reference::Edition::Y2014,
+        )
+        .unwrap();
         a2.world.encounters.entry(enc).or_default();
         a2.replay().unwrap();
-        assert!(a2.world.encounters[&enc].zone(zone).is_none(), "place+end replay to empty");
+        assert!(
+            a2.world.encounters[&enc].zone(zone).is_none(),
+            "place+end replay to empty"
+        );
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&corpus_dir).ok();
     }
@@ -2239,12 +2603,15 @@ mod tests {
                 op_id: OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
-                                tx_id: None,
+                tx_id: None,
                 payload: CommandPayload::PlaceZone {
                     encounter: enc,
                     zone,
                     spell_index: "spike-growth".into(),
-                    shape: blackletter_protocol::commands::ZoneShape::Circle { center: (0, 0), radius_ft: 20 },
+                    shape: blackletter_protocol::commands::ZoneShape::Circle {
+                        center: (0, 0),
+                        radius_ft: 20,
+                    },
                     caster: None,
                 },
             },
@@ -2252,10 +2619,16 @@ mod tests {
         assert!(matches!(out, Outcome::Applied { .. }));
         let conn = wal::open(&dir.join("events.db")).unwrap();
         let mut a2 = TableActor::new(conn, 8);
-        a2.corpus = CorpusHandle::load(&corpus_dir, blackletter_types::database::reference::Edition::Y2014).unwrap();
+        a2.corpus = CorpusHandle::load(
+            &corpus_dir,
+            blackletter_types::database::reference::Edition::Y2014,
+        )
+        .unwrap();
         a2.world.encounters.entry(enc).or_default();
         a2.replay().unwrap();
-        let z = a2.world.encounters[&enc].zone(zone).expect("same client-minted id survives replay");
+        let z = a2.world.encounters[&enc]
+            .zone(zone)
+            .expect("same client-minted id survives replay");
         assert_eq!(z.rounds_left, Some(100));
         assert_eq!(z.tags.len(), 3);
         // An EndZone referencing the replayed id resolves (the
@@ -2264,10 +2637,13 @@ mod tests {
             op_id: OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
-                        tx_id: None,
+            tx_id: None,
             payload: CommandPayload::EndZone { zone },
         };
-        assert!(matches!(a2.handle(blackletter_protocol::ids::SessionId::new_v4(), &end), Outcome::Applied { .. }));
+        assert!(matches!(
+            a2.handle(blackletter_protocol::ids::SessionId::new_v4(), &end),
+            Outcome::Applied { .. }
+        ));
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&corpus_dir).ok();
     }
@@ -2286,37 +2662,85 @@ mod tests {
         let session = blackletter_protocol::ids::SessionId::new_v4();
         let zone = blackletter_protocol::ids::ZoneId::new_v4();
         let place = ClientCommand {
-            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
-                        tx_id: None,
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            tx_id: None,
             payload: CommandPayload::PlaceZone {
-                encounter: enc, zone, spell_index: "spike-growth".into(),
-                shape: blackletter_protocol::commands::ZoneShape::Circle { center: (2, 2), radius_ft: 20 },
+                encounter: enc,
+                zone,
+                spell_index: "spike-growth".into(),
+                shape: blackletter_protocol::commands::ZoneShape::Circle {
+                    center: (2, 2),
+                    radius_ft: 20,
+                },
                 caster: None,
             },
         };
         assert!(matches!(a.handle(session, &place), Outcome::Applied { .. }));
         assert!(a.world.encounters[&enc].zone(zone).is_some());
-        let undo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, tx_id: None, payload: CommandPayload::Undo {} };
+        let undo = ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            tx_id: None,
+            payload: CommandPayload::Undo {},
+        };
         let out = a.handle(session, &undo);
-        let bodies = match out { Outcome::Applied { bodies, .. } => bodies, o => panic!("{o:?}") };
-        assert!(a.world.encounters[&enc].zone(zone).is_none(), "the placement reverted");
-        let undone = bodies.iter().find(|b| matches!(b, MessageBody::Undone { .. })).expect("Undone body");
+        let bodies = match out {
+            Outcome::Applied { bodies, .. } => bodies,
+            o => panic!("{o:?}"),
+        };
+        assert!(
+            a.world.encounters[&enc].zone(zone).is_none(),
+            "the placement reverted"
+        );
+        let undone = bodies
+            .iter()
+            .find(|b| matches!(b, MessageBody::Undone { .. }))
+            .expect("Undone body");
         match undone {
-            MessageBody::Undone { target_op, encounters, tokens, .. } => {
-                assert_eq!(*target_op, place.op_id, "the body names the reverted command");
+            MessageBody::Undone {
+                target_op,
+                encounters,
+                tokens,
+                ..
+            } => {
+                assert_eq!(
+                    *target_op, place.op_id,
+                    "the body names the reverted command"
+                );
                 assert_eq!(encounters.as_slice(), &[enc]);
-                assert!(tokens.is_empty(), "a zoneless-token command restores the slice only");
+                assert!(
+                    tokens.is_empty(),
+                    "a zoneless-token command restores the slice only"
+                );
             }
             _ => unreachable!(),
         }
         // Redo walks it forward.
-        let redo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, tx_id: None, payload: CommandPayload::Redo {} };
+        let redo = ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            tx_id: None,
+            payload: CommandPayload::Redo {},
+        };
         assert!(matches!(a.handle(session, &redo), Outcome::Applied { .. }));
-        assert!(a.world.encounters[&enc].zone(zone).is_some(), "the placement came back");
+        assert!(
+            a.world.encounters[&enc].zone(zone).is_some(),
+            "the placement came back"
+        );
         // And it is undoable AGAIN (the redo pushed the inverse
         // capture onto the undo stack). Fresh op_id: the ring dedups
         // the first Undo's op, so re-sending it would be a Duplicate.
-        let undo2 = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, tx_id: None, payload: CommandPayload::Undo {} };
+        let undo2 = ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            tx_id: None,
+            payload: CommandPayload::Undo {},
+        };
         assert!(matches!(a.handle(session, &undo2), Outcome::Applied { .. }));
         assert!(a.world.encounters[&enc].zone(zone).is_none());
         std::fs::remove_dir_all(&dir).ok();
@@ -2345,7 +2769,10 @@ mod tests {
                 tx_id: None,
                 payload: CommandPayload::ApplySheetDelta {
                     token,
-                    delta: blackletter_protocol::deltas::SheetDelta::AdjustHp { amount: -3, temp: 0 },
+                    delta: blackletter_protocol::deltas::SheetDelta::AdjustHp {
+                        amount: -3,
+                        temp: 0,
+                    },
                 },
             },
         );
@@ -2366,7 +2793,13 @@ mod tests {
                 },
             );
             assert!(
-                matches!(&out, Outcome::Rejected { kind: RejectKind::NotPermitted, .. }),
+                matches!(
+                    &out,
+                    Outcome::Rejected {
+                        kind: RejectKind::NotPermitted,
+                        ..
+                    }
+                ),
                 "player must not send {out:?}"
             );
         }
@@ -2381,8 +2814,21 @@ mod tests {
                 payload: CommandPayload::Undo {},
             },
         );
-        assert!(matches!(out, Outcome::Applied { .. }), "the DM's undo lands");
-        assert_eq!(a.world.encounters.values().next().unwrap().token(token).unwrap().hp_current, 10);
+        assert!(
+            matches!(out, Outcome::Applied { .. }),
+            "the DM's undo lands"
+        );
+        assert_eq!(
+            a.world
+                .encounters
+                .values()
+                .next()
+                .unwrap()
+                .token(token)
+                .unwrap()
+                .hp_current,
+            10
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2408,7 +2854,10 @@ mod tests {
             o => panic!("star must apply, got {o:?}"),
         };
         assert!(
-            bodies.iter().any(|b| matches!(b, blackletter_protocol::messages::MessageBody::Starred { seq: 1 })),
+            bodies.iter().any(|b| matches!(
+                b,
+                blackletter_protocol::messages::MessageBody::Starred { seq: 1 }
+            )),
             "the Starred body names the bookmarked seq"
         );
         // Replay: the row is durable but has no world effect — a
@@ -2435,12 +2884,22 @@ mod tests {
         let caster = {
             let t = Token {
                 id: blackletter_protocol::ids::TokenId::new_v4(),
-                encounter: enc, label: "Druid".into(),
+                encounter: enc,
+                label: "Druid".into(),
                 pos: blackletter_table::grid::Pos(0, 0),
                 faction: blackletter_table::state::Faction::Party,
-                hp_current: 30, hp_max: 30, temp_hp: 0, decoy_hp: None,
-                slots: vec![], conditions: vec![], concentrating: true,
-                exhaustion: 0, death_saves: (0, 0), light: None, combat_revision: 0, sheet: None,
+                hp_current: 30,
+                hp_max: 30,
+                temp_hp: 0,
+                decoy_hp: None,
+                slots: vec![],
+                conditions: vec![],
+                concentrating: true,
+                exhaustion: 0,
+                death_saves: (0, 0),
+                light: None,
+                combat_revision: 0,
+                sheet: None,
             };
             let id = t.id;
             a.world.encounters.entry(enc).or_default().tokens.push(t);
@@ -2448,30 +2907,55 @@ mod tests {
         };
         let session = blackletter_protocol::ids::SessionId::new_v4();
         let zone = blackletter_protocol::ids::ZoneId::new_v4();
-        a.handle(session, &ClientCommand {
-            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
-                        tx_id: None,
-            payload: CommandPayload::PlaceZone {
-                encounter: enc, zone, spell_index: "spike-growth".into(),
-                shape: blackletter_protocol::commands::ZoneShape::Circle { center: (2, 2), radius_ft: 20 },
-                caster: Some(caster),
+        a.handle(
+            session,
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::PlaceZone {
+                    encounter: enc,
+                    zone,
+                    spell_index: "spike-growth".into(),
+                    shape: blackletter_protocol::commands::ZoneShape::Circle {
+                        center: (2, 2),
+                        radius_ft: 20,
+                    },
+                    caster: Some(caster),
+                },
             },
-        });
+        );
         let brk = ClientCommand {
-            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
-                        tx_id: None,
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            tx_id: None,
             payload: CommandPayload::ApplySheetDelta {
-                token: caster, delta: SheetDelta::BreakConcentration,
+                token: caster,
+                delta: SheetDelta::BreakConcentration,
             },
         };
         assert!(matches!(a.handle(session, &brk), Outcome::Applied { .. }));
-        assert!(a.world.encounters[&enc].zone(zone).is_none(), "the cascade tore it down");
+        assert!(
+            a.world.encounters[&enc].zone(zone).is_none(),
+            "the cascade tore it down"
+        );
         // ONE undo: token AND zones AND the link come back together.
-        let undo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, tx_id: None, payload: CommandPayload::Undo {} };
+        let undo = ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            tx_id: None,
+            payload: CommandPayload::Undo {},
+        };
         assert!(matches!(a.handle(session, &undo), Outcome::Applied { .. }));
         {
             let e = &a.world.encounters[&enc];
-            assert!(e.token(caster).unwrap().concentrating, "the caster concentrates again");
+            assert!(
+                e.token(caster).unwrap().concentrating,
+                "the caster concentrates again"
+            );
             let z = e.zone(zone).expect("the zone came back in the same undo");
             assert!(z.link.is_some(), "the teardown link came back too");
             assert_eq!(e.links.len(), 1);
@@ -2482,27 +2966,51 @@ mod tests {
 
     #[test]
     fn new_mutation_clears_the_redo_stack() {
-        let (mut a, session, _enc, token) = seed_actor(
-            &std::env::temp_dir().join(format!("bl-redo-clear-{}", OpId::new_v4())),
-        );
+        let (mut a, session, _enc, token) =
+            seed_actor(&std::env::temp_dir().join(format!("bl-redo-clear-{}", OpId::new_v4())));
         let mv = ClientCommand {
-            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
-                        tx_id: None,
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            tx_id: None,
             payload: CommandPayload::MoveToken { token, to: (4, 2) },
         };
         a.handle(session, &mv);
-        let undo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, tx_id: None, payload: CommandPayload::Undo {} };
+        let undo = ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            tx_id: None,
+            payload: CommandPayload::Undo {},
+        };
         assert!(matches!(a.handle(session, &undo), Outcome::Applied { .. }));
         assert_eq!(a.redo_stack.len(), 1, "the undo parked one group");
         // A fresh mutation invalidates the redo side.
-        a.handle(session, &ClientCommand {
-            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
-                        tx_id: None,
-            payload: CommandPayload::MoveToken { token, to: (1, 1) },
-        });
-        assert!(a.redo_stack.is_empty(), "the world moved past the undone group");
-        let redo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, tx_id: None, payload: CommandPayload::Redo {} };
-        assert!(matches!(a.handle(session, &redo), Outcome::Rejected { .. }), "nothing to redo");
+        a.handle(
+            session,
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::MoveToken { token, to: (1, 1) },
+            },
+        );
+        assert!(
+            a.redo_stack.is_empty(),
+            "the world moved past the undone group"
+        );
+        let redo = ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            tx_id: None,
+            payload: CommandPayload::Redo {},
+        };
+        assert!(
+            matches!(a.handle(session, &redo), Outcome::Rejected { .. }),
+            "nothing to redo"
+        );
     }
 
     #[test]
@@ -2513,20 +3021,34 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bl-replay-stacks-{}", OpId::new_v4()));
         let (mut a, session, enc, token) = seed_actor(&dir);
         let mv = ClientCommand {
-            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
-                        tx_id: None,
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            tx_id: None,
             payload: CommandPayload::MoveToken { token, to: (4, 2) },
         };
         a.handle(session, &mv);
         let dmg = ClientCommand {
-            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
-                        tx_id: None,
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            tx_id: None,
             payload: CommandPayload::ApplySheetDelta {
-                token, delta: SheetDelta::AdjustHp { amount: -3, temp: 0 },
+                token,
+                delta: SheetDelta::AdjustHp {
+                    amount: -3,
+                    temp: 0,
+                },
             },
         };
         a.handle(session, &dmg);
-        let undo = ClientCommand { op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None, tx_id: None, payload: CommandPayload::Undo {} };
+        let undo = ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            tx_id: None,
+            payload: CommandPayload::Undo {},
+        };
         assert!(matches!(a.handle(session, &undo), Outcome::Applied { .. }));
         // Live stacks: one undoable group (the move) + one redo group.
         assert_eq!(a.undo_stack.len(), 1);
@@ -2537,24 +3059,52 @@ mod tests {
         // Fresh actor, same log: replay rebuilds both stacks.
         let conn = wal::open(&dir.join("events.db")).unwrap();
         let mut a2 = TableActor::new(conn, 8);
-        a2.world.encounters.entry(enc).or_default().tokens.push(Token {
-            id: token, encounter: enc, label: "T".into(),
-            pos: blackletter_table::grid::Pos(0, 0),
-            faction: blackletter_table::state::Faction::Hostile,
-            hp_current: 10, hp_max: 10, temp_hp: 0, decoy_hp: None,
-            slots: vec![], conditions: vec![], concentrating: false,
-            exhaustion: 0, death_saves: (0, 0), light: None, combat_revision: 0, sheet: None,
-        });
+        a2.world
+            .encounters
+            .entry(enc)
+            .or_default()
+            .tokens
+            .push(Token {
+                id: token,
+                encounter: enc,
+                label: "T".into(),
+                pos: blackletter_table::grid::Pos(0, 0),
+                faction: blackletter_table::state::Faction::Hostile,
+                hp_current: 10,
+                hp_max: 10,
+                temp_hp: 0,
+                decoy_hp: None,
+                slots: vec![],
+                conditions: vec![],
+                concentrating: false,
+                exhaustion: 0,
+                death_saves: (0, 0),
+                light: None,
+                combat_revision: 0,
+                sheet: None,
+            });
         a2.replay().unwrap();
-        assert_eq!(a2.world.encounters[&enc].token(token).unwrap().pos,
-                   a.world.encounters[&enc].token(token).unwrap().pos, "world state matches");
-        assert_eq!(a2.undo_stack, a.undo_stack, "the undo stack survived the restart");
-        assert_eq!(a2.redo_stack, a.redo_stack, "the redo stack survived the restart");
+        assert_eq!(
+            a2.world.encounters[&enc].token(token).unwrap().pos,
+            a.world.encounters[&enc].token(token).unwrap().pos,
+            "world state matches"
+        );
+        assert_eq!(
+            a2.undo_stack, a.undo_stack,
+            "the undo stack survived the restart"
+        );
+        assert_eq!(
+            a2.redo_stack, a.redo_stack,
+            "the redo stack survived the restart"
+        );
         // And it is USABLE: undo on the replayed actor reverts the move.
         let s2 = blackletter_protocol::ids::SessionId::new_v4();
         assert!(matches!(a2.handle(s2, &undo), Outcome::Applied { .. }));
-        assert_eq!(a2.world.encounters[&enc].token(token).unwrap().pos,
-                   blackletter_table::grid::Pos(0, 0), "undo works across a restart");
+        assert_eq!(
+            a2.world.encounters[&enc].token(token).unwrap().pos,
+            blackletter_table::grid::Pos(0, 0),
+            "undo works across a restart"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2576,9 +3126,18 @@ mod tests {
                 label: "Druid".into(),
                 pos: blackletter_table::grid::Pos(0, 0),
                 faction: blackletter_table::state::Faction::Party,
-                hp_current: 30, hp_max: 30, temp_hp: 0, decoy_hp: None,
-                slots: vec![], conditions: vec![], concentrating: true,
-                exhaustion: 0, death_saves: (0, 0), light: None, combat_revision: 0, sheet: None,
+                hp_current: 30,
+                hp_max: 30,
+                temp_hp: 0,
+                decoy_hp: None,
+                slots: vec![],
+                conditions: vec![],
+                concentrating: true,
+                exhaustion: 0,
+                death_saves: (0, 0),
+                light: None,
+                combat_revision: 0,
+                sheet: None,
             };
             let id = t.id;
             a.world.encounters.entry(enc).or_default().tokens.push(t);
@@ -2586,17 +3145,25 @@ mod tests {
         };
         let session = blackletter_protocol::ids::SessionId::new_v4();
         let zone = blackletter_protocol::ids::ZoneId::new_v4();
-        a.handle(session, &ClientCommand {
-            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
-                        tx_id: None,
-            payload: CommandPayload::PlaceZone {
-                encounter: enc,
-                zone,
-                spell_index: "spike-growth".into(),
-                shape: blackletter_protocol::commands::ZoneShape::Circle { center: (2, 2), radius_ft: 20 },
-                caster: Some(caster),
+        a.handle(
+            session,
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::PlaceZone {
+                    encounter: enc,
+                    zone,
+                    spell_index: "spike-growth".into(),
+                    shape: blackletter_protocol::commands::ZoneShape::Circle {
+                        center: (2, 2),
+                        radius_ft: 20,
+                    },
+                    caster: Some(caster),
+                },
             },
-        });
+        );
         // The link exists and binds the zone.
         {
             let e = &a.world.encounters[&enc];
@@ -2606,62 +3173,127 @@ mod tests {
         }
         // Damage 18 -> DC max(10, 9) = 10 (2014 PHB: DC 10 or half
         // the damage taken, whichever is higher).
-        let out = a.handle(session, &ClientCommand {
-            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
-                        tx_id: None,
-            payload: CommandPayload::ApplySheetDelta {
-                token: caster,
-                delta: blackletter_protocol::deltas::SheetDelta::AdjustHp { amount: -18, temp: 0 },
+        let out = a.handle(
+            session,
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::ApplySheetDelta {
+                    token: caster,
+                    delta: blackletter_protocol::deltas::SheetDelta::AdjustHp {
+                        amount: -18,
+                        temp: 0,
+                    },
+                },
             },
-        });
-        let bodies = match out { Outcome::Applied { bodies, .. } => bodies, o => panic!("{o:?}") };
-        assert!(bodies.contains(&MessageBody::ConcentrationPrompt { caster, dc: 10 }), "{bodies:?}");
+        );
+        let bodies = match out {
+            Outcome::Applied { bodies, .. } => bodies,
+            o => panic!("{o:?}"),
+        };
+        assert!(
+            bodies.contains(&MessageBody::ConcentrationPrompt { caster, dc: 10 }),
+            "{bodies:?}"
+        );
         // Heavy damage 30 -> DC 15.
-        let out = a.handle(session, &ClientCommand {
-            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
-                        tx_id: None,
-            payload: CommandPayload::ApplySheetDelta {
-                token: caster,
-                delta: blackletter_protocol::deltas::SheetDelta::AdjustHp { amount: -30, temp: 0 },
+        let out = a.handle(
+            session,
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::ApplySheetDelta {
+                    token: caster,
+                    delta: blackletter_protocol::deltas::SheetDelta::AdjustHp {
+                        amount: -30,
+                        temp: 0,
+                    },
+                },
             },
-        });
-        let bodies = match out { Outcome::Applied { bodies, .. } => bodies, o => panic!("{o:?}") };
-        assert!(bodies.contains(&MessageBody::ConcentrationPrompt { caster, dc: 15 }), "{bodies:?}");
+        );
+        let bodies = match out {
+            Outcome::Applied { bodies, .. } => bodies,
+            o => panic!("{o:?}"),
+        };
+        assert!(
+            bodies.contains(&MessageBody::ConcentrationPrompt { caster, dc: 15 }),
+            "{bodies:?}"
+        );
         // One-key teardown (the DM's `y` after a failed save): the
         // delta breaks concentration AND cascades the zones.
-        let out = a.handle(session, &ClientCommand {
-            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
-                        tx_id: None,
-            payload: CommandPayload::ApplySheetDelta {
-                token: caster,
-                delta: blackletter_protocol::deltas::SheetDelta::BreakConcentration,
+        let out = a.handle(
+            session,
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::ApplySheetDelta {
+                    token: caster,
+                    delta: blackletter_protocol::deltas::SheetDelta::BreakConcentration,
+                },
             },
-        });
-        let bodies = match out { Outcome::Applied { bodies, .. } => bodies, o => panic!("{o:?}") };
+        );
+        let bodies = match out {
+            Outcome::Applied { bodies, .. } => bodies,
+            o => panic!("{o:?}"),
+        };
         assert!(
-            bodies.contains(&MessageBody::ConcentrationBroken { caster, zones: vec![zone] }),
+            bodies.contains(&MessageBody::ConcentrationBroken {
+                caster,
+                zones: vec![zone]
+            }),
             "{bodies:?}"
         );
         {
             let e = &a.world.encounters[&enc];
-            assert!(e.links.is_empty() && e.zones.is_empty(), "one cascade tears it all down");
+            assert!(
+                e.links.is_empty() && e.zones.is_empty(),
+                "one cascade tears it all down"
+            );
             assert!(!e.token(caster).unwrap().concentrating);
         }
         // Replay: fresh actor, same log -> still torn down.
         let conn = wal::open(&dir.join("events.db")).unwrap();
         let mut a2 = TableActor::new(conn, 8);
-        a2.corpus = CorpusHandle::load(&corpus_dir, blackletter_types::database::reference::Edition::Y2014).unwrap();
-        a2.world.encounters.entry(enc).or_default().tokens.push(Token {
-            id: caster, encounter: enc, label: "Druid".into(),
-            pos: blackletter_table::grid::Pos(0, 0),
-            faction: blackletter_table::state::Faction::Party,
-            hp_current: 30, hp_max: 30, temp_hp: 0, decoy_hp: None,
-            slots: vec![], conditions: vec![], concentrating: true,
-            exhaustion: 0, death_saves: (0, 0), light: None, combat_revision: 0, sheet: None,
-        });
+        a2.corpus = CorpusHandle::load(
+            &corpus_dir,
+            blackletter_types::database::reference::Edition::Y2014,
+        )
+        .unwrap();
+        a2.world
+            .encounters
+            .entry(enc)
+            .or_default()
+            .tokens
+            .push(Token {
+                id: caster,
+                encounter: enc,
+                label: "Druid".into(),
+                pos: blackletter_table::grid::Pos(0, 0),
+                faction: blackletter_table::state::Faction::Party,
+                hp_current: 30,
+                hp_max: 30,
+                temp_hp: 0,
+                decoy_hp: None,
+                slots: vec![],
+                conditions: vec![],
+                concentrating: true,
+                exhaustion: 0,
+                death_saves: (0, 0),
+                light: None,
+                combat_revision: 0,
+                sheet: None,
+            });
         a2.replay().unwrap();
         let e = &a2.world.encounters[&enc];
-        assert!(e.zones.is_empty() && e.links.is_empty(), "replay lands the torn-down state");
+        assert!(
+            e.zones.is_empty() && e.links.is_empty(),
+            "replay lands the torn-down state"
+        );
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&corpus_dir).ok();
     }
@@ -2679,9 +3311,18 @@ mod tests {
                 label: "Cleric".into(),
                 pos: blackletter_table::grid::Pos(0, 0),
                 faction: blackletter_table::state::Faction::Party,
-                hp_current: 30, hp_max: 30, temp_hp: 0, decoy_hp: None,
-                slots: vec![], conditions: vec![], concentrating: true,
-                exhaustion: 0, death_saves: (0, 0), light: None, combat_revision: 0, sheet: None,
+                hp_current: 30,
+                hp_max: 30,
+                temp_hp: 0,
+                decoy_hp: None,
+                slots: vec![],
+                conditions: vec![],
+                concentrating: true,
+                exhaustion: 0,
+                death_saves: (0, 0),
+                light: None,
+                combat_revision: 0,
+                sheet: None,
             };
             let id = t.id;
             a.world.encounters.entry(enc).or_default().tokens.push(t);
@@ -2690,11 +3331,16 @@ mod tests {
         let out = a.handle(
             blackletter_protocol::ids::SessionId::new_v4(),
             &ClientCommand {
-                op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
-                                tx_id: None,
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
                 payload: CommandPayload::ApplySheetDelta {
                     token: tok,
-                    delta: blackletter_protocol::deltas::SheetDelta::AdjustHp { amount: -12, temp: 0 },
+                    delta: blackletter_protocol::deltas::SheetDelta::AdjustHp {
+                        amount: -12,
+                        temp: 0,
+                    },
                 },
             },
         );
@@ -2704,8 +3350,18 @@ mod tests {
                 // -12 change): NO ConcentrationPrompt — a
                 // concentrating caster with no bound link has no
                 // teardown to warn about.
-                assert!(!bodies.iter().any(|b| matches!(b, MessageBody::ConcentrationPrompt { .. })), "{bodies:?}");
-                assert!(bodies.iter().any(|b| matches!(b, MessageBody::HpDelta { delta: -12, .. })), "the effective delta rides: {bodies:?}");
+                assert!(
+                    !bodies
+                        .iter()
+                        .any(|b| matches!(b, MessageBody::ConcentrationPrompt { .. })),
+                    "{bodies:?}"
+                );
+                assert!(
+                    bodies
+                        .iter()
+                        .any(|b| matches!(b, MessageBody::HpDelta { delta: -12, .. })),
+                    "the effective delta rides: {bodies:?}"
+                );
             }
             o => panic!("{o:?}"),
         }
@@ -2721,25 +3377,38 @@ mod tests {
         a.world.encounters.entry(enc).or_default();
         let session = blackletter_protocol::ids::SessionId::new_v4();
         let zone = blackletter_protocol::ids::ZoneId::new_v4();
-        a.handle(session, &ClientCommand {
-            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
-                        tx_id: None,
-            payload: CommandPayload::PlaceZone {
-                encounter: enc,
-                zone,
-                spell_index: "spike-growth".into(),
-                shape: blackletter_protocol::commands::ZoneShape::Circle { center: (0, 0), radius_ft: 20 },
-                caster: None,
+        a.handle(
+            session,
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::PlaceZone {
+                    encounter: enc,
+                    zone,
+                    spell_index: "spike-growth".into(),
+                    shape: blackletter_protocol::commands::ZoneShape::Circle {
+                        center: (0, 0),
+                        radius_ft: 20,
+                    },
+                    caster: None,
+                },
             },
-        });
+        );
         // 100-round cap ("Up to 10 minutes"): 99 ticks leave 1, the
         // 100th expires it.
         for i in 0..99 {
-            let out = a.handle(session, &ClientCommand {
-                op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
-                                tx_id: None,
-                payload: CommandPayload::EncounterTurn { encounter: enc },
-            });
+            let out = a.handle(
+                session,
+                &ClientCommand {
+                    op_id: OpId::new_v4(),
+                    expected_build_revision: None,
+                    expected_combat_revision: None,
+                    tx_id: None,
+                    payload: CommandPayload::EncounterTurn { encounter: enc },
+                },
+            );
             match out {
                 Outcome::Applied { bodies, .. } => {
                     let MessageBody::RoundAdvanced { round, expired, .. } = &bodies[1] else {
@@ -2751,15 +3420,33 @@ mod tests {
                 o => panic!("{o:?}"),
             }
         }
-        let out = a.handle(session, &ClientCommand {
-            op_id: OpId::new_v4(), expected_build_revision: None, expected_combat_revision: None,
-                        tx_id: None,
-            payload: CommandPayload::EncounterTurn { encounter: enc },
-        });
-        let bodies = match out { Outcome::Applied { bodies, .. } => bodies, o => panic!("{o:?}") };
+        let out = a.handle(
+            session,
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::EncounterTurn { encounter: enc },
+            },
+        );
+        let bodies = match out {
+            Outcome::Applied { bodies, .. } => bodies,
+            o => panic!("{o:?}"),
+        };
         let real_enc = a.world.encounters[&enc].id;
-        assert_eq!(bodies[1], MessageBody::RoundAdvanced { encounter: real_enc, round: 100, expired: vec![zone] });
-        assert!(a.world.encounters[&enc].zone(zone).is_none(), "expiry tears the zone down");
+        assert_eq!(
+            bodies[1],
+            MessageBody::RoundAdvanced {
+                encounter: real_enc,
+                round: 100,
+                expired: vec![zone]
+            }
+        );
+        assert!(
+            a.world.encounters[&enc].zone(zone).is_none(),
+            "expiry tears the zone down"
+        );
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&corpus_dir).ok();
     }
@@ -2776,12 +3463,15 @@ mod tests {
                 op_id: OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
-                                tx_id: None,
+                tx_id: None,
                 payload: CommandPayload::PlaceZone {
                     encounter: enc,
                     zone,
                     spell_index: "murder-holes".into(),
-                    shape: blackletter_protocol::commands::ZoneShape::Rect { min: (0, 0), max: (2, 2) },
+                    shape: blackletter_protocol::commands::ZoneShape::Rect {
+                        min: (0, 0),
+                        max: (2, 2),
+                    },
                     caster: None,
                 },
             },

@@ -18,9 +18,9 @@ use bevy::window::PrimaryWindow;
 use blackletter_protocol::commands::{ClientCommand, CommandPayload};
 use blackletter_protocol::ids::TokenId;
 use blackletter_table::grid::{DiagonalMode, Pos};
-use blackletter_table::path::{find_path, GridMap};
+use blackletter_table::path::{GridMap, find_path};
 
-use crate::mirror::{cell_to_world, CELL_PX};
+use crate::mirror::{CELL_PX, cell_to_world};
 use crate::session::{LocalSession, LocalTable};
 
 #[derive(Resource, Debug, PartialEq, Eq, Clone, Copy, Default)]
@@ -146,7 +146,10 @@ pub fn table_grid(
     from: Pos,
     diagonals: DiagonalMode,
 ) -> GridMap {
-    let mut m = GridMap { cells: map.cells.clone(), mode: diagonals };
+    let mut m = GridMap {
+        cells: map.cells.clone(),
+        mode: diagonals,
+    };
     for (_id, p) in tokens {
         if *p != from {
             if let Some(c) = m.cells.get_mut(p) {
@@ -170,29 +173,21 @@ fn pointer_cell(
     // cursor_position() is LOGICAL px — the size must be logical too
     // (resolution.width() is physical: wrong at scale factors != 1).
     let size = windows.size();
-    Some(window_px_to_cell(cursor.x, cursor.y, size.x, size.y, cam.center, cam.zoom))
+    Some(window_px_to_cell(
+        cursor.x, cursor.y, size.x, size.y, cam.center, cam.zoom,
+    ))
 }
 
 /// The pure math: window px (origin top-left, LOGICAL) -> grid cell
 /// under a view (center + zoom). Split out so it is unit-testable
 /// headlessly, and shared by the DM hover and the player readout.
 #[must_use]
-pub fn window_px_to_cell(
-    cx: f32,
-    cy: f32,
-    w: f32,
-    h: f32,
-    center: Vec2,
-    zoom: f32,
-) -> Pos {
+pub fn window_px_to_cell(cx: f32, cy: f32, w: f32, h: f32, center: Vec2, zoom: f32) -> Pos {
     // Window px -> world px around the camera center (zoom scales the
     // visible world extent: window px * zoom = world px).
     let wx = center.x + (cx - w / 2.0) * zoom;
     let wy = center.y - (cy - h / 2.0) * zoom;
-    Pos(
-        (wx / CELL_PX).floor() as i32,
-        (wy / CELL_PX).floor() as i32,
-    )
+    Pos((wx / CELL_PX).floor() as i32, (wy / CELL_PX).floor() as i32)
 }
 
 /// Hover: recompute the A* preview when the hovered cell changes.
@@ -235,7 +230,9 @@ pub fn hover_preview(
     };
     // Selected token's current cell from the mirror (translations
     // are cell CENTERS: floor back to the cell).
-    let Some((_, t)) = tokens.iter().find(|(v, _)| v.id == sel) else { return };
+    let Some((_, t)) = tokens.iter().find(|(v, _)| v.id == sel) else {
+        return;
+    };
     let from = crate::mirror::world_to_cell(t.translation);
     let others: Vec<(TokenId, Pos)> = tokens
         .iter()
@@ -245,8 +242,7 @@ pub fn hover_preview(
     let grid = table_grid(&map, &others, from, cfg.diagonals);
     match find_path(&grid, cfg.diagonals, from, cell, u32::MAX) {
         Ok((path, cost)) => {
-            preview.difficult = path
-                [1..]
+            preview.difficult = path[1..]
                 .iter()
                 .filter(|p| grid.cells.get(p).is_some_and(|c| c.difficult))
                 .copied()
@@ -328,7 +324,9 @@ pub fn click_actions(
     // Which window took the click? The DM window (this system is
     // DM-side; players act through their own path later).
     let Ok(window) = windows.single() else { return };
-    let Some(cursor) = window.cursor_position() else { return };
+    let Some(cursor) = window.cursor_position() else {
+        return;
+    };
     let size = window.size();
     // Chrome bands (top rail, left rail, bottom tray) sit over the
     // table; the chrome root is Pickable::IGNORE so the geometric
@@ -345,14 +343,7 @@ pub fn click_actions(
     {
         return;
     }
-    let cell = window_px_to_cell(
-        cursor.x,
-        cursor.y,
-        size.x,
-        size.y,
-        cam.center,
-        cam.zoom,
-    );
+    let cell = window_px_to_cell(cursor.x, cursor.y, size.x, size.y, cam.center, cam.zoom);
     // Right button: on a token, select it. On empty ground, clear
     // the selection and its path preview (escape hatch; Draft
     // mode's right-click commit lives in the draft system, and
@@ -409,7 +400,7 @@ pub fn click_actions(
             op_id: blackletter_protocol::ids::OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
-                        tx_id: None,
+            tx_id: None,
             payload: CommandPayload::MoveToken {
                 token: sel,
                 to: (dest.0, dest.1),
@@ -461,7 +452,11 @@ pub fn draw_preview(
     // between consecutive path cells, plus an accent dot on the
     // destination. The 1px bg casing rides as a slightly thicker
     // segment behind each line (§3.7 knock-out, flat).
-    let line_col = if over_speed { m.preview_bad } else { m.preview_ok };
+    let line_col = if over_speed {
+        m.preview_bad
+    } else {
+        m.preview_ok
+    };
     let line = crate::chrome::col(line_col).with_alpha(0.9);
     // Difficult-terrain segments ride `warning` (the mockup's
     // amber): a segment ENTERING a difficult cell reads yellow, so
@@ -539,19 +534,34 @@ mod tests {
     #[test]
     fn window_px_maps_to_cells_at_zoom_1() {
         // 1920x1080 window, camera at origin: center px -> cell (0,0).
-        assert_eq!(window_px_to_cell(960., 540., 1920., 1080., Vec2::ZERO, 1.0), Pos(0, 0));
+        assert_eq!(
+            window_px_to_cell(960., 540., 1920., 1080., Vec2::ZERO, 1.0),
+            Pos(0, 0)
+        );
         // One cell right of center.
-        assert_eq!(window_px_to_cell(960. + CELL_PX, 540., 1920., 1080., Vec2::ZERO, 1.0), Pos(1, 0));
+        assert_eq!(
+            window_px_to_cell(960. + CELL_PX, 540., 1920., 1080., Vec2::ZERO, 1.0),
+            Pos(1, 0)
+        );
         // Window y is top-down: below center is grid -y (south).
-        assert_eq!(window_px_to_cell(960., 540. + CELL_PX, 1920., 1080., Vec2::ZERO, 1.0), Pos(0, -1));
+        assert_eq!(
+            window_px_to_cell(960., 540. + CELL_PX, 1920., 1080., Vec2::ZERO, 1.0),
+            Pos(0, -1)
+        );
     }
 
     #[test]
     fn zoom_and_pan_shift_the_mapping() {
         // Zoom 2: one window px is half a world px.
-        assert_eq!(window_px_to_cell(960. + CELL_PX / 2.0, 540., 1920., 1080., Vec2::ZERO, 2.0), Pos(1, 0));
+        assert_eq!(
+            window_px_to_cell(960. + CELL_PX / 2.0, 540., 1920., 1080., Vec2::ZERO, 2.0),
+            Pos(1, 0)
+        );
         // Pan the camera 2 cells right: screen center now shows cell 2.
-        assert_eq!(window_px_to_cell(960., 540., 1920., 1080., Vec2::new(2.0 * CELL_PX, 0.0), 1.0), Pos(2, 0));
+        assert_eq!(
+            window_px_to_cell(960., 540., 1920., 1080., Vec2::new(2.0 * CELL_PX, 0.0), 1.0),
+            Pos(2, 0)
+        );
     }
 
     #[test]
@@ -560,28 +570,65 @@ mod tests {
         // orthogonal steps (5+5), so A* often routes the long way.
         // Under the default 5-5-5 the single diagonal is strictly
         // cheaper (5 < 10) and must win.
-        let grid = table_grid(&crate::mapload::TableMap::sketch(), &[], Pos(0, 0), DiagonalMode::FiveFiveFive);
-        let (path, cost) =
-            find_path(&grid, DiagonalMode::FiveFiveFive, Pos(0, 0), Pos(1, 1), u32::MAX).unwrap();
+        let grid = table_grid(
+            &crate::mapload::TableMap::sketch(),
+            &[],
+            Pos(0, 0),
+            DiagonalMode::FiveFiveFive,
+        );
+        let (path, cost) = find_path(
+            &grid,
+            DiagonalMode::FiveFiveFive,
+            Pos(0, 0),
+            Pos(1, 1),
+            u32::MAX,
+        )
+        .unwrap();
         assert_eq!(cost, 5);
-        assert_eq!(path, vec![Pos(0, 0), Pos(1, 1)], "one diagonal, not two orthogonals");
+        assert_eq!(
+            path,
+            vec![Pos(0, 0), Pos(1, 1)],
+            "one diagonal, not two orthogonals"
+        );
     }
 
     #[test]
     fn preview_path_respects_speed_and_other_tokens() {
         // Straight line of 3 cells = 15 ft (within the 30-ft speed).
-        let grid = table_grid(&crate::mapload::TableMap::sketch(), &[], Pos(0, 0), DiagonalMode::FiveTenFive);
-        let (path, cost) =
-            find_path(&grid, DiagonalMode::FiveTenFive, Pos(0, 0), Pos(3, 0), u32::MAX).unwrap();
+        let grid = table_grid(
+            &crate::mapload::TableMap::sketch(),
+            &[],
+            Pos(0, 0),
+            DiagonalMode::FiveTenFive,
+        );
+        let (path, cost) = find_path(
+            &grid,
+            DiagonalMode::FiveTenFive,
+            Pos(0, 0),
+            Pos(3, 0),
+            u32::MAX,
+        )
+        .unwrap();
         assert_eq!(cost, 15);
         assert_eq!(path.len(), 4);
         // Another token's cell is difficult (SRD: another creature's
         // space counts as difficult terrain): straight through it
         // costs 5+10+5 = 20; A* may route around at 15 — either is
         // legal, both are within speed.
-        let grid = table_grid(&crate::mapload::TableMap::sketch(), &[(TokenId::new_v4(), Pos(1, 0))], Pos(0, 0), DiagonalMode::FiveTenFive);
-        let (_, cost) =
-            find_path(&grid, DiagonalMode::FiveTenFive, Pos(0, 0), Pos(2, 0), u32::MAX).unwrap();
+        let grid = table_grid(
+            &crate::mapload::TableMap::sketch(),
+            &[(TokenId::new_v4(), Pos(1, 0))],
+            Pos(0, 0),
+            DiagonalMode::FiveTenFive,
+        );
+        let (_, cost) = find_path(
+            &grid,
+            DiagonalMode::FiveTenFive,
+            Pos(0, 0),
+            Pos(2, 0),
+            u32::MAX,
+        )
+        .unwrap();
         assert!(cost <= 15, "A* routes around the difficult cell: {cost}");
     }
 
@@ -598,15 +645,24 @@ mod tests {
             Pos(0, 0),
             DiagonalMode::FiveTenFive,
         );
-        let (path, _) =
-            find_path(&grid, DiagonalMode::FiveTenFive, Pos(0, 0), Pos(2, 0), u32::MAX).unwrap();
+        let (path, _) = find_path(
+            &grid,
+            DiagonalMode::FiveTenFive,
+            Pos(0, 0),
+            Pos(2, 0),
+            u32::MAX,
+        )
+        .unwrap();
         let difficult: Vec<Pos> = path[1..]
             .iter()
             .filter(|p| grid.cells.get(p).is_some_and(|c| c.difficult))
             .copied()
             .collect();
         if path.contains(&Pos(1, 0)) {
-            assert!(difficult.contains(&Pos(1, 0)), "the token's cell reads amber");
+            assert!(
+                difficult.contains(&Pos(1, 0)),
+                "the token's cell reads amber"
+            );
         }
         // TableMap itself never carries the flag — proof the old
         // draw-time lookup could not have found it.
@@ -648,7 +704,7 @@ pub fn undo_and_pull(
                 op_id: blackletter_protocol::ids::OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
-                                tx_id: None,
+                tx_id: None,
                 payload: if redo {
                     CommandPayload::Redo {}
                 } else {
@@ -704,8 +760,7 @@ pub fn light_key(
     //   torch:          bright 20 + dim 20 more  -> (20, 40)
     //   hooded lantern: bright 30 + dim 30 more  -> (30, 60)
     //   light cantrip:  bright 20 + dim 20 more  -> (20, 40)
-    const PRESETS: [Option<(u16, u16)>; 4] =
-        [None, Some((20, 40)), Some((30, 60)), Some((20, 40))];
+    const PRESETS: [Option<(u16, u16)>; 4] = [None, Some((20, 40)), Some((30, 60)), Some((20, 40))];
     let cur = tokens.iter().find(|v| v.id == token).and_then(|v| v.light);
     let next = PRESETS
         .iter()
@@ -717,8 +772,11 @@ pub fn light_key(
             op_id: blackletter_protocol::ids::OpId::new_v4(),
             expected_build_revision: None,
             expected_combat_revision: None,
-                        tx_id: None,
-            payload: CommandPayload::SetTokenLight { token, radii_ft: PRESETS[next] },
+            tx_id: None,
+            payload: CommandPayload::SetTokenLight {
+                token,
+                radii_ft: PRESETS[next],
+            },
         },
     ));
 }
@@ -740,8 +798,10 @@ pub fn ping_key(
                 op_id: blackletter_protocol::ids::OpId::new_v4(),
                 expected_build_revision: None,
                 expected_combat_revision: None,
-                                tx_id: None,
-                payload: CommandPayload::Ping { cell: (cell.0, cell.1) },
+                tx_id: None,
+                payload: CommandPayload::Ping {
+                    cell: (cell.0, cell.1),
+                },
             },
         ));
     }

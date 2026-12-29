@@ -13,15 +13,15 @@
 //! opt-in via the tray button (`player_window` module).
 
 use bevy::{
-    camera::{visibility::RenderLayers, RenderTarget},
+    camera::{RenderTarget, visibility::RenderLayers},
     prelude::*,
     window::{PrimaryWindow, WindowRef},
     winit::WinitSettings,
 };
 
 mod cam;
-mod config;
 mod chrome;
+mod config;
 mod draft;
 mod fog;
 mod grade;
@@ -96,8 +96,8 @@ fn main() {
             blackletter_server::reload::CorpusHandle::default()
         }
     };
-    let session =
-        session::LocalSession::spawn(campaign_dir, corpus.clone()).expect("local session actor starts");
+    let session = session::LocalSession::spawn(campaign_dir, corpus.clone())
+        .expect("local session actor starts");
     // Frame-rate toggle: default is the battery-friendly 60Hz focused
     // cap; `--uncapped` (or BLACKLETTER_UNCAPPED=1) restores the
     // uncapped Continuous loop. The niri offscreen throttle is owned
@@ -121,9 +121,7 @@ fn main() {
             focused_mode: if uncapped {
                 bevy::winit::UpdateMode::Continuous
             } else {
-                bevy::winit::UpdateMode::reactive(std::time::Duration::from_secs_f64(
-                    1.0 / 60.0,
-                ))
+                bevy::winit::UpdateMode::reactive(std::time::Duration::from_secs_f64(1.0 / 60.0))
             },
             unfocused_mode: bevy::winit::UpdateMode::reactive_low_power(
                 std::time::Duration::from_secs_f64(1.0 / 10.0),
@@ -132,16 +130,20 @@ fn main() {
         // Asset root pinned to the crate's assets/ dir (fonts, icon
         // PNGs): the default is CWD-relative, and the run script's
         // CWD is not guaranteed (the binary lives in target/debug).
-        .add_plugins(DefaultPlugins.set(bevy::asset::AssetPlugin {
-            file_path: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("assets")
-                .to_string_lossy()
-                .into_owned(),
-            ..default()
-        }))
+        .add_plugins(
+            DefaultPlugins.set(bevy::asset::AssetPlugin {
+                file_path: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("assets")
+                    .to_string_lossy()
+                    .into_owned(),
+                ..default()
+            }),
+        )
         .add_plugins(bevy::sprite_render::Material2dPlugin::<fog::FogMaterial>::default())
         .add_plugins(bevy::sprite_render::Material2dPlugin::<fog::FogDmMaterial>::default())
-        .add_plugins(bevy::sprite_render::Material2dPlugin::<grade::BackdropMaterial>::default())
+        .add_plugins(bevy::sprite_render::Material2dPlugin::<
+            grade::BackdropMaterial,
+        >::default())
         .add_plugins(bevy::sprite_render::Material2dPlugin::<draft::DraftMaterial>::default())
         .add_plugins(FogShaderPlugin)
         .add_plugins(GradeShaderPlugin)
@@ -194,7 +196,9 @@ fn main() {
         // Chrome needs TableCameras from spawn_table (and the fonts).
         .add_systems(
             Startup,
-            chrome::spawn_chrome.after(spawn_table).after(theme::load_fonts),
+            chrome::spawn_chrome
+                .after(spawn_table)
+                .after(theme::load_fonts),
         )
         // A closed window despawns its Window component (winit's
         // despawn_windows runs in Last); a camera still targeting the
@@ -256,9 +260,9 @@ fn main() {
                             zones::concentration_keys,
                             rolls::roll_key,
                             rolls::reaction_menu_key,
-                        rolls::reaction_slot_keys,
-                        viewas::view_as_key,
-                        viewas::decoy_keys,
+                            rolls::reaction_slot_keys,
+                            viewas::view_as_key,
+                            viewas::decoy_keys,
                             zones::draw_zone_ghost,
                             overlay::draw_selection,
                         )
@@ -353,17 +357,22 @@ fn cleanup_dead_cameras(
 fn spawn_table(mut commands: Commands, dm: Single<Entity, With<PrimaryWindow>>) {
     let dm = *dm;
 
-    let dm_cam = commands.spawn((
-        Camera2d,
-        Camera {
-            order: 0,
-            ..default()
-        },
-        // 0.20: the render target is its own component, not a Camera field.
-        RenderTarget::Window(WindowRef::Entity(dm)),
-        dm_layers(),
-    )).id();
-    commands.insert_resource(chrome::TableCameras { dm: dm_cam, player: None });
+    let dm_cam = commands
+        .spawn((
+            Camera2d,
+            Camera {
+                order: 0,
+                ..default()
+            },
+            // 0.20: the render target is its own component, not a Camera field.
+            RenderTarget::Window(WindowRef::Entity(dm)),
+            dm_layers(),
+        ))
+        .id();
+    commands.insert_resource(chrome::TableCameras {
+        dm: dm_cam,
+        player: None,
+    });
 }
 
 /// Title the primary window as the cockpit and pick its present mode.

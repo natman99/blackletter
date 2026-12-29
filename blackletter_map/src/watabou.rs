@@ -90,8 +90,7 @@ pub fn parse(text: &str) -> Result<WatabouMap, MapError> {
     if !v.get("rects").is_some_and(|r| r.is_array()) {
         return Err(MapError::NotWatabou);
     }
-    let doc: WatabouDoc =
-        serde_json::from_value(v).map_err(|e| MapError::Json(e.to_string()))?;
+    let doc: WatabouDoc = serde_json::from_value(v).map_err(|e| MapError::Json(e.to_string()))?;
     if doc.rects.is_empty() {
         return Err(MapError::NotWatabou);
     }
@@ -169,7 +168,10 @@ mod tests {
         assert!(m.carver.covers(12.5, 24.5));
         // Every door cell is floor.
         for (at, _, _) in &m.doors {
-            assert!(m.carver.covers(f64::from(at.0) + 0.5, f64::from(at.1) + 0.5));
+            assert!(
+                m.carver
+                    .covers(f64::from(at.0) + 0.5, f64::from(at.1) + 0.5)
+            );
         }
         assert_eq!(m.doors.len(), 57);
         assert_eq!(m.water.len(), 387);

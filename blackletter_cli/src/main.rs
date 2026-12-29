@@ -454,9 +454,17 @@ fn main() -> anyhow::Result<()> {
                     f.off_dpr,
                     f.off_attack
                 );
-                println!("tag budgets (CR): adv={:+.2} legres={:+.2} regen={:+.2} burst={:+.2} fly={:+.2} burrow={:+.2} swim={:+.2} rider={:+.2}",
-                    f.tags[0], f.tags[1], f.tags[2], f.tags[3], f.tags[4], f.tags[5], f.tags[6],
-                    f.tags[7]);
+                println!(
+                    "tag budgets (CR): adv={:+.2} legres={:+.2} regen={:+.2} burst={:+.2} fly={:+.2} burrow={:+.2} swim={:+.2} rider={:+.2}",
+                    f.tags[0],
+                    f.tags[1],
+                    f.tags[2],
+                    f.tags[3],
+                    f.tags[4],
+                    f.tags[5],
+                    f.tags[6],
+                    f.tags[7]
+                );
                 println!("corpus MAE: {:.2} CR", f.mae);
                 if let Some(path) = emit {
                     std::fs::write(&path, calibrate::emit_fitted_rs(&f))
@@ -469,8 +477,10 @@ fn main() -> anyhow::Result<()> {
                 let spec: blackletter_types::workshop::MonsterSpec =
                     serde_json::from_str(&std::fs::read_to_string(&spec)?)
                         .with_context(|| format!("parsing {}", spec.display()))?;
-                let chars: Vec<blackletter_types::sheet::Character> =
-                    sheet.iter().map(read_sheet).collect::<anyhow::Result<Vec<_>>>()?;
+                let chars: Vec<blackletter_types::sheet::Character> = sheet
+                    .iter()
+                    .map(read_sheet)
+                    .collect::<anyhow::Result<Vec<_>>>()?;
                 let party = blackletter_types::workshop::PartySnapshot::from_characters(&chars);
                 let report = blackletter_types::workshop::evaluate_monster(
                     &spec,
@@ -479,8 +489,12 @@ fn main() -> anyhow::Result<()> {
                 );
                 println!(
                     "{}: CR {:.1} (target {:.1}) = off {:.1} / def {:.1}, trait adj {:+.1}",
-                    spec.name, report.computed_cr, spec.target_cr, report.offensive_cr,
-                    report.defensive_cr, report.trait_cr_adjust
+                    spec.name,
+                    report.computed_cr,
+                    spec.target_cr,
+                    report.offensive_cr,
+                    report.defensive_cr,
+                    report.trait_cr_adjust
                 );
                 println!(
                     "HP {} -> {} EHP, AC {} eff, DPR {dpr:.1}/rd, Atk/DC {atk:.1} eff",

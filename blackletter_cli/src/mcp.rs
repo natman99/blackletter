@@ -12,17 +12,17 @@ use std::{
 };
 
 use anyhow::Context as _;
+use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{
         CallToolResult, ContentBlock, ErrorData, ListResourcesResult, PaginatedRequestParams,
-        ReadResourceRequestParams, ReadResourceResult, ReadResourceResponse, Resource,
+        ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
         ResourceContents, ServerConfig,
     },
     schemars, tool, tool_handler, tool_router,
 };
-use rmcp::service::{RequestContext, RoleServer};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -1666,13 +1666,15 @@ impl RulesTools {
     /// service (RequestContext requires a real Peer).
     pub(crate) fn vtt_log_resources(&self) -> Vec<Resource> {
         if self.vtt_log.is_some() {
-            vec![Resource::new(VTT_LOG_URI, "session-log")
-                .with_title("VTT session log")
-                .with_description(
-                    "The tactical table's event ledger (plan \u{a7}Phase 4b-1): replayed \
+            vec![
+                Resource::new(VTT_LOG_URI, "session-log")
+                    .with_title("VTT session log")
+                    .with_description(
+                        "The tactical table's event ledger (plan \u{a7}Phase 4b-1): replayed \
                      from the WAL, starred rows leading. Re-read per request.",
-                )
-                .with_mime_type("text/markdown")]
+                    )
+                    .with_mime_type("text/markdown"),
+            ]
         } else {
             Vec::new()
         }
@@ -1689,7 +1691,6 @@ impl RulesTools {
         crate::recap::recap_file(path).map_err(|e| e.to_string())
     }
 }
-
 
 #[tool_handler(
     name = "blackletter",
@@ -1731,9 +1732,7 @@ impl ServerHandler for RulesTools {
         &self,
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
-    ) -> impl std::future::Future<Output = Result<ListResourcesResult, ErrorData>>
-    + Send
-    + '_ {
+    ) -> impl std::future::Future<Output = Result<ListResourcesResult, ErrorData>> + Send + '_ {
         let resources = self.vtt_log_resources();
         std::future::ready(Ok(ListResourcesResult::with_all_items(resources)))
     }
@@ -1971,7 +1970,10 @@ mod tests {
         // get_info advertises BOTH capabilities (the macro's builder
         // only knows tools; the override adds resources).
         let info = t.get_info();
-        assert!(info.capabilities.resources.is_some(), "resources advertised");
+        assert!(
+            info.capabilities.resources.is_some(),
+            "resources advertised"
+        );
         assert!(info.capabilities.tools.is_some(), "tools still advertised");
 
         // The advertised list names the plan's URI.
@@ -1981,12 +1983,18 @@ mod tests {
 
         // The read: recap text with the ledger line and the star.
         let text = t.vtt_log_recap_value().unwrap();
-        assert!(text.contains("damage -7"), "the ledger line renders: {text}");
+        assert!(
+            text.contains("damage -7"),
+            "the ledger line renders: {text}"
+        );
         assert!(text.contains('\u{2605}'), "the bookmark leads: {text}");
 
         // Without --vtt-log: nothing advertised, the read refuses.
         let bare = RulesTools::new(&[], &[], None, None, None, None).unwrap();
-        assert!(bare.vtt_log_resources().is_empty(), "no --vtt-log, no resources");
+        assert!(
+            bare.vtt_log_resources().is_empty(),
+            "no --vtt-log, no resources"
+        );
         let err = bare.vtt_log_recap_value().unwrap_err();
         assert!(err.contains("--vtt-log"), "{err}");
 
@@ -2002,8 +2010,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bl_mcp_vault_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         blackletter_types::campaign::fixture::create_fixture_vault(&dir).expect("fixture vault");
-        let t =
-            RulesTools::new(&[], &[], None, Some(dir.clone()), None, None).expect("server with --vault");
+        let t = RulesTools::new(&[], &[], None, Some(dir.clone()), None, None)
+            .expect("server with --vault");
         let v = t.campaign_query_value("wash").unwrap();
         let rows = v["rows"].as_array().unwrap();
         assert!(
@@ -2347,7 +2355,8 @@ mod tests {
     #[test]
     fn can_cast_refuses_an_unprepared_book_and_names_the_rule() {
         let sheet = wizard_sheet(false);
-        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf()), None, None, None).unwrap();
+        let t =
+            RulesTools::new(&[], &[], Some(sheet.path().to_path_buf()), None, None, None).unwrap();
         let v = t.can_cast_value("fireball").unwrap();
         assert_eq!(v["can"], false, "{v}");
         assert!(
@@ -2363,7 +2372,8 @@ mod tests {
     #[test]
     fn can_cast_and_slot_status_answer_about_the_sheet() {
         let sheet = wizard_sheet(true);
-        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf()), None, None, None).unwrap();
+        let t =
+            RulesTools::new(&[], &[], Some(sheet.path().to_path_buf()), None, None, None).unwrap();
         let v = t.slot_status_value().unwrap();
         assert_eq!(v["caster_level"], 5);
         let l3 = v["slots"]
@@ -2400,7 +2410,8 @@ mod tests {
         doc["meters"]["meters"]["spell_slot_3"]["spent"] = serde_json::json!(2);
         doc["concentrating"] = serde_json::json!({"spell_name": "Hypnotic Pattern", "save_dc": 14});
         std::fs::write(sheet.path(), serde_json::to_string(&doc).unwrap()).unwrap();
-        let t = RulesTools::new(&[], &[], Some(sheet.path().to_path_buf()), None, None, None).unwrap();
+        let t =
+            RulesTools::new(&[], &[], Some(sheet.path().to_path_buf()), None, None, None).unwrap();
         let v = t.can_cast_value("fireball").unwrap();
         assert_eq!(v["can"], false, "{v}");
         assert!(
@@ -2627,7 +2638,8 @@ mod tests {
 
     #[test]
     fn library_write_tools_are_polite_without_a_library() {
-        let t = RulesTools::new(&[], &[], None, None, None, None).expect("server without --library");
+        let t =
+            RulesTools::new(&[], &[], None, None, None, None).expect("server without --library");
         for r in [
             t.library_add_value("spell", json!({"name": "X"})),
             t.library_update_value("spell", "X", json!({"name": "X"})),

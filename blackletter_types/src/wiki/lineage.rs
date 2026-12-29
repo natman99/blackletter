@@ -78,13 +78,19 @@ pub(crate) fn compute(rows: &[WikiRow<'_>]) -> Lineage {
         r.links_out.iter().find(|t| t.0 == WikiKind::Class).cloned()
     };
     let subclass_of = |r: &WikiRow<'_>| -> Option<WikiRef> {
-        r.links_out.iter().find(|t| t.0 == WikiKind::Subclass).cloned()
+        r.links_out
+            .iter()
+            .find(|t| t.0 == WikiKind::Subclass)
+            .cloned()
     };
     let race_of = |r: &WikiRow<'_>| -> Option<WikiRef> {
         r.links_out.iter().find(|t| t.0 == WikiKind::Race).cloned()
     };
     let parent_feature_of = |r: &WikiRow<'_>| -> Option<WikiRef> {
-        r.links_out.iter().find(|t| t.0 == WikiKind::Feature).cloned()
+        r.links_out
+            .iter()
+            .find(|t| t.0 == WikiKind::Feature)
+            .cloned()
     };
     let spell_school = |r: &WikiRow<'_>| r.facets.spell.as_ref().map(|f| f.school.clone());
     let spell_level = |r: &WikiRow<'_>| r.facets.spell.as_ref().map(|f| f.level);
@@ -182,16 +188,9 @@ pub(crate) fn compute(rows: &[WikiRow<'_>]) -> Lineage {
     // Sort each bucket once. Feature-kit buckets order by unlock level
     // then name (the books' subclass-kit order); everything else by
     // folded name then index.
-    let feat_level = |i: usize| -> u8 {
-        rows[i]
-            .facets
-            .feature
-            .as_ref()
-            .map_or(0, |f| f.level)
-    };
-    let name_key = |i: usize| -> (String, String) {
-        (fold(rows[i].entry.name()), rows[i].id.index.clone())
-    };
+    let feat_level = |i: usize| -> u8 { rows[i].facets.feature.as_ref().map_or(0, |f| f.level) };
+    let name_key =
+        |i: usize| -> (String, String) { (fold(rows[i].entry.name()), rows[i].id.index.clone()) };
     let mut sorted: HashMap<&str, Vec<WikiRef>> = HashMap::new();
     for (key, members) in &buckets {
         let mut m = members.clone();
@@ -202,20 +201,27 @@ pub(crate) fn compute(rows: &[WikiRow<'_>]) -> Lineage {
         }
         sorted.insert(
             key.as_str(),
-            m.iter().map(|&i| (rows[i].id.kind, rows[i].id.index.clone())).collect(),
+            m.iter()
+                .map(|&i| (rows[i].id.kind, rows[i].id.index.clone()))
+                .collect(),
         );
     }
     let classes_sorted: Vec<WikiRef> = {
         let mut m = all_classes.clone();
         m.sort_by_key(|&i| name_key(i));
-        m.iter().map(|&i| (rows[i].id.kind, rows[i].id.index.clone())).collect()
+        m.iter()
+            .map(|&i| (rows[i].id.kind, rows[i].id.index.clone()))
+            .collect()
     };
     let seg_of = |key: &str, label: String, entry: Option<WikiRef>| -> Option<LineageSeg> {
-        sorted.get(key).filter(|sibs| sibs.len() > 1).map(|sibs| LineageSeg {
-            label,
-            entry,
-            siblings: sibs.clone(),
-        })
+        sorted
+            .get(key)
+            .filter(|sibs| sibs.len() > 1)
+            .map(|sibs| LineageSeg {
+                label,
+                entry,
+                siblings: sibs.clone(),
+            })
     };
     let entry_name = |kind: WikiKind, index: &str| -> String {
         rows.iter()

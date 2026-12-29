@@ -37,11 +37,23 @@ pub struct Inline {
 /// One block of a rendered body.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
-    Heading { level: u8, runs: Vec<Inline> },
-    Paragraph { runs: Vec<Inline> },
-    ListItem { ordered: Option<u32>, runs: Vec<Inline> },
-    Quote { runs: Vec<Inline> },
-    Code { lines: Vec<String> },
+    Heading {
+        level: u8,
+        runs: Vec<Inline>,
+    },
+    Paragraph {
+        runs: Vec<Inline>,
+    },
+    ListItem {
+        ordered: Option<u32>,
+        runs: Vec<Inline>,
+    },
+    Quote {
+        runs: Vec<Inline>,
+    },
+    Code {
+        lines: Vec<String>,
+    },
     /// Pipe table (GFM subset): header cells, per-column alignment,
     /// and body rows. Cells hold inline runs like every other block.
     Table {
@@ -77,7 +89,11 @@ fn split_cells(t: &str) -> Vec<String> {
     let t = t.trim();
     let inner = t.strip_prefix('|').unwrap_or(t);
     let inner = inner.strip_suffix('|').unwrap_or(inner);
-    inner.split('|').map(str::trim).map(str::to_string).collect()
+    inner
+        .split('|')
+        .map(str::trim)
+        .map(str::to_string)
+        .collect()
 }
 
 /// Render `body` into blocks. Blank lines separate paragraphs; a
@@ -363,7 +379,8 @@ pub fn inline(text: &str) -> Vec<Inline> {
             let after = &rest[1..];
             // Require a non-space opener, a non-empty body, and a
             // matching closer; a stray `**` with no closer stays literal.
-            if let Some(close) = after.find(&marker)
+            if let Some(close) = after
+                .find(&marker)
                 .filter(|c| *c > 0 && !after.starts_with(' '))
             {
                 push_plain(&mut runs, &mut plain);
@@ -403,8 +420,20 @@ mod tests {
     #[test]
     fn ordered_lists_number() {
         let blocks = render("1. first\n2. second");
-        assert!(matches!(&blocks[0], Block::ListItem{ordered:Some(1),..}));
-        assert!(matches!(&blocks[1], Block::ListItem{ordered:Some(2),..}));
+        assert!(matches!(
+            &blocks[0],
+            Block::ListItem {
+                ordered: Some(1),
+                ..
+            }
+        ));
+        assert!(matches!(
+            &blocks[1],
+            Block::ListItem {
+                ordered: Some(2),
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -418,7 +447,10 @@ mod tests {
     #[test]
     fn wikilinks_keep_their_spans_and_targets() {
         let runs = inline("see [[Endara/Wash|Wash]] and [[Nope]]");
-        let link = runs.iter().find(|r| r.wikilink.as_deref() == Some("Endara/Wash")).unwrap();
+        let link = runs
+            .iter()
+            .find(|r| r.wikilink.as_deref() == Some("Endara/Wash"))
+            .unwrap();
         assert_eq!(link.text, "[[Endara/Wash|Wash]]");
         let links: Vec<_> = runs.iter().filter(|r| r.wikilink.is_some()).collect();
         assert_eq!(links.len(), 2, "both bracketed spans are wikilinks");
@@ -446,13 +478,14 @@ mod tests {
         let blocks = render(body);
         assert_eq!(blocks.len(), 1);
         match &blocks[0] {
-            Block::Table { headers, aligns, rows } => {
+            Block::Table {
+                headers,
+                aligns,
+                rows,
+            } => {
                 assert_eq!(headers[0][0].text, "Level");
                 assert_eq!(headers[1][0].text, "Feature");
-                assert_eq!(
-                    aligns,
-                    &[Align::Center, Align::Left, Align::Right][..]
-                );
+                assert_eq!(aligns, &[Align::Center, Align::Left, Align::Right][..]);
                 assert_eq!(rows.len(), 2);
                 assert_eq!(rows[0][0][0].text, "1");
                 assert_eq!(rows[1][2][0].text, "0");
@@ -515,7 +548,10 @@ mod tests {
         let runs = inline("2 ** 3 * 4 and [[open");
         let joined: String = runs.iter().map(|r| r.text.as_str()).collect();
         assert_eq!(joined, "2 ** 3 * 4 and [[open");
-        assert!(runs.iter().all(|r| !r.bold && !r.italic && r.wikilink.is_none()));
+        assert!(
+            runs.iter()
+                .all(|r| !r.bold && !r.italic && r.wikilink.is_none())
+        );
     }
 
     #[test]
