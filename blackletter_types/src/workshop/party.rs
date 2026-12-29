@@ -53,9 +53,7 @@ impl PartySnapshot {
     /// The squishiest member — the one-shot guardrail's target.
     #[must_use]
     pub fn squishiest(&self) -> Option<&PartyMember> {
-        self.members
-            .iter()
-            .min_by_key(|m| m.max_hp)
+        self.members.iter().min_by_key(|m| m.max_hp)
     }
 
     /// Average party AC (the hit-chance math's input).
@@ -74,8 +72,7 @@ impl PartySnapshot {
         if self.members.is_empty() {
             return 0.0;
         }
-        self.members.iter().filter(|m| m.magic_attacks).count() as f32
-            / self.members.len() as f32
+        self.members.iter().filter(|m| m.magic_attacks).count() as f32 / self.members.len() as f32
     }
 
     /// What a nonmagical-BPS defense is worth against THIS party, as

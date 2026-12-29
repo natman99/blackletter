@@ -13,10 +13,10 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use crate::database::monster::{DatabaseMonster, MonsterAction as SrdAction};
+use crate::sheet::ability_score::AbilityScore;
 use crate::sheet::condition::ConditionKind;
 use crate::sheet::damage::DamageType;
 use crate::sheet::roll::Roll;
-use crate::sheet::ability_score::AbilityScore;
 use crate::sheet::{AbilityScores, Score};
 use crate::workshop::monster::{
     ActionKind, DamageDefense, DefenseProfile, MonsterAction, MonsterSpec, MonsterTrait, Speeds,
@@ -29,7 +29,10 @@ fn srd_trait_levers(name: &str) -> Option<Vec<TraitEffect>> {
     Some(match name {
         // Accuracy / advantage levers.
         "Pack Tactics" | "Blood Frenzy" => vec![TraitEffect::AdvantageOnAttacks],
-        "Reckless" => vec![TraitEffect::AdvantageOnAttacks, TraitEffect::EffectiveAcBonus(-0.5)],
+        "Reckless" => vec![
+            TraitEffect::AdvantageOnAttacks,
+            TraitEffect::EffectiveAcBonus(-0.5),
+        ],
         "Pounce" => vec![TraitEffect::EffectiveAcBonus(1.0)],
         "Charge" | "Trampling Charge" => vec![TraitEffect::CustomProseOnly],
         // Evasion / positioning levers.
@@ -250,9 +253,11 @@ fn typed_action(a: &SrdAction) -> MonsterAction {
     let damage_type = a
         .damage
         .first()
-        .and_then(|d| DamageType::ALL.iter().find(|t| {
-            d.damage_type.name.eq_ignore_ascii_case(&format!("{t:?}"))
-        }))
+        .and_then(|d| {
+            DamageType::ALL
+                .iter()
+                .find(|t| d.damage_type.name.eq_ignore_ascii_case(&format!("{t:?}")))
+        })
         .copied();
 
     let save = a.dc.as_ref().and_then(|dc| {
@@ -284,7 +289,11 @@ fn typed_action(a: &SrdAction) -> MonsterAction {
         damage,
         damage_type,
         recharge,
-        targets_assumed: if kind == ActionKind::SaveAoe { 2.0 } else { 1.0 },
+        targets_assumed: if kind == ActionKind::SaveAoe {
+            2.0
+        } else {
+            1.0
+        },
         rider,
         components,
     }
@@ -374,7 +383,8 @@ pub fn spec_from_monster(m: &DatabaseMonster) -> MonsterSpec {
         .map(|a| MonsterTrait {
             name: a.name.clone(),
             desc: a.desc.clone(),
-            effects: srd_trait_levers(&a.name).unwrap_or_else(|| vec![TraitEffect::CustomProseOnly]),
+            effects: srd_trait_levers(&a.name)
+                .unwrap_or_else(|| vec![TraitEffect::CustomProseOnly]),
         })
         .collect();
 
@@ -392,8 +402,7 @@ pub fn spec_from_monster(m: &DatabaseMonster) -> MonsterSpec {
         size: m.size.clone(),
         creature_type: m.r#type.clone(),
         abilities,
-        ac: u8::try_from(m.armor_class.iter().map(|a| a.value).max().unwrap_or(10))
-            .unwrap_or(10),
+        ac: u8::try_from(m.armor_class.iter().map(|a| a.value).max().unwrap_or(10)).unwrap_or(10),
         ac_source: m
             .armor_class
             .first()
@@ -430,10 +439,7 @@ mod tests {
 
     fn aboleth() -> DatabaseMonster {
         let corpus = Corpus::load_vendored().expect("vendored SRD");
-        corpus
-            .monster("aboleth")
-            .expect("aboleth row")
-            .clone()
+        corpus.monster("aboleth").expect("aboleth row").clone()
     }
 
     #[test]
@@ -443,16 +449,8 @@ mod tests {
         assert_eq!(spec.target_cr, 10.0);
         assert_eq!(spec.ac, 17);
         assert_eq!(spec.average_hp(), 135.0);
-        assert!(
-            spec.defenses
-                .save_proficiencies
-                .contains(&Score::Con)
-        );
-        assert!(
-            spec.defenses
-                .save_proficiencies
-                .contains(&Score::Wis)
-        );
+        assert!(spec.defenses.save_proficiencies.contains(&Score::Con));
+        assert!(spec.defenses.save_proficiencies.contains(&Score::Wis));
         // Its Enslave action is a save action with a Wisdom DC.
         let enslave = spec.actions.iter().find(|a| a.name == "Enslave").unwrap();
         assert_eq!(enslave.kind, ActionKind::SaveAoe);
@@ -516,10 +514,7 @@ mod tests {
         ];
         for name in MECHANICAL {
             assert!(freq.contains_key(name), "{name} not in the corpus");
-            assert!(
-                srd_trait_levers(name).is_some(),
-                "{name} must be typed"
-            );
+            assert!(srd_trait_levers(name).is_some(), "{name} must be typed");
         }
     }
 }

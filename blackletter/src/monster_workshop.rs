@@ -944,15 +944,21 @@ impl MonsterWorkshopView {
             .collect();
         let view = cx.entity().downgrade();
         let picker = cx.new(|cx| {
-            Picker::with_rows(PickKind::Feature, rows, move |outcome, window, cx| match outcome {
-                PickerOutcome::Chosen(name) => {
-                    view.update(cx, |v, cx| v.apply_skill_choice(&name, cx)).ok();
-                    view.update(cx, |v, cx| v.on_picker_done(window, cx)).ok();
-                }
-                PickerOutcome::Cancelled => {
-                    view.update(cx, |v, cx| v.on_picker_done(window, cx)).ok();
-                }
-            }, cx)
+            Picker::with_rows(
+                PickKind::Feature,
+                rows,
+                move |outcome, window, cx| match outcome {
+                    PickerOutcome::Chosen(name) => {
+                        view.update(cx, |v, cx| v.apply_skill_choice(&name, cx))
+                            .ok();
+                        view.update(cx, |v, cx| v.on_picker_done(window, cx)).ok();
+                    }
+                    PickerOutcome::Cancelled => {
+                        view.update(cx, |v, cx| v.on_picker_done(window, cx)).ok();
+                    }
+                },
+                cx,
+            )
         });
         self.show_picker(picker, window, cx);
     }
@@ -1128,9 +1134,24 @@ fn skill_title(text: &str) -> String {
 
 /// The 18 SRD skills, for the `p` picker.
 const SKILLS: [&str; 18] = [
-    "Acrobatics", "Animal Handling", "Arcana", "Athletics", "Deception", "History",
-    "Insight", "Intimidation", "Investigation", "Medicine", "Nature", "Perception",
-    "Performance", "Persuasion", "Religion", "Sleight of Hand", "Stealth", "Survival",
+    "Acrobatics",
+    "Animal Handling",
+    "Arcana",
+    "Athletics",
+    "Deception",
+    "History",
+    "Insight",
+    "Intimidation",
+    "Investigation",
+    "Medicine",
+    "Nature",
+    "Perception",
+    "Performance",
+    "Persuasion",
+    "Religion",
+    "Sleight of Hand",
+    "Stealth",
+    "Survival",
 ];
 
 fn load_drafts(path: &std::path::Path) -> Vec<MonsterSpec> {
@@ -1264,9 +1285,21 @@ fn effect_pill(e: &TraitEffect) -> String {
 pub fn template(name: &str, taken: impl Fn(&str) -> bool) -> MonsterSpec {
     let mut n = 1;
     let (name, index) = loop {
-        let suffix = if n == 1 { String::new() } else { format!(" {n}") };
+        let suffix = if n == 1 {
+            String::new()
+        } else {
+            format!(" {n}")
+        };
         let candidate_name = format!("{name}{suffix}");
-        let candidate_index = format!("workshop-{}{}", name.to_lowercase(), if n == 1 { String::new() } else { format!("-{n}") });
+        let candidate_index = format!(
+            "workshop-{}{}",
+            name.to_lowercase(),
+            if n == 1 {
+                String::new()
+            } else {
+                format!("-{n}")
+            }
+        );
         if !taken(&candidate_name) && !taken(&candidate_index) {
             break (candidate_name, candidate_index);
         }
@@ -1292,9 +1325,9 @@ fn template_named(name: String, index: String) -> MonsterSpec {
             wis: AbilityScore::new(10, 0),
             cha: AbilityScore::new(8, 0),
         },
-        ac: 14,
+        ac: 15,
         ac_source: "natural armor".into(),
-        hp_dice: "6d10+12".parse().unwrap_or_default(),
+        hp_dice: "10d10+30".parse().unwrap_or_default(),
         speeds: blackletter_types::workshop::monster::Speeds {
             walk: Some(30),
             climb: None,
@@ -1308,9 +1341,9 @@ fn template_named(name: String, index: String) -> MonsterSpec {
         actions: vec![MonsterAction {
             name: "Claw".into(),
             kind: ActionKind::MeleeAttack,
-            to_hit: Some(5),
+            to_hit: Some(7),
             save: None,
-            damage: "1d8+3".parse().ok(),
+            damage: "2d10+5".parse().ok(),
             damage_type: Some(DamageType::Slashing),
             recharge: None,
             targets_assumed: 1.0,
@@ -1322,12 +1355,13 @@ fn template_named(name: String, index: String) -> MonsterSpec {
     match archetype.as_str() {
         "Skirmisher" => {
             spec.target_cr = 2.0;
-            spec.ac = 13;
+            spec.ac = 15;
             spec.abilities.dex.base = 16;
             spec.abilities.str.base = 12;
-            spec.hp_dice = "5d8+5".parse().unwrap_or_default();
+            spec.hp_dice = "9d8+18".parse().unwrap_or_default();
             spec.speeds.walk = Some(40);
-            spec.actions[0].damage = "1d6+3".parse().ok();
+            spec.actions[0].to_hit = Some(6);
+            spec.actions[0].damage = "1d8+4".parse().ok();
             spec.traits.push(MonsterTrait {
                 name: "Nimble Escape".into(),
                 desc: String::new(),
@@ -1336,17 +1370,22 @@ fn template_named(name: String, index: String) -> MonsterSpec {
         }
         "Controller" => {
             spec.target_cr = 4.0;
-            spec.abilities.con.base = 16;
-            spec.abilities.cha.base = 16;
+            spec.abilities.con.base = 18;
+            spec.abilities.cha.base = 18;
             spec.abilities.str.base = 12;
-            spec.hp_dice = "7d8+14".parse().unwrap_or_default();
-            spec.ac = 13;
+            spec.hp_dice = "13d8+39".parse().unwrap_or_default();
+            spec.ac = 15;
+            spec.traits.push(MonsterTrait {
+                name: "Magic Resistance".into(),
+                desc: String::new(),
+                effects: vec![TraitEffect::MagicResistance],
+            });
             spec.actions.push(MonsterAction {
                 name: "Command Pulse".into(),
                 kind: ActionKind::SaveAoe,
                 to_hit: None,
-                save: Some((Score::Wis, 13)),
-                damage: "2d6".parse().ok(),
+                save: Some((Score::Wis, 15)),
+                damage: "6d6".parse().ok(),
                 damage_type: Some(DamageType::Psychic),
                 recharge: None,
                 targets_assumed: 2.0,
@@ -1359,8 +1398,8 @@ fn template_named(name: String, index: String) -> MonsterSpec {
             spec.size = "Large".into();
             spec.ac = 17;
             spec.abilities.str.base = 20;
-            spec.abilities.con.base = 18;
-            spec.hp_dice = "14d12+42".parse().unwrap_or_default();
+            spec.abilities.con.base = 20;
+            spec.hp_dice = "24d12+72".parse().unwrap_or_default();
             spec.legendary_actions = 3;
             spec.defenses.save_proficiencies = vec![Score::Str, Score::Con];
             spec.traits.push(MonsterTrait {
@@ -1652,7 +1691,15 @@ impl Render for MonsterWorkshopView {
                     }))
                     .child(div().text_xs().text_color(theme::faint()).child("draft"))
                     // (the clone above is the captured draft)
-                    .child(div().flex_1().min_w_0().text_ellipsis().overflow_hidden().whitespace_nowrap().child(label))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(label),
+                    )
             }))
             .child(
                 div()
@@ -2033,9 +2080,9 @@ impl Render for MonsterWorkshopView {
             .on_action(cx.listener(|this, _: &MonsterAddTrait, window, cx| {
                 this.add_trait_picker(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &MonsterAddSkill, window, cx| {
-                this.skill_picker(window, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &MonsterAddSkill, window, cx| this.skill_picker(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &MonsterAddAction, _, cx| this.add_action(cx)))
             .on_action(cx.listener(|this, _: &MonsterDelete, _, cx| this.delete_row(cx)))
             .on_action(
@@ -2122,7 +2169,12 @@ mod tests {
         let drafts = std::env::temp_dir().join(format!(
             "blackletter-drafts-{}-{}",
             std::process::id(),
-            std::thread::current().name().unwrap_or("test").rsplit("::").next().unwrap_or("test")
+            std::thread::current()
+                .name()
+                .unwrap_or("test")
+                .rsplit("::")
+                .next()
+                .unwrap_or("test")
         ));
         let _ = std::fs::remove_file(&drafts);
         window
@@ -2163,7 +2215,7 @@ mod tests {
         let view = view(cx);
         view.update(cx, |v, _, cx| {
             assert!(!v.apply_edit(&EditTarget::HpDice, "tough hide", cx));
-            assert_eq!(dice_text(&v.spec.hp_dice), "6d10+12");
+            assert_eq!(dice_text(&v.spec.hp_dice), "10d10+30");
         })
         .unwrap();
     }
@@ -2244,11 +2296,18 @@ mod tests {
         let view = view(cx);
         view.update(cx, |v, _, cx| {
             v.apply_skill_choice("Perception", cx);
-            assert_eq!(v.spec.defenses.skill_proficiencies, vec!["Perception".to_string()]);
+            assert_eq!(
+                v.spec.defenses.skill_proficiencies,
+                vec!["Perception".to_string()]
+            );
             // The exported row carries the SRD proficiency shape.
             let row = workshop_export_row(v.spec());
             let profs = row["proficiencies"].as_array().unwrap();
-            assert!(profs.iter().any(|p| p["proficiency"]["index"] == "skill-perception"));
+            assert!(
+                profs
+                    .iter()
+                    .any(|p| p["proficiency"]["index"] == "skill-perception")
+            );
         })
         .unwrap();
     }

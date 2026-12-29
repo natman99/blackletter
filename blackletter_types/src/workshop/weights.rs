@@ -53,6 +53,10 @@ pub struct BalanceWeights {
     pub off_const: f32,
     pub off_dpr: f32,
     pub off_attack: f32,
+    /// Quadratic terms (the corpus curve is convex in log space: a
+    /// purely linear fit compresses high CRs).
+    pub def_hp2: f32,
+    pub off_dpr2: f32,
 
     // ---- defense pricing ----
     /// Per-damage-type resistance value by tier (EHP fraction added);
@@ -136,9 +140,11 @@ impl Default for BalanceWeights {
             def_const: -3.6,
             def_hp: 0.88,
             def_ac: 0.078,
+            def_hp2: 0.0,
             off_const: -1.49,
             off_dpr: 0.674,
             off_attack: 0.16,
+            off_dpr2: 0.0,
 
             tier_values: DEFAULT_TIER_VALUES,
             immunity_factor: 2.0,
@@ -268,9 +274,16 @@ impl BalanceWeights {
     /// `+0.25` shift and silently inflates the error.)
     #[must_use]
     pub fn core_cr(&self, hp: f32, ac: f32, dpr: f32, eff_attack_or_dc: f32) -> CoreCr {
-        let def_log = self.def_const + self.def_hp * (hp + 1.0).ln() + self.def_ac * (ac - 10.0);
-        let off_log =
-            self.off_const + self.off_dpr * (dpr + 1.0).ln() + self.off_attack * eff_attack_or_dc;
+        let lhp = (hp + 1.0).ln();
+        let ldpr = (dpr + 1.0).ln();
+        let def_log = self.def_const
+            + self.def_hp * lhp
+            + self.def_hp2 * lhp * lhp
+            + self.def_ac * (ac - 10.0);
+        let off_log = self.off_const
+            + self.off_dpr * ldpr
+            + self.off_dpr2 * ldpr * ldpr
+            + self.off_attack * eff_attack_or_dc;
         CoreCr {
             offensive_log: off_log,
             defensive_log: def_log,

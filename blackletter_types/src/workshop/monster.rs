@@ -77,7 +77,9 @@ impl DamageDefense {
     pub fn covers(&self) -> Vec<DamageType> {
         match self {
             Self::Type(t) => vec![*t],
-            Self::NonmagicalBps | Self::NonmagicalBpsUnsilvered | Self::NonmagicalBpsUnadamantine => {
+            Self::NonmagicalBps
+            | Self::NonmagicalBpsUnsilvered
+            | Self::NonmagicalBpsUnadamantine => {
                 vec![
                     DamageType::Bludgeoning,
                     DamageType::Piercing,
@@ -309,11 +311,7 @@ impl MonsterSpec {
 /// Average value of a dice expression (`2d6+3` -> 10.0).
 #[must_use]
 pub fn average_roll(roll: &Roll) -> f32 {
-    let faces: f32 = roll
-        .dice
-        .iter()
-        .map(|d| (d.max() as f32 + 1.0) / 2.0)
-        .sum();
+    let faces: f32 = roll.dice.iter().map(|d| (d.max() as f32 + 1.0) / 2.0).sum();
     faces + roll.bonus as f32
 }
 
@@ -324,10 +322,7 @@ pub fn average_roll(roll: &Roll) -> f32 {
 #[must_use]
 fn attack_dpr(action: &MonsterAction, ac: f32) -> f32 {
     let to_hit = f32::from(action.to_hit.unwrap_or(0));
-    let avg_dmg = action
-        .damage
-        .as_ref()
-        .map_or(0.0, |d| average_roll(d));
+    let avg_dmg = action.damage.as_ref().map_or(0.0, |d| average_roll(d));
     if avg_dmg == 0.0 {
         return 0.0;
     }
@@ -463,17 +458,11 @@ pub struct BalanceReport {
 #[derive(Debug, Clone, PartialEq)]
 pub enum BalanceWarning {
     /// Offense and defense CR disagree by `delta` (glass cannon / tank).
-    Skew {
-        delta: f32,
-    },
+    Skew { delta: f32 },
     /// The spec carries a trait the engine cannot price.
-    UnpricedTrait {
-        name: String,
-    },
+    UnpricedTrait { name: String },
     /// A hard-control rider the party can eat alive (rocket tag).
-    HardRider {
-        name: String,
-    },
+    HardRider { name: String },
     /// The monster's best single hit averages more than a party
     /// member's max HP: instant-down risk.
     PartyOneShotRisk {
@@ -489,9 +478,7 @@ pub enum BalanceWarning {
         party_pct: f32,
     },
     /// Computed CR is far from the author's target.
-    TargetMiss {
-        delta: f32,
-    },
+    TargetMiss { delta: f32 },
     /// A raw stat sits outside the corpus's interquartile band for
     /// the target CR (plan Step A): e.g. a CR 5 monster in the top
     /// quartile for damage. `which` names the stat, `value` the raw
@@ -547,7 +534,11 @@ pub fn evaluate_monster(
             TraitEffect::Regeneration { hp_per_round, .. } => {
                 ehp_mult *= 1.0 + (3.0 * f32::from(*hp_per_round)) / raw_hp.max(1.0);
             }
-            TraitEffect::DeathBurst { dice, dc, targets_assumed } => {
+            TraitEffect::DeathBurst {
+                dice,
+                dc,
+                targets_assumed,
+            } => {
                 let avg = average_roll(dice);
                 let p_fail = 1.0 - save_chance(*dc, 3.0);
                 let payload = avg * (p_fail + 0.5 * (1.0 - p_fail)) * targets_assumed.max(1.0);
@@ -570,7 +561,12 @@ pub fn evaluate_monster(
     // Stage 2 regressed the tags against the FULL blended residual,
     // so the combined prediction is blend + (off_adj + def_adj); the
     // halves each carry their own group's budget. ----
-    let core = weights.core_cr(raw_hp, f32::from(spec.ac), dpr, best_attack.max(best_dc - 8.0));
+    let core = weights.core_cr(
+        raw_hp,
+        f32::from(spec.ac),
+        dpr,
+        best_attack.max(best_dc - 8.0),
+    );
     let (off_log_adj, def_log_adj) = spec.tag_log_adjustments(weights);
     let offensive_cr = (core.offensive_log + off_log_adj).exp() - 0.25;
     let defensive_cr = (core.defensive_log + def_log_adj).exp() - 0.25;
@@ -587,8 +583,13 @@ pub fn evaluate_monster(
         warnings.push(BalanceWarning::Skew { delta: skew });
     }
     for t in &spec.traits {
-        if t.effects.iter().any(|e| matches!(e, TraitEffect::CustomProseOnly)) {
-            warnings.push(BalanceWarning::UnpricedTrait { name: t.name.clone() });
+        if t.effects
+            .iter()
+            .any(|e| matches!(e, TraitEffect::CustomProseOnly))
+        {
+            warnings.push(BalanceWarning::UnpricedTrait {
+                name: t.name.clone(),
+            });
         }
     }
     for a in &spec.actions {
@@ -598,7 +599,9 @@ pub fn evaluate_monster(
                 ConditionKind::Stunned | ConditionKind::Paralyzed | ConditionKind::Petrified
             )
         {
-            warnings.push(BalanceWarning::HardRider { name: a.name.clone() });
+            warnings.push(BalanceWarning::HardRider {
+                name: a.name.clone(),
+            });
         }
     }
 
@@ -839,9 +842,7 @@ mod tests {
     #[test]
     fn parse_srd_defense_strings() {
         assert_eq!(
-            DamageDefense::parse_srd(
-                "bludgeoning, piercing, and slashing from nonmagical weapons"
-            ),
+            DamageDefense::parse_srd("bludgeoning, piercing, and slashing from nonmagical weapons"),
             Some(DamageDefense::NonmagicalBps)
         );
         assert_eq!(
@@ -948,7 +949,12 @@ mod fitted_tests {
             }
         }
         let mae = total / corpus.monsters.len() as f32;
-        assert!(mae < 1.5, "fitted MAE {mae:.2}, worst {} ({:.1})", worst.0, worst.1);
+        assert!(
+            mae < 1.5,
+            "fitted MAE {mae:.2}, worst {} ({:.1})",
+            worst.0,
+            worst.1
+        );
     }
 
     #[test]
@@ -961,8 +967,7 @@ mod fitted_tests {
                 .iter()
                 .map(|m| {
                     let spec = spec_from_monster(m);
-                    (evaluate_monster(&spec, w, &party).computed_cr
-                        - m.challenge_rating as f32)
+                    (evaluate_monster(&spec, w, &party).computed_cr - m.challenge_rating as f32)
                         .abs()
                 })
                 .sum()
@@ -994,7 +999,14 @@ mod band_tests {
             ac: 15,
             ac_source: "natural armor".into(),
             hp_dice: "30d10+90".parse().unwrap(),
-            speeds: Speeds { walk: Some(30), climb: None, swim: None, fly: None, burrow: None, hover: false },
+            speeds: Speeds {
+                walk: Some(30),
+                climb: None,
+                swim: None,
+                fly: None,
+                burrow: None,
+                hover: false,
+            },
             defenses: DefenseProfile::default(),
             traits: Vec::new(),
             actions: Vec::new(),
@@ -1003,7 +1015,9 @@ mod band_tests {
         let _ = &mut spec;
         let r = evaluate_monster(&spec, &w, &PartySnapshot::default());
         assert!(
-            r.warnings.iter().any(|x| matches!(x, BalanceWarning::OutOfBand { which: "hp", .. })),
+            r.warnings
+                .iter()
+                .any(|x| matches!(x, BalanceWarning::OutOfBand { which: "hp", .. })),
             "warnings: {:?}",
             r.warnings
         );
@@ -1042,7 +1056,14 @@ mod party_offense_tests {
             ac: 15,
             ac_source: "natural armor".into(),
             hp_dice: "10d10".parse().unwrap(),
-            speeds: Speeds { walk: Some(30), climb: None, swim: None, fly: None, burrow: None, hover: false },
+            speeds: Speeds {
+                walk: Some(30),
+                climb: None,
+                swim: None,
+                fly: None,
+                burrow: None,
+                hover: false,
+            },
             defenses: DefenseProfile::default(),
             traits: Vec::new(),
             actions: vec![MonsterAction {
@@ -1062,7 +1083,9 @@ mod party_offense_tests {
         let generic = core_offense(&spec, &PartySnapshot::default()).0;
         let tanky = core_offense(
             &spec,
-            &PartySnapshot { members: vec![member(20, 9), member(20, 9)] },
+            &PartySnapshot {
+                members: vec![member(20, 9), member(20, 9)],
+            },
         )
         .0;
         assert!(tanky < generic, "AC 20 party {tanky} vs generic {generic}");

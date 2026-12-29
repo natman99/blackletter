@@ -28,9 +28,8 @@ const ALPHA: f64 = 1.0;
 fn solve(a: &mut Vec<Vec<f64>>, b: &mut Vec<f64>) -> Option<Vec<f64>> {
     let n = b.len();
     for col in 0..n {
-        let pivot = (col..n).max_by(|&r1, &r2| {
-            a[r1][col].abs().partial_cmp(&a[r2][col].abs()).unwrap()
-        })?;
+        let pivot =
+            (col..n).max_by(|&r1, &r2| a[r1][col].abs().partial_cmp(&a[r2][col].abs()).unwrap())?;
         if a[pivot][col].abs() < 1e-12 {
             return None; // singular
         }
@@ -114,8 +113,10 @@ fn extract(corpus: &Corpus) -> Vec<Row> {
             let spec = spec_from_monster(m);
             // The fit sees the generic baseline: an empty snapshot
             // means AC 15 / +0 saves inside core_offense.
-            let (dpr, best_attack, best_dc) =
-                core_offense(&spec, &blackletter_types::workshop::PartySnapshot::default());
+            let (dpr, best_attack, best_dc) = core_offense(
+                &spec,
+                &blackletter_types::workshop::PartySnapshot::default(),
+            );
             let mut counts = [0.0f64; 8];
             for effect in spec.effects() {
                 match effect {
@@ -174,12 +175,7 @@ fn extract(corpus: &Corpus) -> Vec<Row> {
             Row {
                 cr: m.challenge_rating,
                 hp: m.hit_points.max(1) as f64,
-                ac: m
-                    .armor_class
-                    .iter()
-                    .map(|a| a.value)
-                    .max()
-                    .unwrap_or(10) as f64,
+                ac: m.armor_class.iter().map(|a| a.value).max().unwrap_or(10) as f64,
                 dpr: f64::from(dpr),
                 eff_attack: f64::from(best_attack.max(best_dc - 8.0)),
                 tag_advantage: counts[0],
@@ -204,9 +200,11 @@ fn extract(corpus: &Corpus) -> Vec<Row> {
 pub struct Fit {
     pub def_const: f32,
     pub def_hp: f32,
+    pub def_hp2: f32,
     pub def_ac: f32,
     pub off_const: f32,
     pub off_dpr: f32,
+    pub off_dpr2: f32,
     pub off_attack: f32,
     pub tags: [f32; 8],
     pub def_tags: [f32; 5],
@@ -247,14 +245,23 @@ pub fn fit(corpus: &Corpus) -> Result<Fit> {
     // Stage 1: two three-variable curves.
     let def_x: Vec<Vec<f64>> = rows
         .iter()
-        .map(|r| vec![1.0, (r.hp + 1.0).ln(), r.ac])
+        .map(|r| {
+            let l = (r.hp + 1.0).ln();
+            vec![1.0, l, l * l, r.ac]
+        })
         .collect();
     let off_x: Vec<Vec<f64>> = rows
         .iter()
-        .map(|r| vec![1.0, (r.dpr + 1.0).ln(), r.eff_attack])
+        .map(|r| {
+            let l = (r.dpr + 1.0).ln();
+            vec![1.0, l, l * l, r.eff_attack]
+        })
         .collect();
-    let def = ridge(&def_x, &target, ALPHA)?;
-    let off = ridge(&off_x, &target, ALPHA)?;
+    // Stage 1 runs at a lighter alpha than stage 2: the core curve
+    // has four well-conditioned columns, and shrinking the quadratic
+    // term toward zero is exactly what flattens the high-CR curve.
+    let def = ridge(&def_x, &target, 0.05)?;
+    let off = ridge(&off_x, &target, 0.05)?;
 
     // Empirical bands per printed CR (Step A).
     let mut crs: Vec<f64> = rows.iter().map(|r| r.cr).collect();
@@ -263,13 +270,8 @@ pub fn fit(corpus: &Corpus) -> Result<Fit> {
     let bands: Vec<Band> = crs
         .into_iter()
         .map(|cr| {
-            let group: Vec<&Row> = rows
-                .iter()
-                .filter(|r| (r.cr - cr).abs() < 0.01)
-                .collect();
-            let col = |get: fn(&Row) -> f64| {
-                quartiles(group.iter().map(|r| get(r)).collect())
-            };
+            let group: Vec<&Row> = rows.iter().filter(|r| (r.cr - cr).abs() < 0.01).collect();
+            let col = |get: fn(&Row) -> f64| quartiles(group.iter().map(|r| get(r)).collect());
             Band {
                 cr: cr as f32,
                 hp: col(|r| r.hp),
@@ -284,10 +286,16 @@ pub fn fit(corpus: &Corpus) -> Result<Fit> {
         .iter()
         .zip(&target)
         .map(|(r, t)| {
-            let pred = (def[0] + def[1] * (r.hp + 1.0).ln() + def[2] * r.ac
+            let lhp = (r.hp + 1.0).ln();
+            let ldpr = (r.dpr + 1.0).ln();
+            let pred = (def[0]
+                + def[1] * lhp
+                + def[2] * lhp * lhp
+                + def[3] * r.ac
                 + off[0]
-                + off[1] * (r.dpr + 1.0).ln()
-                + off[2] * r.eff_attack)
+                + off[1] * ldpr
+                + off[2] * ldpr * ldpr
+                + off[3] * r.eff_attack)
                 / 2.0;
             t - pred
         })
@@ -321,10 +329,16 @@ pub fn fit(corpus: &Corpus) -> Result<Fit> {
     // the evaluator uses (combined_log + off_adj + def_adj).
     let mut total = 0.0f64;
     for (r, t) in rows.iter().zip(&target) {
-        let pred_log = (def[0] + def[1] * (r.hp + 1.0).ln() + def[2] * r.ac
+        let lhp = (r.hp + 1.0).ln();
+        let ldpr = (r.dpr + 1.0).ln();
+        let pred_log = (def[0]
+            + def[1] * lhp
+            + def[2] * lhp * lhp
+            + def[3] * r.ac
             + off[0]
-            + off[1] * (r.dpr + 1.0).ln()
-            + off[2] * r.eff_attack)
+            + off[1] * ldpr
+            + off[2] * ldpr * ldpr
+            + off[3] * r.eff_attack)
             / 2.0
             + tags[0]
             + tags[1] * r.tag_advantage
@@ -347,10 +361,12 @@ pub fn fit(corpus: &Corpus) -> Result<Fit> {
     Ok(Fit {
         def_const: def[0] as f32,
         def_hp: def[1] as f32,
-        def_ac: def[2] as f32,
+        def_hp2: def[2] as f32,
+        def_ac: def[3] as f32,
         off_const: off[0] as f32,
         off_dpr: off[1] as f32,
-        off_attack: off[2] as f32,
+        off_dpr2: off[2] as f32,
+        off_attack: off[3] as f32,
         tags: [
             tags[1] as f32,
             tags[2] as f32,
@@ -401,9 +417,15 @@ pub fn emit_fitted_rs(f: &Fit) -> String {
             format!(
                 "    CrBand {{ cr: {}, hp: [{}, {}, {}], ac: [{}, {}, {}], dpr: [{}, {}, {}] }},",
                 fl(b.cr),
-                fl(b.hp[0]), fl(b.hp[1]), fl(b.hp[2]),
-                fl(b.ac[0]), fl(b.ac[1]), fl(b.ac[2]),
-                fl(b.dpr[0]), fl(b.dpr[1]), fl(b.dpr[2]),
+                fl(b.hp[0]),
+                fl(b.hp[1]),
+                fl(b.hp[2]),
+                fl(b.ac[0]),
+                fl(b.ac[1]),
+                fl(b.ac[2]),
+                fl(b.dpr[0]),
+                fl(b.dpr[1]),
+                fl(b.dpr[2]),
             )
         })
         .collect::<Vec<_>>()
@@ -433,9 +455,11 @@ pub fn fitted_weights() -> BalanceWeights {{
     BalanceWeights {{
         def_const: {def_const},
         def_hp: {def_hp},
+        def_hp2: {def_hp2},
         def_ac: {def_ac},
         off_const: {off_const},
         off_dpr: {off_dpr},
+        off_dpr2: {off_dpr2},
         off_attack: {off_attack},
         tier_values: [
 {t}
@@ -460,9 +484,11 @@ pub fn fitted_weights() -> BalanceWeights {{
 "#,
         def_const = fl(f.def_const),
         def_hp = fl(f.def_hp),
+        def_hp2 = fl(f.def_hp2),
         def_ac = fl(f.def_ac),
         off_const = fl(f.off_const),
         off_dpr = fl(f.off_dpr),
+        off_dpr2 = fl(f.off_dpr2),
         off_attack = fl(f.off_attack),
         tag_advantage = fl(f.tags[0]),
         tag_legendary_res = fl(f.tags[1]),
@@ -514,14 +540,21 @@ mod tests {
         let f = Fit {
             def_const: 1.0,
             def_hp: 2.0,
+            def_hp2: 0.0,
             def_ac: 3.0,
             off_const: 4.0,
             off_dpr: 5.0,
+            off_dpr2: 0.0,
             off_attack: 6.0,
             tags: [0.1; 8],
             def_tags: [0.1; 5],
             mae: 1.0,
-            bands: vec![Band { cr: 1.0, hp: [10.0, 20.0, 30.0], ac: [11.0, 13.0, 15.0], dpr: [5.0, 10.0, 15.0] }],
+            bands: vec![Band {
+                cr: 1.0,
+                hp: [10.0, 20.0, 30.0],
+                ac: [11.0, 13.0, 15.0],
+                dpr: [5.0, 10.0, 15.0],
+            }],
         };
         let src = emit_fitted_rs(&f);
         for field in [
