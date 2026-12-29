@@ -17,6 +17,8 @@ Commit after each step
 
 Gates: passing tests and `cargo fmt --all` either during each commit or after in a formatting commit
 
+Workspace hygiene: any file with over 1000 lines should be broken up
+
 ## Bevy info
 Use https://taintedcoders.com/ as a reference for modern ergonomic bevy info. I have also cloned https://github.com/chrisgliddon/bevy-skills into blackletter_vtt/ for agent's reference, feel free to clone yourself if it is missing on your system
 
