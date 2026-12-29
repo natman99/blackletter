@@ -113,8 +113,10 @@ pub enum EditTarget {
     Ac,
     AcSource,
     HpDice,
-    Speed(usize),
-    Ability(usize),
+    /// The six abilities on one strip row; the field takes six
+    /// space-separated scores.
+    Abilities,
+    SpeedsRow,
     /// Defense list (0 resist, 1 immune, 2 vuln) at an index; a `None`
     /// index is the "+ add" row.
     Defense(usize, Option<usize>),
@@ -139,12 +141,21 @@ pub enum ActionField {
 #[derive(Clone)]
 struct EditorRow {
     group: &'static str,
+    /// True on the first row of a group: the group column prints its
+    /// uppercase header once, not on every row.
+    header: bool,
     label: String,
     value: String,
     target: EditTarget,
     /// A warn tint on the value (unpriced trait) — words carry the
     /// meaning, the tint pairs with it (design-language.md).
     flagged: bool,
+    /// An empty-row add affordance: its value text is a faint hint,
+    /// not data.
+    hint: bool,
+    /// An action sub-field: indented under its action header with a
+    /// left rule (the disclosure-drawer primitive).
+    sub: bool,
 }
 
 pub struct MonsterWorkshopView {
@@ -277,97 +288,62 @@ impl MonsterWorkshopView {
     // ---- row model ----
 
     fn rows(&self) -> Vec<EditorRow> {
-        let mut rows = Vec::new();
+        let mut rows: Vec<EditorRow> = Vec::new();
         let s = &self.spec;
-        let mut push = |group, label: String, value: String, target, flagged| {
+        // The group column prints its header once per block (the
+        // Sheet's COINS/LEVEL pattern): a push into a new group gets
+        // `header`, and a blank spacer row separates the blocks.
+        let mut push = |group: &'static str,
+                       label: String,
+                       value: String,
+                       target,
+                       flagged,
+                       hint,
+                       sub| {
+            let header = rows.last().is_none_or(|r| r.group != group);
+            if header && !rows.is_empty() {
+                rows.push(EditorRow {
+                    group,
+                    header: true,
+                    label: String::new(),
+                    value: String::new(),
+                    target: EditTarget::Readonly,
+                    flagged: false,
+                    hint: false,
+                    sub: false,
+                });
+            }
             rows.push(EditorRow {
                 group,
+                header,
                 label,
                 value,
                 target,
                 flagged,
+                hint,
+                sub,
             });
         };
-        push(
-            "STATS",
-            "name".into(),
-            s.name.clone(),
-            EditTarget::Name,
-            false,
-        );
-        push(
-            "STATS",
-            "size".into(),
-            s.size.clone(),
-            EditTarget::Size,
-            false,
-        );
-        push(
-            "STATS",
-            "type".into(),
-            s.creature_type.clone(),
-            EditTarget::Type,
-            false,
-        );
-        push(
-            "STATS",
-            "target CR".into(),
-            fmt_cr(s.target_cr),
-            EditTarget::TargetCr,
-            false,
-        );
-        for (i, name) in ["str", "dex", "con", "int", "wis", "cha"]
+
+        push("IDENTITY", "name".into(), s.name.clone(), EditTarget::Name, false, false, false);
+        push("IDENTITY", "size".into(), s.size.clone(), EditTarget::Size, false, false, false);
+        push("IDENTITY", "type".into(), s.creature_type.clone(), EditTarget::Type, false, false, false);
+        push("IDENTITY", "target CR".into(), fmt_cr(s.target_cr), EditTarget::TargetCr, false, false, false);
+
+        // One strip row for all six abilities, modifiers derived.
+        let strip: Vec<String> = ["str", "dex", "con", "int", "wis", "cha"]
             .iter()
             .enumerate()
-        {
-            push(
-                "STATS",
-                (*name).into(),
-                s.abilities.iter()[i].base.to_string(),
-                EditTarget::Ability(i),
-                false,
-            );
-        }
-        push(
-            "DEFENSE",
-            "AC".into(),
-            s.ac.to_string(),
-            EditTarget::Ac,
-            false,
-        );
-        push(
-            "DEFENSE",
-            "AC from".into(),
-            s.ac_source.clone(),
-            EditTarget::AcSource,
-            false,
-        );
-        push(
-            "DEFENSE",
-            "HP dice".into(),
-            dice_text(&s.hp_dice),
-            EditTarget::HpDice,
-            false,
-        );
-        for (i, name) in ["walk", "climb", "swim", "fly", "burrow"]
-            .iter()
-            .enumerate()
-        {
-            let ft = match i {
-                0 => s.speeds.walk,
-                1 => s.speeds.climb,
-                2 => s.speeds.swim,
-                3 => s.speeds.fly,
-                _ => s.speeds.burrow,
-            };
-            push(
-                "SPEED",
-                (*name).into(),
-                ft.map_or("-".into(), |v| v.to_string()),
-                EditTarget::Speed(i),
-                false,
-            );
-        }
+            .map(|(i, name)| {
+                let base = s.abilities.iter()[i].base;
+                format!("{name} {} {:+}", base, (base - 10).div_euclid(2))
+            })
+            .collect();
+        push("STATS", "abilities".into(), strip.join("  "), EditTarget::Abilities, false, false, false);
+
+        push("DEFENSES", "AC".into(), s.ac.to_string(), EditTarget::Ac, false, false, false);
+        push("DEFENSES", "AC from".into(), s.ac_source.clone(), EditTarget::AcSource, false, false, false);
+        push("DEFENSES", "HP dice".into(), dice_text(&s.hp_dice), EditTarget::HpDice, false, false, false);
         for (li, (list_name, list)) in [
             ("resist", &s.defenses.resistances),
             ("immune", &s.defenses.immunities),
@@ -377,121 +353,51 @@ impl MonsterWorkshopView {
         .enumerate()
         {
             for (i, d) in list.iter().enumerate() {
-                push(
-                    "DEFENSES",
-                    format!("{list_name} #{i}"),
-                    defense_text(d),
-                    EditTarget::Defense(li, Some(i)),
-                    false,
-                );
+                push("DEFENSES", format!("{list_name} #{i}"), defense_text(d), EditTarget::Defense(li, Some(i)), false, false, false);
             }
-            push(
-                "DEFENSES",
-                format!("+ {list_name}"),
-                "poison / fire / bps".into(),
-                EditTarget::Defense(li, None),
-                false,
-            );
+            push("DEFENSES", format!("+ {list_name}"), "poison / fire / bps".into(), EditTarget::Defense(li, None), false, true, false);
         }
         for (i, c) in s.defenses.condition_immunities.iter().enumerate() {
-            push(
-                "DEFENSES",
-                format!("cond-imm #{i}"),
-                condition_text(c),
-                EditTarget::ConditionImmunity(Some(i)),
-                false,
-            );
+            push("DEFENSES", format!("cond-imm #{i}"), condition_text(c), EditTarget::ConditionImmunity(Some(i)), false, false, false);
         }
-        push(
-            "DEFENSES",
-            "+ cond-imm".into(),
-            "stunned / charmed / ...".into(),
-            EditTarget::ConditionImmunity(None),
-            false,
-        );
+        push("DEFENSES", "+ cond-imm".into(), "stunned / charmed / paralyzed".into(), EditTarget::ConditionImmunity(None), false, true, false);
         for (i, sv) in s.defenses.save_proficiencies.iter().enumerate() {
-            push(
-                "DEFENSES",
-                format!("save #{i}"),
-                format!("{sv:?}").to_lowercase(),
-                EditTarget::SaveProf(Some(i)),
-                false,
-            );
+            push("DEFENSES", format!("save #{i}"), format!("{sv:?}").to_lowercase(), EditTarget::SaveProf(Some(i)), false, false, false);
         }
-        push(
-            "DEFENSES",
-            "+ save".into(),
-            "str dex con int wis cha".into(),
-            EditTarget::SaveProf(None),
-            false,
-        );
+        push("DEFENSES", "+ save".into(), "str dex con int wis cha".into(), EditTarget::SaveProf(None), false, true, false);
+        for (i, sk) in s.defenses.skill_proficiencies.iter().enumerate() {
+            push("DEFENSES", format!("skill #{i}"), format!("{sk} {:+}", skill_bonus(s, sk)), EditTarget::SkillProf(Some(i)), false, false, false);
+        }
+        push("DEFENSES", "+ skill (p)".into(), String::new(), EditTarget::SkillProf(None), false, true, false);
+
+        // One row: walk always, the rest only when set (the printed
+        // block's convention); editing the row re-reads all five.
+        let mut parts = vec![format!("walk {}", s.speeds.walk.unwrap_or(0))];
+        for (name, ft) in [("climb", s.speeds.climb), ("swim", s.speeds.swim), ("fly", s.speeds.fly), ("burrow", s.speeds.burrow)] {
+            if let Some(ft) = ft {
+                parts.push(format!("{name} {ft}"));
+            }
+        }
+        push("SPEED", "speeds".into(), parts.join("  "), EditTarget::SpeedsRow, false, false, false);
+
         for t in &s.traits {
             let pills: Vec<String> = t.effects.iter().map(effect_pill).collect();
-            let flagged = t
-                .effects
-                .iter()
-                .any(|e| matches!(e, TraitEffect::CustomProseOnly));
-            push(
-                "TRAITS",
-                t.name.clone(),
-                pills.join(" "),
-                EditTarget::Readonly,
-                flagged,
-            );
+            let flagged = t.effects.iter().any(|e| matches!(e, TraitEffect::CustomProseOnly));
+            push("TRAITS", t.name.clone(), pills.join(" "), EditTarget::Readonly, flagged, false, false);
         }
+        push("TRAITS", "+ trait (t)".into(), String::new(), EditTarget::Readonly, false, true, false);
+
         for (i, a) in s.actions.iter().enumerate() {
-            push(
-                "ACTIONS",
-                a.name.clone(),
-                kind_label(a.kind).into(),
-                EditTarget::Action(i, ActionField::Kind),
-                false,
-            );
-            push(
-                "ACTIONS",
-                "  to hit".into(),
-                a.to_hit.map_or("-".into(), |v| v.to_string()),
-                EditTarget::Action(i, ActionField::ToHit),
-                false,
-            );
-            push(
-                "ACTIONS",
-                "  damage".into(),
-                a.damage.as_ref().map_or("-".into(), |d| dice_text(d)),
-                EditTarget::Action(i, ActionField::Damage),
-                false,
-            );
-            push(
-                "ACTIONS",
-                "  save DC".into(),
-                a.save.map_or("-".into(), |(ab, dc)| {
-                    format!("{:?} {dc}", ab).to_lowercase()
-                }),
-                EditTarget::Action(i, ActionField::SaveDc),
-                false,
-            );
-            push(
-                "ACTIONS",
-                "  recharge".into(),
-                a.recharge.map_or("-".into(), |r| r.to_string()),
-                EditTarget::Action(i, ActionField::Recharge),
-                false,
-            );
-            push(
-                "ACTIONS",
-                "  targets".into(),
-                a.targets_assumed.to_string(),
-                EditTarget::Action(i, ActionField::Targets),
-                false,
-            );
+            push("ACTIONS", a.name.clone(), kind_label(a.kind).into(), EditTarget::Action(i, ActionField::Kind), false, false, false);
+            push("ACTIONS", "to hit".into(), a.to_hit.map_or("-".into(), |v| v.to_string()), EditTarget::Action(i, ActionField::ToHit), false, false, true);
+            push("ACTIONS", "damage".into(), a.damage.as_ref().map_or("-".into(), |d| dice_text(d)), EditTarget::Action(i, ActionField::Damage), false, false, true);
+            push("ACTIONS", "save DC".into(), a.save.map_or("-".into(), |(ab, dc)| format!("{:?} {dc}", ab).to_lowercase()), EditTarget::Action(i, ActionField::SaveDc), false, false, true);
+            push("ACTIONS", "recharge".into(), a.recharge.map_or("-".into(), |r| r.to_string()), EditTarget::Action(i, ActionField::Recharge), false, false, true);
+            push("ACTIONS", "targets".into(), a.targets_assumed.to_string(), EditTarget::Action(i, ActionField::Targets), false, false, true);
         }
-        push(
-            "ACTIONS",
-            "legendary".into(),
-            s.legendary_actions.to_string(),
-            EditTarget::LegendaryActions,
-            false,
-        );
+        push("ACTIONS", "+ action (a)".into(), String::new(), EditTarget::Readonly, false, true, false);
+
+        push("LEGENDARY", "actions".into(), s.legendary_actions.to_string(), EditTarget::LegendaryActions, false, false, false);
         rows
     }
 
@@ -591,45 +497,63 @@ impl MonsterWorkshopView {
                 }
                 Err(_) => false,
             },
-            EditTarget::Speed(i) => {
-                if text == "-" || text.is_empty() {
-                    match i {
-                        0 => s.speeds.walk = None,
-                        1 => s.speeds.climb = None,
-                        2 => s.speeds.swim = None,
-                        3 => s.speeds.fly = None,
-                        _ => s.speeds.burrow = None,
+            EditTarget::SpeedsRow => {
+                // "walk 30 climb 20 fly 60" (unlisted modes clear).
+                let mut got = false;
+                let mut speeds = blackletter_types::workshop::monster::Speeds {
+                    walk: None,
+                    climb: None,
+                    swim: None,
+                    fly: None,
+                    burrow: None,
+                    hover: s.speeds.hover,
+                };
+                let mut words = text.split_whitespace().peekable();
+                while let Some(mode) = words.next() {
+                    let ft = match words.peek() {
+                        Some(w) => w.parse::<i64>().ok(),
+                        None => None,
+                    };
+                    let Some(ft) = ft.filter(|v| *v >= 0) else {
+                        return false;
+                    };
+                    words.next();
+                    match mode.to_lowercase().as_str() {
+                        "walk" => speeds.walk = Some(ft),
+                        "climb" => speeds.climb = Some(ft),
+                        "swim" => speeds.swim = Some(ft),
+                        "fly" => speeds.fly = Some(ft),
+                        "burrow" => speeds.burrow = Some(ft),
+                        _ => return false,
                     }
-                    return true;
+                    got = true;
                 }
-                match text.parse::<i64>() {
-                    Ok(v @ 0..) => {
-                        match i {
-                            0 => s.speeds.walk = Some(v),
-                            1 => s.speeds.climb = Some(v),
-                            2 => s.speeds.swim = Some(v),
-                            3 => s.speeds.fly = Some(v),
-                            _ => s.speeds.burrow = Some(v),
-                        }
-                        true
-                    }
-                    _ => false,
+                if got {
+                    s.speeds = speeds;
                 }
+                got
             }
-            EditTarget::Ability(i) => match text.parse::<i64>() {
-                Ok(v @ 1..=30) => {
-                    match i {
-                        0 => s.abilities.str.base = v,
-                        1 => s.abilities.dex.base = v,
-                        2 => s.abilities.con.base = v,
-                        3 => s.abilities.int.base = v,
-                        4 => s.abilities.wis.base = v,
-                        _ => s.abilities.cha.base = v,
-                    }
-                    true
+            EditTarget::Abilities => {
+                // "16 12 14 6 10 8" — six scores, str..cha.
+                let nums: Vec<i64> = text.split_whitespace().collect::<Vec<_>>().iter().map(|t| t.parse::<i64>().unwrap_or(0)).collect();
+                if nums.len() != 6 || nums.iter().any(|v| *v < 1 || *v > 30) {
+                    return false;
                 }
-                _ => false,
-            },
+                for (i, sc) in [
+                    &mut s.abilities.str,
+                    &mut s.abilities.dex,
+                    &mut s.abilities.con,
+                    &mut s.abilities.int,
+                    &mut s.abilities.wis,
+                    &mut s.abilities.cha,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    sc.base = nums[i];
+                }
+                true
+            }
             EditTarget::Defense(li, idx) => {
                 let Some(d) = DamageDefense::parse_srd(text) else {
                     return false;
@@ -774,14 +698,33 @@ impl MonsterWorkshopView {
                 .parse::<u8>()
                 .ok()
                 .map(|v| (i64::from(v) + delta).clamp(1, 40).to_string()),
-            EditTarget::Ability(_) => text
-                .parse::<i64>()
-                .ok()
-                .map(|v| (v + delta).clamp(1, 30).to_string()),
-            EditTarget::Speed(_) => text
-                .parse::<i64>()
-                .ok()
-                .map(|v| (v + delta * 5).max(0).to_string()),
+            EditTarget::Abilities => {
+                // +/- bumps every score on the strip.
+                let nums: Vec<i64> =
+                    text.split_whitespace().filter_map(|t| t.parse::<i64>().ok()).collect();
+                if nums.len() != 6 {
+                    return;
+                }
+                Some(
+                    nums.into_iter()
+                        .map(|v| (v + delta).clamp(1, 30).to_string())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )
+            }
+            EditTarget::SpeedsRow => {
+                // +/- bumps the walk speed (the others stay).
+                let mut out: Vec<String> = Vec::new();
+                let mut words = text.split_whitespace().peekable();
+                while let Some(mode) = words.next() {
+                    if let Some(Ok(ft)) = words.peek().map(|w| w.parse::<i64>()) {
+                        words.next();
+                        let ft = if mode == "walk" { (ft + delta * 5).max(0) } else { ft };
+                        out.push(format!("{mode} {ft}"));
+                    }
+                }
+                (!out.is_empty()).then(|| out.join(" "))
+            }
             EditTarget::Action(i, ActionField::ToHit) => self
                 .spec
                 .actions
@@ -872,6 +815,9 @@ impl MonsterWorkshopView {
     fn on_picker_done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
         self.picker = None;
+        // The picker's hint line belongs to the picker: once it is
+        // gone, the status line goes back to the standing contract.
+        self.status = "1-4 templates, / clone from SRD, enter edit, +/- bump, t/a add, x delete, ctrl-s export".into();
         cx.notify();
     }
 
@@ -1168,6 +1114,13 @@ fn save_drafts(drafts: &[MonsterSpec], path: &std::path::Path) {
     if let Ok(text) = serde_json::to_string_pretty(drafts) {
         let _ = std::fs::write(path, text);
     }
+}
+
+/// HP displays round (27.5 -> 28), consistently in the header, the
+/// telemetry rail, and the band pills — truncation made the header
+/// and the warnings disagree.
+fn hp_display(hp: f32) -> String {
+    format!("{}", (hp + 0.5) as i64)
 }
 
 fn fmt_cr(cr: f32) -> String {
@@ -1624,7 +1577,7 @@ impl Render for MonsterWorkshopView {
         };
         let rows = self.rows();
 
-        let template_button = |this: &mut MonsterWorkshopView,
+        let template_button = |_this: &mut MonsterWorkshopView,
                                cx: &mut Context<Self>,
                                key: &'static str,
                                label: &'static str,
@@ -1734,6 +1687,8 @@ impl Render for MonsterWorkshopView {
                     .map(|i| {
                         let row = &row_data[i];
                         let selected = i == sel;
+                        // The cursor row: raised fill plus the 2px
+                        // accent left bar (the wiki's selection idiom).
                         let base = div()
                             .id(format!("mw-row-{i}"))
                             .h(gpui::px(design::ROW))
@@ -1742,23 +1697,30 @@ impl Render for MonsterWorkshopView {
                             .gap_2()
                             .px_2()
                             .bg(if selected {
-                                theme::surface()
+                                theme::raised()
                             } else {
                                 theme::surface_alt()
+                            })
+                            .when(selected, |d| {
+                                d.border_l_2().border_color(theme::accent())
                             });
                         let value_cell = if editing == Some(i) {
                             div()
-                                .w(gpui::px(240.))
+                                .flex_1()
+                                .min_w_0()
                                 .child(FieldElement::new(Entity::clone(&list_entity)))
                                 .into_any_element()
                         } else {
                             div()
-                                .w(gpui::px(240.))
+                                .flex_1()
+                                .min_w_0()
                                 .text_ellipsis()
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_color(if row.flagged {
                                     theme::warn()
+                                } else if row.hint {
+                                    theme::faint()
                                 } else {
                                     theme::subtext()
                                 })
@@ -1766,19 +1728,29 @@ impl Render for MonsterWorkshopView {
                                 .into_any_element()
                         };
                         let view = view_weak.clone();
-                        base.child(
+                        // The group column prints its header once per
+                        // block; sub-fields indent under a left rule.
+                        let group_cell = if row.label.is_empty() {
+                            div().w(gpui::px(84.)).into_any_element()
+                        } else if row.header {
                             div()
-                                .w(gpui::px(64.))
+                                .w(gpui::px(84.))
                                 .text_xs()
                                 .text_color(theme::faint())
-                                .child(row.group.to_string()),
-                        )
-                        .child(
-                            div()
-                                .w(gpui::px(150.))
-                                .text_color(theme::text())
-                                .child(row.label.clone()),
-                        )
+                                .child(row.group.to_uppercase())
+                                .into_any_element()
+                        } else {
+                            div().w(gpui::px(84.)).into_any_element()
+                        };
+                        let label_cell = div()
+                            .w(gpui::px(150.))
+                            .text_color(theme::text())
+                            .when(row.sub, |d| {
+                                d.pl_2().border_l_2().border_color(theme::border_strong())
+                            })
+                            .child(row.label.clone());
+                        base.child(group_cell)
+                        .child(label_cell)
                         .child(value_cell)
                         .on_click(move |_, _, cx| {
                             view.update(cx, |v, cx| {
@@ -1810,7 +1782,7 @@ impl Render for MonsterWorkshopView {
                     .child(div().text_sm().text_color(theme::faint()).child(format!(
                         "CR {} · {} hp",
                         fmt_cr(self.spec.target_cr),
-                        self.spec.average_hp() as i64
+                        hp_display(self.spec.average_hp())
                     ))),
             )
             .child(
@@ -1891,8 +1863,10 @@ impl Render for MonsterWorkshopView {
                             .child(fmt_cr(r.defensive_cr)),
                     ),
             );
+        // raw -> eff when both sides exist; a single right-hand value
+        // when there is no raw counterpart (no dangling arrows).
         let stat = |label: &'static str, raw: String, eff: String| {
-            div()
+            let d = div()
                 .h(gpui::px(design::ROW))
                 .flex()
                 .items_center()
@@ -1903,16 +1877,20 @@ impl Render for MonsterWorkshopView {
                         .text_xs()
                         .text_color(theme::faint())
                         .child(label.to_string()),
-                )
-                .child(div().font_family(design::MONO).child(raw))
-                .child(div().text_xs().text_color(theme::faint()).child("->"))
-                .child(div().font_family(design::MONO).child(eff))
+                );
+            let d = if raw.is_empty() {
+                d
+            } else {
+                d.child(div().font_family(design::MONO).child(raw))
+                    .child(div().text_xs().text_color(theme::faint()).child("->"))
+            };
+            d.child(div().font_family(design::MONO).child(eff))
         };
         let mut tele_rows = vec![
             stat(
                 "HP",
-                (r.raw_hp as i64).to_string(),
-                (r.effective_hp as i64).to_string(),
+                hp_display(r.raw_hp),
+                hp_display(r.effective_hp),
             ),
             stat(
                 "AC",
@@ -1954,8 +1932,15 @@ impl Render for MonsterWorkshopView {
                     band,
                 } => (
                     format!(
-                        "{which} {value:.0} outside CR {cr} band {:.0}-{:.0}",
-                        band[0], band[2]
+                        "{which} {} outside CR {} band {}-{r}",
+                        if *which == "hp" {
+                            hp_display(*value)
+                        } else {
+                            format!("{value:.0}")
+                        },
+                        fmt_cr(*cr),
+                        if *which == "hp" { hp_display(band[0]) } else { format!("{:.0}", band[0]) },
+                        r = if *which == "hp" { hp_display(band[2]) } else { format!("{:.0}", band[2]) },
                     ),
                     false,
                 ),
@@ -2310,6 +2295,31 @@ mod tests {
             );
         })
         .unwrap();
+    }
+
+    #[gpui::test]
+    fn combined_strip_rows_edit_all_six_abilities_and_speeds(cx: &mut TestAppContext) {
+        let view = view(cx);
+        view.update(cx, |v, _, cx| {
+            // The abilities strip takes six scores at once.
+            assert!(v.apply_edit(&EditTarget::Abilities, "16 12 14 6 10 8", cx));
+            assert_eq!(v.spec().abilities.str.base, 16);
+            assert_eq!(v.spec().abilities.cha.base, 8);
+            // A malformed strip is refused.
+            assert!(!v.apply_edit(&EditTarget::Abilities, "16 12 14", cx));
+            // The speeds row re-reads every mode; unlisted modes clear.
+            assert!(v.apply_edit(&EditTarget::SpeedsRow, "walk 30 fly 60", cx));
+            assert_eq!(v.spec().speeds.fly, Some(60));
+            assert_eq!(v.spec().speeds.climb, None);
+            assert!(!v.apply_edit(&EditTarget::SpeedsRow, "walk thirty", cx));
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn hp_display_rounds_instead_of_truncating(cx: &mut TestAppContext) {
+        assert_eq!(hp_display(27.5), "28");
+        assert_eq!(hp_display(27.4), "27");
     }
 
     #[gpui::test]
