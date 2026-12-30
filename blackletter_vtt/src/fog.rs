@@ -286,7 +286,7 @@ pub fn spawn_fog(
     commands.spawn((
         Mesh2d(mesh.clone()),
         MeshMaterial2d(mat),
-        Transform::from_xyz(cx, cy, 500.0), // above tokens, below UI
+        Transform::from_xyz(cx, cy, crate::grammar::z::FOG_VEIL), // above tokens, below UI
         // The fog veil must never eat pointer events for the tokens
         // under it.
         bevy::picking::Pickable::IGNORE,
@@ -298,7 +298,7 @@ pub fn spawn_fog(
     commands.spawn((
         Mesh2d(mesh),
         MeshMaterial2d(dm_mat),
-        Transform::from_xyz(cx, cy, 501.0),
+        Transform::from_xyz(cx, cy, crate::grammar::z::FOG_VEIL + 1.0),
         bevy::picking::Pickable::IGNORE,
         crate::app::DM_LAYER,
         FogQuad { image: img },

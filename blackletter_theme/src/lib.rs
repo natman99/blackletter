@@ -48,6 +48,12 @@ pub struct MapTokens {
     pub ping: Rgb,
     pub preview_ok: Rgb,
     pub preview_bad: Rgb,
+    /// Soft torch/brazier tint for token light discs (plan §2.1:
+    /// the four extra map tokens). A low-alpha WASH color, not a UI
+    /// component — it never carries text or a stroke, so the AA gate
+    /// does not bind it; it must stay a warm hue distinct from
+    /// `accent` so light reads as light, not as selection.
+    pub light_warm: Rgb,
 }
 
 /// sRGB color, 8-bit channels.
@@ -131,6 +137,10 @@ pub fn charcoal_gold() -> (Palette, MapTokens) {
         ping: Rgb::hex(0xC89B3C),
         preview_ok: Rgb::hex(0x4C8A6E),
         preview_bad: Rgb::hex(0xDA6666),
+        // The disc wash the app drew hardcoded before this token
+        // existed (srgba 0.95,0.80,0.45), kept verbatim so the
+        // token-light look does not shift under the tokenization.
+        light_warm: Rgb::hex(0xF2CC73),
     };
     (p, m)
 }
@@ -173,6 +183,9 @@ pub fn vellum_light() -> (Palette, MapTokens) {
         ping: Rgb::hex(0x7A5C1E),
         preview_ok: Rgb::hex(0x2F6B4C),
         preview_bad: Rgb::hex(0xA03A30),
+        // Warm ink wash on vellum: warm but darker than the paper,
+        // so a torch disc reads as a warm cast, not a bright hole.
+        light_warm: Rgb::hex(0xB8862F),
     };
     (p, m)
 }
@@ -215,6 +228,9 @@ pub fn high_contrast() -> (Palette, MapTokens) {
         ping: Rgb::hex(0xFFD700),
         preview_ok: Rgb::hex(0x40E070),
         preview_bad: Rgb::hex(0xFF6060),
+        // High-contrast torch wash: saturated warm amber, distinct
+        // from the gold accent (which stays the UI/selection hue).
+        light_warm: Rgb::hex(0xFFB84D),
     };
     (p, m)
 }
@@ -271,6 +287,28 @@ mod tests {
         assert_aa("charcoal_gold", &charcoal_gold().0);
         assert_aa("vellum_light", &vellum_light().0);
         assert_aa("high_contrast", &high_contrast().0);
+    }
+
+    /// `light_warm` is a wash, not a UI component (module docs):
+    /// the gate that binds it is hue, not contrast — it must stay a
+    /// warm hue distinct from the gold `accent` so a torch disc
+    /// never reads as a selection marker.
+    #[test]
+    fn light_warm_is_distinct_from_accent() {
+        for (name, m, p) in [
+            ("charcoal_gold", charcoal_gold().1, charcoal_gold().0),
+            ("vellum_light", vellum_light().1, vellum_light().0),
+            ("high_contrast", high_contrast().1, high_contrast().0),
+        ] {
+            let dr = i32::from(m.light_warm.0) - i32::from(p.accent.0);
+            let dg = i32::from(m.light_warm.1) - i32::from(p.accent.1);
+            let db = i32::from(m.light_warm.2) - i32::from(p.accent.2);
+            let dist = (dr * dr + dg * dg + db * db) as f64;
+            assert!(
+                dist > 30.0 * 30.0,
+                "{name}: light_warm too close to accent (dist {dist:.0})"
+            );
+        }
     }
 
     #[test]

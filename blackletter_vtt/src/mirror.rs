@@ -203,7 +203,16 @@ pub fn sync_tokens(
         // stack, so a move carries the light with the token.
         let light_children: Vec<Entity> = t
             .light
-            .map(|r| spawn_light_discs(&mut commands, &mut meshes, &mut materials, t.id, r))
+            .map(|r| {
+                spawn_light_discs(
+                    &mut commands,
+                    &mut meshes,
+                    &mut materials,
+                    t.id,
+                    r,
+                    crate::chrome::col(theme.map_tokens.light_warm),
+                )
+            })
             .unwrap_or_default();
         // The body entity itself stays UNSCALED (a move translates
         // it; children ride along), and every disc child carries
@@ -309,21 +318,24 @@ fn spawn_light_discs(
     materials: &mut Assets<ColorMaterial>,
     owner: TokenId,
     radii: (u16, u16),
+    warm: Color,
 ) -> Vec<Entity> {
     let (bright, dim) = radii;
     let circle = meshes.add(Circle { radius: 1.0 });
     let mut out = Vec::new();
+    // The `light_warm` token (theme crate): the discs were a
+    // hardcoded warm tint the theme cycle could not re-skin. Flat
+    // washes at 6%/12% alpha — rubrication keeps light a low-opacity
+    // wash so grid dots stay readable under it.
     // Dim halo first (behind), bright core on top; both under the
-    // token ring (-0.5) and above the map backdrop (-1.0).
+    // token ring (0) and above the map backdrop (-1).
     if dim > 0 {
         out.push(
             commands
                 .spawn((
                     Mesh2d(circle.clone()),
-                    MeshMaterial2d(
-                        materials.add(ColorMaterial::from(Color::srgba(0.95, 0.80, 0.45, 0.06))),
-                    ),
-                    Transform::from_xyz(0.0, 0.0, -0.7)
+                    MeshMaterial2d(materials.add(ColorMaterial::from(warm.with_alpha(0.06)))),
+                    Transform::from_xyz(0.0, 0.0, crate::grammar::z::LIGHT_DISCS)
                         .with_scale(Vec3::splat(light_radius_px(dim))),
                     TokenLightDisc(owner),
                     crate::app::TABLE_LAYER,
@@ -336,10 +348,8 @@ fn spawn_light_discs(
             commands
                 .spawn((
                     Mesh2d(circle),
-                    MeshMaterial2d(
-                        materials.add(ColorMaterial::from(Color::srgba(0.95, 0.80, 0.45, 0.12))),
-                    ),
-                    Transform::from_xyz(0.0, 0.0, -0.6)
+                    MeshMaterial2d(materials.add(ColorMaterial::from(warm.with_alpha(0.12)))),
+                    Transform::from_xyz(0.0, 0.0, crate::grammar::z::LIGHT_DISCS + 0.1)
                         .with_scale(Vec3::splat(light_radius_px(bright))),
                     TokenLightDisc(owner),
                     crate::app::TABLE_LAYER,
@@ -456,6 +466,7 @@ pub fn apply_outcomes(
                             &mut materials,
                             token,
                             radii,
+                            crate::chrome::col(theme.map_tokens.light_warm),
                         );
                         commands.entity(anchor).add_children(&kids);
                     }

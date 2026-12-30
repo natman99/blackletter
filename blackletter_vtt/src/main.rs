@@ -22,6 +22,7 @@ mod config;
 mod draft;
 mod fog;
 mod grade;
+mod grammar;
 mod input;
 mod log;
 mod mapload;
