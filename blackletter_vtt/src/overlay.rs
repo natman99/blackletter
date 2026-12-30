@@ -240,11 +240,15 @@ pub fn readout_pill(
         if is_dm {
             label.push_str(&format!("{}, {}", cell.0, cell.1));
             if preview.path.len() > 1 {
+                // The dimension tag speaks the line-style language:
+                // past the speed bound the path itself is dashed,
+                // and the tag says DASH so the number and the
+                // geometry agree (grammar: dashed = over-limit).
                 let over = preview.cost_ft > crate::input::SPEED_FT;
                 label.push_str(&format!(
                     " \u{b7} {} ft{}",
                     preview.cost_ft,
-                    if over { "!" } else { "" }
+                    if over { " \u{b7} DASH" } else { "" }
                 ));
             }
             // Absolute straight-line distance from the selected

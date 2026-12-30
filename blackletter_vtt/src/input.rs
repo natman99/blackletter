@@ -435,10 +435,15 @@ pub fn click_actions(
     let _ = table;
 }
 
-/// Render the preview: one quad per path cell (dim), the destination
-/// brighter. Layer 1: DM-only preview — the players' window never
-/// shows the DM's hover state. Rebuilt wholesale on change
-/// (`despawn_all` is the 0.20 command idiom).
+/// Render the preview as an architectural movement vector (Typeset
+/// Ledger): a slim 2px cased core line, hollow diamond nodes at turn
+/// vertices, railroad-tie ticks on difficult-terrain segments, a
+/// perpendicular speed tick where the path crosses the token's
+/// speed (past it the line switches to dashed `warning` = Dash
+/// range, and dashed `danger` past the Dash bound), and a hollow
+/// destination ring instead of a solid dot. DM layer only — the
+/// players' window never shows the DM's hover state. Rebuilt
+/// wholesale on change (`despawn_all` is the 0.20 command idiom).
 pub fn draw_preview(
     preview: Res<MovePreview>,
     theme: Res<crate::theme::ActiveTheme>,
@@ -460,71 +465,192 @@ pub fn draw_preview(
     }
     let p = &theme.palette;
     let m = &theme.map_tokens;
-    let over_speed = preview.cost_ft > SPEED_FT;
-    // Connected polyline, not per-cell squares: one cased segment
-    // between consecutive path cells, plus an accent dot on the
-    // destination. The 1px bg casing rides as a slightly thicker
-    // segment behind each line (§3.7 knock-out, flat).
-    let line_col = if over_speed {
-        m.preview_bad
-    } else {
-        m.preview_ok
-    };
-    let line = crate::chrome::col(line_col).with_alpha(0.9);
-    // Difficult-terrain segments ride `warning` (the mockup's
-    // amber): a segment ENTERING a difficult cell reads yellow, so
-    // the doubled cost is visible on the path itself.
-    let diff_line = crate::chrome::col(p.warning).with_alpha(0.95);
     let casing = crate::chrome::col(p.bg);
-    const THICK: f32 = 5.0;
-    for pair in preview.path.windows(2) {
+    // Semantic line colors (grammar: solid = within normal limits,
+    // dashed = projected/over-limit; difficult terrain is amber +
+    // ticks so the doubled cost survives colorblind and light
+    // themes).
+    let ok_line = crate::chrome::col(m.preview_ok).with_alpha(0.95);
+    let diff_line = crate::chrome::col(p.warning).with_alpha(0.95);
+    let dash_line = crate::chrome::col(p.warning).with_alpha(0.9);
+    let over_line = crate::chrome::col(p.danger).with_alpha(0.9);
+    // Cumulative cost per path cell (feet): each cell is 5 ft,
+    // difficult cells double. The threshold ticks and the
+    // solid/dashed switch read this, not the total.
+    let mut cost_at: Vec<u32> = Vec::with_capacity(preview.path.len());
+    let mut cost = 0u32;
+    for (i, &cell) in preview.path.iter().enumerate() {
+        if i > 0 {
+            cost += if preview.difficult.contains(&cell) {
+                10
+            } else {
+                5
+            };
+        }
+        cost_at.push(cost);
+    }
+    const DASH_FT: u32 = SPEED_FT * 2;
+    // One cased segment per path step.
+    for (i, pair) in preview.path.windows(2).enumerate() {
         let a = cell_to_world(pair[0]);
         let b = cell_to_world(pair[1]);
-        let seg_col = if preview.difficult.contains(&pair[1]) {
-            diff_line
-        } else {
-            line
-        };
-        let mid = (a + b) * 0.5;
         let d = b - a;
         let len = d.length();
         if len <= 0.0 {
             continue;
         }
         let angle = d.y.atan2(d.x);
-        // Casing first (thicker, behind), then the colored line.
+        let mid = (a + b) * 0.5;
+        let end_cost = cost_at[i + 1];
+        let difficult = preview.difficult.contains(&pair[1]);
+        let (seg_col, dashed) = if end_cost > DASH_FT {
+            (over_line, true)
+        } else if end_cost > SPEED_FT {
+            (dash_line, true)
+        } else if difficult {
+            (diff_line, false)
+        } else {
+            (ok_line, false)
+        };
+        // 2px core + 1px bg casing (grammar::PRIMARY + CASING):
+        // the casing is a 4px-wide bg quad behind the 2px core, so
+        // the line cuts cleanly over hatched fog and .uvtt art.
+        let core = crate::grammar::PRIMARY_PX;
+        if dashed {
+            // Dashes ride as short quads along the segment (6px on,
+            // 4px off): the line-style language is "dashed =
+            // over-limit", readable without any shader.
+            let n = (len / 10.0).max(1.0).ceil() as usize;
+            let step = len / n as f32;
+            for k in 0..n {
+                let t = (k as f32 + 0.5) * step;
+                let at = a + d.normalize_or_zero() * t;
+                commands.spawn((
+                    Mesh2d(meshes.add(Rectangle::new(step * 0.6 + 2.0, core + 2.0))),
+                    MeshMaterial2d(materials.add(ColorMaterial::from(casing))),
+                    Transform::from_xyz(at.x, at.y, crate::grammar::z::MOVEMENT_PATH)
+                        .with_rotation(Quat::from_rotation_z(angle)),
+                    PreviewQuad,
+                    crate::app::DM_LAYER,
+                ));
+                commands.spawn((
+                    Mesh2d(meshes.add(Rectangle::new(step * 0.6, core))),
+                    MeshMaterial2d(materials.add(ColorMaterial::from(seg_col))),
+                    Transform::from_xyz(at.x, at.y, crate::grammar::z::MOVEMENT_PATH + 0.1)
+                        .with_rotation(Quat::from_rotation_z(angle)),
+                    PreviewQuad,
+                    crate::app::DM_LAYER,
+                ));
+            }
+        } else {
+            commands.spawn((
+                Mesh2d(meshes.add(Rectangle::new(len + 2.0, core + 2.0))),
+                MeshMaterial2d(materials.add(ColorMaterial::from(casing))),
+                Transform::from_xyz(mid.x, mid.y, crate::grammar::z::MOVEMENT_PATH)
+                    .with_rotation(Quat::from_rotation_z(angle)),
+                PreviewQuad,
+                crate::app::DM_LAYER,
+            ));
+            commands.spawn((
+                Mesh2d(meshes.add(Rectangle::new(len + 2.0, core))),
+                MeshMaterial2d(materials.add(ColorMaterial::from(seg_col))),
+                Transform::from_xyz(mid.x, mid.y, crate::grammar::z::MOVEMENT_PATH + 0.1)
+                    .with_rotation(Quat::from_rotation_z(angle)),
+                PreviewQuad,
+                crate::app::DM_LAYER,
+            ));
+        }
+        // Difficult terrain: perpendicular railroad-tie ticks at
+        // the segment midpoint (the doubled cost reads in shape,
+        // not just color).
+        if difficult && end_cost <= DASH_FT {
+            let tie = crate::chrome::col(p.warning).with_alpha(0.9);
+            commands.spawn((
+                Mesh2d(meshes.add(Rectangle::new(crate::grammar::HAIRLINE_PX, core + 8.0))),
+                MeshMaterial2d(materials.add(ColorMaterial::from(tie))),
+                Transform::from_xyz(mid.x, mid.y, crate::grammar::z::MOVEMENT_PATH + 0.2)
+                    .with_rotation(Quat::from_rotation_z(angle + std::f32::consts::FRAC_PI_2)),
+                PreviewQuad,
+                crate::app::DM_LAYER,
+            ));
+        }
+        // Speed / Dash threshold ticks: a perpendicular hairline at
+        // the cell where the cumulative cost crosses the bound.
+        for (bound, tick_col) in [
+            (SPEED_FT, crate::chrome::col(p.accent)),
+            (DASH_FT, crate::chrome::col(p.warning)),
+        ] {
+            if cost_at[i] < bound && end_cost >= bound {
+                commands.spawn((
+                    Mesh2d(meshes.add(Rectangle::new(crate::grammar::HAIRLINE_PX, core + 10.0))),
+                    MeshMaterial2d(materials.add(ColorMaterial::from(tick_col))),
+                    Transform::from_xyz(b.x, b.y, crate::grammar::z::MOVEMENT_PATH + 0.2)
+                        .with_rotation(Quat::from_rotation_z(angle + std::f32::consts::FRAC_PI_2)),
+                    PreviewQuad,
+                    crate::app::DM_LAYER,
+                ));
+            }
+        }
+    }
+    // Hollow diamond nodes at turn vertices (clean corner joins, no
+    // miter spikes): a 4px rotated square with a bg casing square.
+    for i in 1..preview.path.len().saturating_sub(1) {
+        let prev = cell_to_world(preview.path[i - 1]);
+        let here = cell_to_world(preview.path[i]);
+        let next = cell_to_world(preview.path[i + 1]);
+        let d1 = (here - prev).normalize_or_zero();
+        let d2 = (next - here).normalize_or_zero();
+        if (d2 - d1).length() < 0.01 {
+            continue; // straight run: no node
+        }
+        let at = here.xy();
         commands.spawn((
-            Mesh2d(meshes.add(Rectangle::new(len + THICK, THICK + 3.0))),
+            Mesh2d(meshes.add(Rectangle::new(7.0, 7.0))),
             MeshMaterial2d(materials.add(ColorMaterial::from(casing))),
-            Transform::from_xyz(mid.x, mid.y, 0.9).with_rotation(Quat::from_rotation_z(angle)),
+            Transform::from_xyz(at.x, at.y, crate::grammar::z::MOVEMENT_PATH + 0.2)
+                .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_4)),
             PreviewQuad,
             crate::app::DM_LAYER,
         ));
         commands.spawn((
-            Mesh2d(meshes.add(Rectangle::new(len + THICK, THICK))),
-            MeshMaterial2d(materials.add(ColorMaterial::from(seg_col))),
-            Transform::from_xyz(mid.x, mid.y, 1.0).with_rotation(Quat::from_rotation_z(angle)),
+            Mesh2d(meshes.add(Rectangle::new(5.0, 5.0))),
+            MeshMaterial2d(materials.add(ColorMaterial::from(ok_line))),
+            Transform::from_xyz(at.x, at.y, crate::grammar::z::MOVEMENT_PATH + 0.3)
+                .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_4)),
             PreviewQuad,
             crate::app::DM_LAYER,
         ));
     }
-    // Destination marker: accent dot with bg casing (reads as the
-    // "you will land here" pip at any zoom).
+    // Destination: a thin hollow ring at the token footprint (1x1:
+    // the token disc radius), not a solid dot — the ring reads as
+    // "you land here" and stays legible over any art.
     if let Some(&dest) = preview.path.last() {
         let at = cell_to_world(dest);
+        // The ring matches the token footprint (the body disc is
+        // CELL_PX*0.8 diameter: radius 20), so a landing preview
+        // reads as "this creature occupies this square".
+        let body_r = CELL_PX * 0.4;
         commands.spawn((
-            Mesh2d(meshes.add(Circle { radius: 9.5 })),
+            Mesh2d(meshes.add(bevy::mesh::primitives::AnnulusMeshBuilder::new(
+                body_r - 4.0,
+                body_r + 1.0,
+                48,
+            ))),
             MeshMaterial2d(materials.add(ColorMaterial::from(casing))),
-            Transform::from_xyz(at.x, at.y, 0.9),
+            Transform::from_xyz(at.x, at.y, crate::grammar::z::MOVEMENT_PATH + 0.2),
             PreviewQuad,
             crate::app::DM_LAYER,
         ));
         commands.spawn((
-            Mesh2d(meshes.add(Circle { radius: 8.0 })),
+            Mesh2d(meshes.add(bevy::mesh::primitives::AnnulusMeshBuilder::new(
+                body_r - 3.0,
+                body_r - 1.0,
+                48,
+            ))),
             MeshMaterial2d(materials.add(ColorMaterial::from(
                 crate::chrome::col(m.ping).with_alpha(0.95),
             ))),
-            Transform::from_xyz(at.x, at.y, 1.0),
+            Transform::from_xyz(at.x, at.y, crate::grammar::z::MOVEMENT_PATH + 0.3),
             PreviewQuad,
             crate::app::DM_LAYER,
         ));
