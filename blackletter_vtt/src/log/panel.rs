@@ -69,7 +69,6 @@ pub fn sync_log_panel(
         return;
     }
     let p = &theme.palette;
-    let reactable: Vec<OpId> = log.recent_roll_ops(5);
 
     // Docked (inspector open): the ledger joins the right rail,
     // full-width INSPECTOR_PX, pinned to the tray; the inspector
@@ -274,7 +273,6 @@ pub fn sync_log_panel(
         prev_tx = e.tx_id;
         let pending = e.seq == u64::MAX;
         let is_roll = e.kind == LogKind::Roll;
-        let reactable_row = is_roll && e.target_op.is_some_and(|op| reactable.contains(&op));
         let highlighted = highlight.0 == Some(e.id);
         let bg = if highlighted {
             p.accent_dim
@@ -291,7 +289,6 @@ pub fn sync_log_panel(
         } else {
             format!("{hh:02}:{mm:02}:{ss:02}")
         };
-        let react_hint = if reactable_row { " \u{b7} x" } else { "" };
         let strike = if e.undone { "\u{21a9} " } else { "" };
 
         // Segment children: prose in the entry's body color, entity
@@ -462,17 +459,6 @@ pub fn sync_log_panel(
                 }
             }
         }
-        if !react_hint.is_empty() {
-            row.with_child((
-                Text::new(react_hint),
-                TextFont {
-                    font: fonts.regular.clone().into(),
-                    font_size: FontSize::Px(11.0),
-                    ..default()
-                },
-                TextColor(crate::chrome::col(p.accent)),
-            ));
-        }
         // Inline actions (plan §3b-3): an open prompt entry offers
         // its choices as small buttons; a resolved one shows a muted
         // checkmark instead (the record of what was done).
@@ -540,9 +526,11 @@ pub fn sync_log_panel(
 /// * an entity segment (accent text) routes by kind — token names
 ///   select the token, spell names are inert until the spell
 ///   inspector lands (the dynamic-text system's first hook);
-/// * a row routes by kind — roll rows open the reaction menu
-///   targeted at THAT card (only the last 5 rolls are reactable);
-///   reaction rows request the jump to the roll they answered.
+/// * a row routes by kind — roll rows highlight (the reaction menu
+///   is gone, user 2026-12-30: reactions source from the log, and
+///   the highlight is the ledger's way of holding a row for
+///   inspection); reaction rows request the jump to the roll they
+///   answered.
 #[allow(clippy::too_many_arguments)]
 pub fn on_log_row(
     ev: On<bevy::ui_widgets::Activate>,
@@ -552,8 +540,6 @@ pub fn on_log_row(
     mut table_log: ResMut<TableLog>,
     mut highlight: ResMut<LogHighlight>,
     mut jump: ResMut<LogJump>,
-    mut menu: ResMut<crate::rolls::ReactionMenu>,
-    mut target: ResMut<crate::rolls::ReactionTarget>,
     mut focus: ResMut<crate::input::Focus>,
     mut mirror: ResMut<crate::mirror::ZoneMirror>,
     session: Res<crate::session::LocalSession>,
@@ -614,13 +600,13 @@ pub fn on_log_row(
         return;
     }
     let Ok(row) = rows.get(ev.entity) else { return };
-    if let Some(op) = row.roll_op {
-        // A roll row: open reactions against THIS card.
-        if !table_log.recent_roll_ops(5).contains(&op) {
-            return; // outside the reaction window
+    if row.roll_op.is_some() {
+        // A roll row: highlight it (the reaction menu is gone, user
+        // 2026-12-30: reactions source from the log). The highlight
+        // holds the row for inspection.
+        if let Some(entry) = table_log.entries.iter().find(|e| e.id == row.entry) {
+            highlight.0 = Some(entry.id);
         }
-        target.0 = Some(op);
-        menu.0 = true;
         return;
     }
     // A reaction row: jump to the roll it answered (the jump is

@@ -258,15 +258,20 @@ pub fn readout_pill(
             }
             if preview.path.len() > 1 {
                 // The dimension tag speaks the line-style language:
-                // past the speed bound the path itself is dashed,
-                // and the tag says DASH so the number and the
-                // geometry agree (grammar: dashed = over-limit).
+                // past the speed bound the path itself is dashed
+                // amber, and the tag says DASH in the same `warning`
+                // amber so the number and the geometry agree
+                // (grammar: dashed = over-limit). The DASH word is
+                // its own amber section run.
                 let over = preview.cost_ft > crate::input::SPEED_FT;
                 label.push_str(&format!(
                     " \u{b7} {} ft{}",
                     preview.cost_ft,
                     if over { " \u{b7} DASH" } else { "" }
                 ));
+                if over {
+                    sections.push((" \u{b7} DASH".into(), true));
+                }
             }
             // Absolute straight-line distance from the selected
             // token to the cursor (todo 2026-12-23: "absolute
@@ -440,4 +445,30 @@ fn pill_anchor(cx: f32, cy: f32, win_x: f32, win_y: f32) -> (f32, f32) {
         (cy + CLEARANCE).min(win_y - crate::chrome::TRAY_PX - EST_HEIGHT)
     };
     (left, top)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dash_fragment_becomes_its_own_amber_run() {
+        // The pill's dimension tag: past the speed bound the DASH
+        // word rides as a separate `warning`-amber run, so the tag
+        // matches the dashed amber path segment (grammar: dashed =
+        // over-limit). pill_runs splits the label on the section
+        // fragments.
+        let p = blackletter_theme::charcoal_gold().0;
+        let label = "3, 4 \u{b7} 35 ft \u{b7} DASH";
+        let sections = vec![(" \u{b7} DASH".to_string(), true)];
+        let runs = pill_runs(label, &sections, &p);
+        assert_eq!(runs.len(), 2, "base text + the amber DASH run");
+        assert_eq!(runs[0].0, "3, 4 \u{b7} 35 ft");
+        assert_eq!(runs[1].0, " \u{b7} DASH");
+        // The amber run draws in `warning`, the base in `text`.
+        let amber = col(p.warning);
+        let base = col(p.text);
+        assert_eq!(runs[1].1, amber, "DASH rides warning amber");
+        assert_eq!(runs[0].1, base);
+    }
 }
