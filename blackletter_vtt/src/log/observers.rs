@@ -10,7 +10,7 @@ use blackletter_protocol::ids::OpId;
 use super::actions::LogInlineAction;
 use super::entry::{EntityKind, LogEntry, LogKind, LogSegment};
 use super::record::TableLog;
-use super::state::{LogFilter, LogJump, LogTier};
+use super::state::{LogFilter, LogTier};
 
 /// A row's star button: send the `StarEntry` WAL command (plan
 /// §4b-2) and mark the seq locally so the star lands on the click,

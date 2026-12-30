@@ -3,10 +3,10 @@
 
 use bevy::prelude::*;
 
-use super::entry::{LogEntry, LogSegment};
+use super::entry::LogSegment;
 use super::geometry::LOG_DOCK_PX;
 use super::record::TableLog;
-use super::state::{LogHighlight, LogJump, LogOpen};
+use super::state::LogOpen;
 
 pub fn log_key(
     keys: Res<ButtonInput<KeyCode>>,

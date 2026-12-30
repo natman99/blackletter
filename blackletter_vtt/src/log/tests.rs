@@ -2,7 +2,10 @@
 //! undo/redo strikes, filters, and the reaction window.
 
 use super::*;
-use blackletter_protocol::ids::ZoneId;
+use super::actions::LogInlineAction;
+use crate::session::SessionOut;
+use blackletter_protocol::ids::{OpId, TokenId, ZoneId};
+use blackletter_protocol::messages::MessageBody;
 use blackletter_protocol::rolls::{RollCard, RollMethod, RollSpec};
 use blackletter_server::actor::Outcome;
 

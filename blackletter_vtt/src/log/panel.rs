@@ -2,20 +2,18 @@
 //! and the row-click observer (highlight + reaction targeting).
 
 use bevy::prelude::*;
-use bevy::ui::widget::ImageNode;
-use bevy::ui::{BackgroundColor, BorderColor, BorderRadius, CornerRadius, UiTargetCamera};
-use bevy::ui_widgets::Button;
+use bevy::ui::{BackgroundColor, BorderColor};
 
 use blackletter_protocol::ids::{OpId, TokenId};
 
 use super::actions::{LogInlineAction, action_label};
-use super::entry::{EntityKind, LogEntry, LogKind, LogSegment};
+use super::entry::{EntityKind, LogKind, LogSegment};
 use super::geometry::{LOG_DOCK_PX, LogPanel};
 use super::observers::{
     LogAction, LogEntityRef, LogPill, LogRow, LogStar, LogTokenPill, entry_passes,
 };
 use super::record::TableLog;
-use super::state::{LogFilter, LogHighlight, LogHover, LogJump, LogOpen, LogTier};
+use super::state::{LogFilter, LogHighlight, LogJump, LogOpen, LogTier};
 
 /// A dimmer shade of a palette color (the continuation track).
 fn dim(c: blackletter_theme::Rgb) -> blackletter_theme::Rgb {

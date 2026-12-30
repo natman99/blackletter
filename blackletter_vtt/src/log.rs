@@ -26,13 +26,6 @@
 //! entry carries the `op_id` that caused it (and `Undone` strikes
 //! the entry an undo reverted).
 
-use bevy::prelude::*;
-
-use blackletter_protocol::ids::{OpId, TokenId};
-use blackletter_protocol::messages::MessageBody;
-
-use crate::session::SessionOut;
-
 mod actions;
 mod entry;
 mod geometry;
@@ -43,7 +36,6 @@ mod record;
 mod state;
 mod toast;
 
-pub use actions::*;
 pub use entry::*;
 pub use geometry::*;
 pub use hover::*;
