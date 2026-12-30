@@ -30,6 +30,7 @@ pub struct InputPlugin;
 impl Plugin for InputPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<InputMode>()
+            .init_resource::<InputOwner>()
             .init_resource::<Focus>()
             .init_resource::<MovePreview>()
             .init_resource::<PreviewChanged>();
@@ -43,6 +44,48 @@ pub enum InputMode {
     Inspect,
     /// Tactical sketch (plan §3.3 tier 1): CSG floor carving.
     Draft,
+}
+
+/// Who owns the keyboard this frame — the input-side twin of the
+/// plan's visibility model (the DM cockpit acts; the player window
+/// is `PublicScreen` output). Bevy's `ButtonInput` is ONE global
+/// resource fed by whichever window has focus, so without this
+/// gate, keys typed into the player window drive the DM's Table
+/// systems (mode switches, fog reveals, undo, zone placement).
+/// The actor's `dm_session` guard (`RejectKind::NotPermitted`)
+/// covers the networked path, but the local cockpit's `dm_session`
+/// is None (single-operator mode), so the leak is live locally.
+/// `camera_input` is the one deliberate exception: it routes keys
+/// to the view of the focused window on purpose (both windows move
+/// together; `c` in the player window rejoins the shared view).
+#[derive(Resource, Debug, PartialEq, Eq, Clone, Copy, Default)]
+pub enum InputOwner {
+    #[default]
+    Dm,
+    PlayerWindow,
+}
+
+/// Track keyboard ownership FIRST in the frame (before every key
+/// reader): the player window focused = the broadcast output owns
+/// the keys; anything else (DM window focused, no windows in
+/// headless tests) = the DM cockpit.
+pub fn track_input_owner(
+    player_windows: Query<&Window, With<crate::player_window::PlayerWindow>>,
+    mut owner: ResMut<InputOwner>,
+) {
+    *owner = if player_windows.single().is_ok_and(|w| w.focused) {
+        InputOwner::PlayerWindow
+    } else {
+        InputOwner::Dm
+    };
+}
+
+/// The `run_if` for every DM-side input system (hotkeys, table
+/// clicks, brush wheel): fires only while the DM cockpit owns the
+/// keyboard.
+#[must_use]
+pub fn dm_owns_keyboard(owner: Res<InputOwner>) -> bool {
+    *owner == InputOwner::Dm
 }
 
 /// The unified focus marker (user 2026-12-30): ONE resource names
@@ -842,22 +885,9 @@ mod tests {
 }
 
 /// `u` = universal undo (sends the Undo command; the actor pops its
-/// stack). `c` = camera pull: copy the DM's private view (centered
-/// on the selected token) into the broadcast view the players see.
-/// token (the DM's hand on the shared camera — both windows move).
-pub fn undo_and_pull(
-    mode: Res<InputMode>,
-    keys: Res<ButtonInput<KeyCode>>,
-    focus: Res<Focus>,
-    tokens: Query<(&crate::mirror::TokenView, &Transform)>,
-    session: Res<LocalSession>,
-    cams: Res<crate::chrome::TableCameras>,
-    live: Query<(), With<Camera>>,
-    player_windows: Query<&Window, With<crate::player_window::PlayerWindow>>,
-    mut dm: ResMut<crate::cam::DmCamera>,
-    mut broadcast: ResMut<crate::cam::TableCamera>,
-    mut anchor: ResMut<crate::cam::FocusAnchor>,
-) {
+/// stack). DM-side: gated on the input owner, and the actor's
+/// `dm_session` guard is the second line of defense on the wire.
+pub fn undo_key(mode: Res<InputMode>, keys: Res<ButtonInput<KeyCode>>, session: Res<LocalSession>) {
     if *mode != InputMode::Table {
         return;
     }
@@ -878,6 +908,27 @@ pub fn undo_and_pull(
                 },
             },
         ));
+    }
+}
+
+/// `c` = camera pull, focus-routed like `camera_input` (NOT gated
+/// on the input owner: the player window answers `c` too — it
+/// rejoins the DM's anchored view; the DM window's `c` pulls the
+/// broadcast view onto the DM's focus).
+pub fn pull_key(
+    mode: Res<InputMode>,
+    keys: Res<ButtonInput<KeyCode>>,
+    focus: Res<Focus>,
+    tokens: Query<(&crate::mirror::TokenView, &Transform)>,
+    cams: Res<crate::chrome::TableCameras>,
+    live: Query<(), With<Camera>>,
+    player_windows: Query<&Window, With<crate::player_window::PlayerWindow>>,
+    mut dm: ResMut<crate::cam::DmCamera>,
+    mut broadcast: ResMut<crate::cam::TableCamera>,
+    mut anchor: ResMut<crate::cam::FocusAnchor>,
+) {
+    if *mode != InputMode::Table {
+        return;
     }
     if keys.just_pressed(KeyCode::KeyC) {
         // Pull, by window focus:

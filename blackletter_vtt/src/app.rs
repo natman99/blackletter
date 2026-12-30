@@ -193,30 +193,41 @@ impl Plugin for FramePipelinePlugin {
                 (
                     (
                         (
-                            crate::input::mode_keys,
+                            // Ownership first: every DM-side input
+                            // system below gates on it (run_if), so
+                            // keys typed into the player window
+                            // never drive the cockpit. camera_input
+                            // is the deliberate exception: it routes
+                            // keys to the focused window's view.
+                            crate::input::track_input_owner,
+                            crate::input::mode_keys.run_if(crate::input::dm_owns_keyboard),
                             crate::input::mode_switch_cleanup,
                             crate::input::turn_anchor,
-                            crate::draft::draft_input,
+                            crate::draft::draft_input.run_if(crate::input::dm_owns_keyboard),
                             crate::draft::draw_draft_ghost,
                             crate::draft::sync_draft_texture,
                             crate::mirror::sync_tokens,
                             crate::mirror::apply_outcomes,
                             crate::mirror::ping_visuals,
-                            crate::input::undo_and_pull,
-                            crate::input::ping_key,
+                            crate::input::undo_key.run_if(crate::input::dm_owns_keyboard),
+                            // Focus-routed, not owner-gated: `c`
+                            // answers from either window (the player
+                            // window rejoins the DM's anchored view).
+                            crate::input::pull_key,
+                            crate::input::ping_key.run_if(crate::input::dm_owns_keyboard),
                         )
                             .chain(),
                         (
-                            crate::input::light_key,
-                            crate::input::hover_preview,
-                            crate::input::click_actions,
+                            crate::input::light_key.run_if(crate::input::dm_owns_keyboard),
+                            crate::input::hover_preview.run_if(crate::input::dm_owns_keyboard),
+                            crate::input::click_actions.run_if(crate::input::dm_owns_keyboard),
                             crate::input::draw_preview,
-                            crate::zones::zone_keys,
-                            crate::zones::end_zone_key,
-                            crate::zones::concentration_keys,
-                            crate::rolls::roll_key,
-                            crate::viewas::view_as_key,
-                            crate::viewas::decoy_keys,
+                            crate::zones::zone_keys.run_if(crate::input::dm_owns_keyboard),
+                            crate::zones::end_zone_key.run_if(crate::input::dm_owns_keyboard),
+                            crate::zones::concentration_keys.run_if(crate::input::dm_owns_keyboard),
+                            crate::rolls::roll_key.run_if(crate::input::dm_owns_keyboard),
+                            crate::viewas::view_as_key.run_if(crate::input::dm_owns_keyboard),
+                            crate::viewas::decoy_keys.run_if(crate::input::dm_owns_keyboard),
                             crate::zones::draw_zone_ghost,
                             crate::zones::draw_distance_finder,
                             crate::overlay::draw_focus_ring,
@@ -228,8 +239,8 @@ impl Plugin for FramePipelinePlugin {
                         crate::overlay::draw_turn_anchor,
                         crate::overlay::draw_sightline,
                         crate::overlay::readout_pill,
-                        crate::fog::reveal_keys,
-                        crate::fog::sight_toggle_key,
+                        crate::fog::reveal_keys.run_if(crate::input::dm_owns_keyboard),
+                        crate::fog::sight_toggle_key.run_if(crate::input::dm_owns_keyboard),
                         crate::zones::conc_banner,
                         crate::viewas::view_as_banner,
                         crate::chrome::cheat_overlay,
@@ -240,14 +251,14 @@ impl Plugin for FramePipelinePlugin {
                     .chain(),
                 (
                     crate::fog::sync_fog_texture,
-                    crate::grade::grade_toggle,
-                    crate::theme::theme_cycle,
+                    crate::grade::grade_toggle.run_if(crate::input::dm_owns_keyboard),
+                    crate::theme::theme_cycle.run_if(crate::input::dm_owns_keyboard),
                     crate::zone_render::zone_theme_sync,
                     crate::chrome::retheme_chrome,
                     crate::chrome::sync_tray,
-                    crate::chrome::inspector_key,
-                    crate::chrome::cheat_key,
-                    crate::log::log_key,
+                    crate::chrome::inspector_key.run_if(crate::input::dm_owns_keyboard),
+                    crate::chrome::cheat_key.run_if(crate::input::dm_owns_keyboard),
+                    crate::log::log_key.run_if(crate::input::dm_owns_keyboard),
                     crate::log::log_toast,
                     crate::log::log_hover_visuals,
                     crate::chrome::sync_init_rail,
@@ -255,8 +266,11 @@ impl Plugin for FramePipelinePlugin {
                     // The zone brush steals the wheel while it is
                     // open (5 ft per notch): must read the events
                     // before camera_input does, or the camera zooms
-                    // while sizing.
-                    crate::zones::zone_wheel_resize,
+                    // while sizing. DM-side: when the player window
+                    // owns the keys the system is skipped, its
+                    // reader leaves the events for camera_input, and
+                    // the wheel zooms the broadcast view instead.
+                    crate::zones::zone_wheel_resize.run_if(crate::input::dm_owns_keyboard),
                     crate::cam::camera_input,
                     crate::cam::apply_camera,
                     crate::player_window::sync_player_cam,

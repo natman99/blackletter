@@ -91,8 +91,15 @@ const MAX_CELLS: usize = 240;
 pub struct ChromeRoot;
 
 /// Marks the tray's key-list container (rebuilt on mode change).
+/// Carries which window's tray it is: the DM tray advertises the
+/// full hotkey set; the player window's tray advertises only what
+/// the broadcast view actually responds to (the player window is
+/// `PublicScreen` output — DM hotkeys typed there must do nothing,
+/// and chips promising them would lie).
 #[derive(Component)]
-pub struct TrayKeys;
+pub struct TrayKeys {
+    pub dm: bool,
+}
 
 /// Marks the tray's mode label (rewritten on mode change).
 #[derive(Component)]

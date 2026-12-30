@@ -298,7 +298,7 @@ pub fn spawn_chrome_for(
                 column_gap: Val::Px(14.0),
                 ..default()
             },
-            TrayKeys,
+            TrayKeys { dm: is_dm },
         ))
         .id();
     // The player-window button rides the DM tray only (the player
@@ -371,7 +371,13 @@ pub fn spawn_chrome_for(
     commands.entity(root).add_child(tray);
 
     // Tray key chips for the initial mode (inside the container).
-    for key in tray_keys(InputMode::Table) {
+    // The broadcast tray advertises only what it responds to.
+    let initial = if is_dm {
+        tray_keys(InputMode::Table)
+    } else {
+        tray_keys_broadcast()
+    };
+    for key in initial {
         let chip = commands.spawn(key_chip(p, fonts, key)).id();
         commands.entity(keys_box).add_child(chip);
     }

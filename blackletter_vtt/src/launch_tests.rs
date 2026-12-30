@@ -135,3 +135,113 @@ fn the_cockpit_boots_and_runs_frames_headless() {
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The player-window hotkey leak (user 2026-12-30): Bevy's
+/// `ButtonInput` is ONE global resource fed by whichever window has
+/// focus, so keys typed into the broadcast window used to drive the
+/// DM's Table systems (grade, fog, undo, mode switches). The fix is
+/// `InputOwner`: `track_input_owner` reads window focus first in the
+/// frame, and every DM-side input system gates on
+/// `dm_owns_keyboard`. This test pins both directions — a hotkey
+/// live while the player window is focused must NOT touch cockpit
+/// state, and the same key with the DM window focused must.
+#[test]
+fn keys_typed_in_the_player_window_do_not_drive_the_cockpit() {
+    let dir = std::env::temp_dir().join(format!(
+        "blackletter-owner-probe-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let mut app = headless_app(&dir);
+    app.update();
+    app.update();
+
+    // Open the broadcast window (focused, as opening it makes it).
+    let player = app
+        .world_mut()
+        .spawn((
+            bevy::window::Window {
+                title: "probe players".into(),
+                focused: true,
+                ..default()
+            },
+            player_window::PlayerWindow,
+        ))
+        .id();
+
+    // `g` (grade cycle) is a DM-side hotkey with observable state.
+    // The press is injected by a PreUpdate system ordered AFTER
+    // bevy_input's InputSystems: those systems rebuild ButtonInput
+    // from the (double-buffered) KeyboardInput message queue every
+    // frame, and a hand-written message lands one rotation late and
+    // is consumed once — too fragile to drive a two-phase test. The
+    // injector clears first (a held key's press() is a no-op for
+    // just_pressed), then presses, so exactly one live-key frame
+    // per arming — the same shape a winit-fed frame has.
+    app.insert_resource(ProbePress(false));
+    app.add_systems(PreUpdate, press_probe_key.after(bevy::input::InputSystems));
+    let before = app.world().resource::<grade::GradeState>().mode;
+
+    // Leak direction: player window focused, `g` live -> the
+    // cockpit must not react.
+    app.world_mut().resource_mut::<ProbePress>().0 = true;
+    app.update();
+    assert_eq!(
+        app.world().resource::<grade::GradeState>().mode,
+        before,
+        "a hotkey live while the player window is focused must not reach the cockpit"
+    );
+    assert_eq!(
+        *app.world().resource::<input::InputOwner>(),
+        input::InputOwner::PlayerWindow,
+        "the broadcast window owns the keyboard while focused"
+    );
+
+    // Control: focus back on the DM window, same live key -> it
+    // lands. (The gate, not the event, is what changes the outcome.)
+    app.world_mut()
+        .entity_mut(player)
+        .get_mut::<bevy::window::Window>()
+        .unwrap()
+        .focused = false;
+    app.world_mut().resource_mut::<ProbePress>().0 = true;
+    app.update();
+    assert_eq!(
+        *app.world().resource::<input::InputOwner>(),
+        input::InputOwner::Dm,
+        "no focused player window -> the cockpit owns the keyboard"
+    );
+    assert_ne!(
+        app.world().resource::<grade::GradeState>().mode,
+        before,
+        "the same key lands once the DM window owns the keyboard"
+    );
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One-shot trigger: the test arms it, the injector consumes it
+/// (one live-key frame per arming).
+#[derive(Resource)]
+struct ProbePress(bool);
+
+/// Inject a live `g` into ButtonInput after bevy_input's own
+/// systems rebuilt it. Clear first: `press` on an already-held key
+/// does not re-arm `just_pressed`.
+fn press_probe_key(
+    mut press: ResMut<ProbePress>,
+    mut keys: ResMut<bevy::input::ButtonInput<KeyCode>>,
+) {
+    if press.0 {
+        // reset (not clear): clear() only empties the just-sets, so
+        // a key still in `pressed` from the last arming would make
+        // press() a no-op for just_pressed.
+        keys.reset(KeyCode::KeyG);
+        keys.press(KeyCode::KeyG);
+        press.0 = false;
+    }
+}

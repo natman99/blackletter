@@ -186,7 +186,6 @@ pub(super) fn tray_keys(mode: InputMode) -> &'static [&'static str] {
             "click move",
             "n round",
             "r roll",
-            "x react",
             "u undo \u{b7} S+u redo",
             "f fog",
             "b draft",
@@ -206,6 +205,21 @@ pub(super) fn tray_keys(mode: InputMode) -> &'static [&'static str] {
             "? all keys",
         ],
     }
+}
+
+/// The player window's tray: only what the broadcast view actually
+/// responds to. The player window is `PublicScreen` output — DM
+/// hotkeys typed there do nothing (the input-owner gate drops them),
+/// so chips promising those keys would lie. The window does respond
+/// to pan/zoom (camera_input routes keys to the focused window's
+/// view) and `c` (rejoin the DM's anchored view).
+#[must_use]
+pub(super) fn tray_keys_broadcast() -> &'static [&'static str] {
+    &[
+        "arrows pan \u{b7} wheel zoom",
+        "c rejoin view",
+        "read-only \u{b7} DM drives the table",
+    ]
 }
 
 /// The full binding map for the `?` cheat sheet, grouped. Kept as

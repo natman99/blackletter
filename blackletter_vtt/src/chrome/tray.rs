@@ -20,7 +20,7 @@ pub fn sync_tray(
     fonts: Res<UiFonts>,
     draft: Option<Res<crate::draft::DraftState>>,
     mut commands: Commands,
-    keys_roots: Query<Entity, With<TrayKeys>>,
+    keys_roots: Query<(Entity, &TrayKeys)>,
     mut labels: Query<(&mut Text, &mut TextColor), With<ModeLabel>>,
 ) {
     if *mode == *last {
@@ -47,15 +47,29 @@ pub fn sync_tray(
                 crate::draft::Brush::Elevate,
             ] {
                 let active = draft.brush == b;
-                let chip = commands.spawn(brush_button(p, &fonts, b, active)).id();
-                for root in keys_roots.iter() {
+                // Brush buttons ride the DM tray only: Draft is the
+                // DM's authoring mode, and a button in the broadcast
+                // view would be a dead control (its click would also
+                // mutate shared draft state from a read-only window).
+                for (root, keys) in keys_roots.iter() {
+                    if !keys.dm {
+                        continue;
+                    }
+                    let chip = commands.spawn(brush_button(p, &fonts, b, active)).id();
                     commands.entity(root).add_child(chip);
                 }
             }
         }
     }
-    for root in keys_roots.iter() {
-        for key in tray_keys(*mode) {
+    for (root, keys) in keys_roots.iter() {
+        // The DM tray advertises the cockpit hotkeys; the broadcast
+        // tray only what that window actually responds to.
+        let set = if keys.dm {
+            tray_keys(*mode)
+        } else {
+            tray_keys_broadcast()
+        };
+        for key in set {
             let chip = commands.spawn(key_chip(p, &fonts, key)).id();
             commands.entity(root).add_child(chip);
         }
