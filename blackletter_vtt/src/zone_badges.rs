@@ -19,7 +19,7 @@ use bevy::prelude::*;
 use blackletter_protocol::ids::ZoneId;
 
 use crate::grammar::z;
-use crate::mirror::{CELL_PX, ZoneMirror};
+use crate::mirror::ZoneMirror;
 use crate::theme::ActiveTheme;
 use crate::zone_render::{ZoneRole, shape_geom};
 use bevy::camera::visibility::RenderLayers;
@@ -264,12 +264,14 @@ fn shape_half_y(shape: &blackletter_protocol::commands::ZoneShape) -> f32 {
 }
 
 /// Hit test: is `world_px` inside a badge rect? Returns the badge's
-/// zone and whether the `×` chip was hit. The scan prefers the
-/// remove chip (it overlaps no label, but selection order keeps the
-/// rule obvious).
+/// zone, whether the `×` chip was hit, and the chip's center (the
+/// tether drag's origin — the drag starts from the badge, not the
+/// cursor, so the hairline reads as growing out of the zone). The
+/// scan prefers the remove chip (it overlaps no label, but selection
+/// order keeps the rule obvious).
 #[must_use]
-pub fn badge_hit(badges: &Query<&ZoneBadge>, world_px: Vec2) -> Option<(ZoneId, bool)> {
-    let mut hit: Option<(ZoneId, bool)> = None;
+pub fn badge_hit(badges: &Query<&ZoneBadge>, world_px: Vec2) -> Option<(ZoneId, bool, Vec2)> {
+    let mut hit: Option<(ZoneId, bool, Vec2)> = None;
     for b in badges.iter() {
         if (world_px.x - b.center.x).abs() <= b.half.x
             && (world_px.y - b.center.y).abs() <= b.half.y
@@ -277,7 +279,7 @@ pub fn badge_hit(badges: &Query<&ZoneBadge>, world_px: Vec2) -> Option<(ZoneId, 
             // Remove chips win ties by construction (they are
             // spawned after labels and never overlap them).
             if hit.is_none() || b.remove {
-                hit = Some((b.zone, b.remove));
+                hit = Some((b.zone, b.remove, b.center));
             }
         }
     }
@@ -311,6 +313,17 @@ pub fn delete_selected_zone(
     ));
 }
 
+/// The click-path state for badges + tether drags, bundled into one
+/// `SystemParam` (Bevy's SystemParam tuple impls top out at 16 —
+/// `click_actions` was at the ceiling once the tether landed).
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct ZoneClickState<'w, 's> {
+    pub badges: Query<'w, 's, &'static ZoneBadge>,
+    pub zone_focus: ResMut<'w, ZoneFocus>,
+    pub badges_dirty: ResMut<'w, BadgesDirty>,
+    pub tether: ResMut<'w, crate::tether::TetherDrag>,
+}
+
 /// Cursor window-px -> world px (the inverse of the camera
 /// projection; `window_px_to_cell` floors this to a cell).
 #[must_use]
@@ -340,6 +353,7 @@ impl Plugin for ZoneBadgesPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mirror::CELL_PX;
 
     #[test]
     fn badge_label_truncates_with_ellipsis() {

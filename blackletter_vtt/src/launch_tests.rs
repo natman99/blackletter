@@ -20,7 +20,7 @@ use bevy::prelude::*;
 use crate::app::{BootOrderPlugin, FramePipelinePlugin, TableWindowPlugin};
 use crate::{
     cam, chrome, config, draft, fog, grade, input, log, mapload, mirror, player_window, rolls,
-    session, theme, viewas, zone_badges, zones,
+    session, tether, theme, viewas, zone_badges, zones,
 };
 
 /// The real composition from `main`, minus window/GPU/audio plugins.
@@ -71,6 +71,7 @@ fn headless_app(campaign_dir: &std::path::Path) -> App {
         .add_plugins(mirror::MirrorPlugin)
         .add_plugins(zones::ZonePlugin)
         .add_plugins(zone_badges::ZoneBadgesPlugin)
+        .add_plugins(tether::TetherPlugin)
         .add_plugins(rolls::RollsPlugin {
             corpus: blackletter_server::reload::CorpusHandle::default(),
         })

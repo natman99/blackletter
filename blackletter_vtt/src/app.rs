@@ -221,6 +221,11 @@ impl Plugin for FramePipelinePlugin {
                             crate::input::light_key.run_if(crate::input::dm_owns_keyboard),
                             crate::input::hover_preview.run_if(crate::input::dm_owns_keyboard),
                             crate::input::click_actions.run_if(crate::input::dm_owns_keyboard),
+                            // Tether drag: track after the press
+                            // armed it (same frame), release after
+                            // tracking (the outcome of the gesture).
+                            crate::tether::track_drag.run_if(crate::input::dm_owns_keyboard),
+                            crate::tether::release_drag.run_if(crate::input::dm_owns_keyboard),
                             crate::input::draw_preview,
                             crate::zones::zone_keys.run_if(crate::input::dm_owns_keyboard),
                             crate::zones::end_zone_key.run_if(crate::input::dm_owns_keyboard),
@@ -260,6 +265,10 @@ impl Plugin for FramePipelinePlugin {
                     // the mirror's zone-set changes and the theme
                     // swap both land before the rebuild reads them.
                     crate::zone_badges::sync_zone_badges,
+                    // The tether hairline: after the badges (the
+                    // line's origin is the badge's transform) and
+                    // after the drag systems set its dirty flag.
+                    crate::tether::draw_tether_preview,
                     crate::chrome::retheme_chrome,
                     crate::chrome::sync_tray,
                     crate::chrome::inspector_key.run_if(crate::input::dm_owns_keyboard),

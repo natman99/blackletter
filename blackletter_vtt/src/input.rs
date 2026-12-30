@@ -378,9 +378,7 @@ pub fn click_actions(
     inspector: Res<crate::chrome::InspectorOpen>,
     mut zones: ResMut<crate::zones::ZoneState>,
     log_open: Res<crate::log::LogOpen>,
-    badges: Query<&crate::zone_badges::ZoneBadge>,
-    mut zone_focus: ResMut<crate::zone_badges::ZoneFocus>,
-    mut badges_dirty: ResMut<crate::zone_badges::BadgesDirty>,
+    mut zone_click: crate::zone_badges::ZoneClickState,
 ) {
     if *mode != InputMode::Table {
         return;
@@ -426,13 +424,15 @@ pub fn click_actions(
     let world_px = crate::zone_badges::window_px_to_world(
         cursor.x, cursor.y, size.x, size.y, cam.center, cam.zoom,
     );
-    if let Some((zone, remove)) = crate::zone_badges::badge_hit(&badges, world_px) {
+    if let Some((zone, remove, badge_center)) =
+        crate::zone_badges::badge_hit(&zone_click.badges, world_px)
+    {
         if right {
             // Right-click on a badge clears the zone selection
             // (the escape ladder's map-space rung).
-            if zone_focus.0 == Some(zone) {
-                zone_focus.0 = None;
-                badges_dirty.0 = true;
+            if zone_click.zone_focus.0 == Some(zone) {
+                zone_click.zone_focus.0 = None;
+                zone_click.badges_dirty.0 = true;
             }
             return;
         }
@@ -452,19 +452,24 @@ pub fn click_actions(
             return;
         }
         // The label chip: select (clicking the selected badge again
-        // deselects — the token idiom).
-        zone_focus.0 = if zone_focus.0 == Some(zone) {
+        // deselects — the token idiom) AND arm a tether drag. The
+        // press is ambiguous by design: release without movement is
+        // the click, movement past the threshold commits the drag
+        // (tether.rs), so one gesture carries both intents with no
+        // modifier key.
+        zone_click.zone_focus.0 = if zone_click.zone_focus.0 == Some(zone) {
             None
         } else {
             Some(zone)
         };
-        badges_dirty.0 = true;
+        zone_click.badges_dirty.0 = true;
+        crate::tether::arm_drag(&mut zone_click.tether, zone, badge_center, cursor);
         return;
     }
     // A click anywhere else on the table clears the zone selection
     // (single-selection semantics: focus follows the click).
-    if zone_focus.0.take().is_some() {
-        badges_dirty.0 = true;
+    if zone_click.zone_focus.0.take().is_some() {
+        zone_click.badges_dirty.0 = true;
     }
     // Right button: on a token, select it. On empty ground, clear
     // the focus and its path preview (escape hatch; Draft
