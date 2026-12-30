@@ -146,8 +146,6 @@ pub enum Boot {
     Fonts,
     /// The cockpit chrome, last: it targets the camera and the fonts.
     Chrome,
-    /// Zone materials (need the theme + the ColorMaterial asset store).
-    ZoneMaterials,
 }
 
 /// Orders the boot sets. Applied after every domain plugin.
@@ -160,14 +158,7 @@ impl Plugin for BootOrderPlugin {
             (
                 Boot::Session,
                 Boot::Map,
-                (
-                    Boot::Fog,
-                    Boot::Draft,
-                    Boot::Camera,
-                    Boot::Fonts,
-                    Boot::ZoneMaterials,
-                )
-                    .chain(),
+                (Boot::Fog, Boot::Draft, Boot::Camera, Boot::Fonts).chain(),
                 Boot::Chrome,
             )
                 .chain(),
@@ -252,7 +243,7 @@ impl Plugin for FramePipelinePlugin {
                     crate::fog::sync_fog_texture,
                     crate::grade::grade_toggle,
                     crate::theme::theme_cycle,
-                    crate::mirror::zone_theme_sync,
+                    crate::zone_render::zone_theme_sync,
                     crate::chrome::retheme_chrome,
                     crate::chrome::sync_tray,
                     crate::chrome::inspector_key,

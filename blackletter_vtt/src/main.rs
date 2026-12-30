@@ -33,6 +33,7 @@ mod rolls;
 mod session;
 mod theme;
 mod viewas;
+mod zone_render;
 mod zones;
 
 #[cfg(test)]

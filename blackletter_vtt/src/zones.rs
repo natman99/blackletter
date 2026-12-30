@@ -19,7 +19,6 @@ use blackletter_protocol::ids::{OpId, ZoneId};
 use blackletter_table::grid::Pos;
 
 use crate::input::{InputMode, MovePreview};
-use crate::mirror::CELL_PX;
 use crate::session::{LocalSession, LocalTable};
 
 /// The SRD's common AoE diameters/radii in feet, ascending. The
@@ -43,7 +42,11 @@ pub struct ZonePlugin;
 
 impl bevy::app::Plugin for ZonePlugin {
     fn build(&self, app: &mut bevy::app::App) {
-        app.init_resource::<ZoneState>();
+        crate::zone_render::register_zone_shader(app);
+        app.add_plugins(bevy::sprite_render::Material2dPlugin::<
+            crate::zone_render::ZoneMaterial,
+        >::default())
+            .init_resource::<ZoneState>();
     }
 }
 
@@ -136,10 +139,11 @@ pub fn draw_zone_ghost(
     mode: Res<InputMode>,
     zones: Res<ZoneState>,
     preview: Res<MovePreview>,
-    zone_mats: Res<crate::mirror::ZoneMaterials>,
+    theme: Res<crate::theme::ActiveTheme>,
     mut last: Local<Option<(ZoneBrush, usize, Option<Pos>)>>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<crate::zone_render::ZoneMaterial>>,
     ghosts: Query<Entity, With<ZoneGhost>>,
 ) {
     if *mode != InputMode::Table {
@@ -164,56 +168,26 @@ pub fn draw_zone_ghost(
     let Some(shape) = zones.shape_at(cell) else {
         return;
     };
-    let pos = crate::mirror::cell_to_world(cell);
-    // Shared theme materials (the same handles live zones use): the
-    // ghost reads as the placement's real colors, and a theme swap
-    // recolors it for free.
-    let mut spawn = |mesh: Handle<Mesh>, mat: Handle<ColorMaterial>, scale: Vec3, z: f32| {
-        commands.spawn((
-            Mesh2d(mesh),
-            MeshMaterial2d(mat),
-            Transform::from_xyz(pos.x, pos.y, z).with_scale(scale),
-            ZoneGhost,
-            crate::app::DM_LAYER,
-        ));
-    };
-    match shape {
-        ZoneShape::Circle { radius_ft, .. } => {
-            let d = f32::from(radius_ft) * 2.0 / 5.0 * CELL_PX;
-            let circle = meshes.add(Circle { radius: 1.0 });
-            spawn(
-                circle.clone(),
-                zone_mats.casing.clone(),
-                Vec3::splat(d + 2.0),
-                1.9,
-            );
-            spawn(
-                circle.clone(),
-                zone_mats.stroke.clone(),
-                Vec3::splat(d),
-                2.0,
-            );
-            spawn(circle, zone_mats.fill.clone(), Vec3::splat(d), 2.1);
-        }
-        ZoneShape::Square { side_ft, .. } => {
-            let s = f32::from(side_ft) / 5.0 * CELL_PX;
-            let square = meshes.add(Rectangle::new(1.0, 1.0));
-            spawn(
-                square.clone(),
-                zone_mats.casing.clone(),
-                Vec3::splat(s + 2.0),
-                1.9,
-            );
-            spawn(
-                square.clone(),
-                zone_mats.stroke.clone(),
-                Vec3::splat(s),
-                2.0,
-            );
-            spawn(square, zone_mats.fill.clone(), Vec3::splat(s), 2.1);
-        }
-        ZoneShape::Rect { .. } => {}
-    }
+    // One SDF quad, the same shader live zones use: the ghost reads
+    // as the placement's real perimeter + pattern (Neutral role —
+    // the corpus tags resolve at commit, so the preview shows the
+    // authored fallback family).
+    let mat = materials.add(crate::zone_render::zone_material(
+        &shape,
+        crate::zone_render::ZoneRole::Neutral,
+        0,
+        &theme,
+    ));
+    let (geom, center) = crate::zone_render::shape_geom(&shape);
+    commands.spawn((
+        Mesh2d(meshes.add(Rectangle::new(1.0, 1.0))),
+        MeshMaterial2d(mat),
+        Transform::from_xyz(center.x, center.y, crate::grammar::z::MOVEMENT_PATH + 0.1)
+            .with_scale(Vec3::new(geom.y * 2.0 + 16.0, geom.z * 2.0 + 16.0, 1.0)),
+        ZoneGhost,
+        crate::app::DM_LAYER,
+        bevy::picking::Pickable::IGNORE,
+    ));
 }
 
 /// A zone brush active: a ground click places instead of moving

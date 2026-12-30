@@ -377,7 +377,7 @@ pub fn apply_outcomes(
     discs: Query<(Entity, &TokenLightDisc)>,
     mut zones: ResMut<ZoneMirror>,
     zone_views: Query<(Entity, &ZoneView)>,
-    zone_mats: Res<ZoneMaterials>,
+    mut zone_materials: ResMut<Assets<crate::zone_render::ZoneMaterial>>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
@@ -519,12 +519,21 @@ pub fn apply_outcomes(
                     let view = ZoneViewData {
                         id: zone,
                         shape,
+                        role: crate::zone_render::role_for_tags(&tags),
                         label,
                         hidden: tags.iter().any(|t| t == "hidden"),
                     };
                     zones.zones.retain(|z| z.id != view.id);
+                    let index = zones.zones.len();
                     zones.zones.push(view.clone());
-                    spawn_zone(&mut commands, &mut meshes, &zone_mats, &view);
+                    crate::zone_render::spawn_zone(
+                        &mut commands,
+                        &mut meshes,
+                        &mut zone_materials,
+                        &theme,
+                        &view,
+                        index,
+                    );
                 }
                 blackletter_protocol::messages::MessageBody::ZoneEnded { zone } => {
                     zones.zones.retain(|z| z.id != zone);
@@ -595,18 +604,13 @@ pub struct Ping {
     pub born: f32,
 }
 
-/// Owns the render-side mirror state: the zone/card mirror and the
-/// shared zone materials (built at boot, recolored by theme swaps).
+/// Owns the render-side mirror state: the zone/card mirror. Zone
+/// rendering lives in `zone_render` (one SDF quad per zone).
 pub struct MirrorPlugin;
 
 impl bevy::app::Plugin for MirrorPlugin {
     fn build(&self, app: &mut bevy::app::App) {
-        app.init_resource::<ZoneMirror>()
-            .init_resource::<ZoneMaterials>()
-            .add_systems(
-                Startup,
-                build_zone_materials.in_set(crate::app::Boot::ZoneMaterials),
-            );
+        app.init_resource::<ZoneMirror>();
     }
 }
 
@@ -641,6 +645,10 @@ pub struct ConcPrompt {
 pub struct ZoneViewData {
     pub id: blackletter_protocol::ids::ZoneId,
     pub shape: blackletter_protocol::commands::ZoneShape,
+    /// Render role resolved from the corpus tags at mirror time
+    /// (`zone_render::role_for_tags`): the pattern + semantic border
+    /// family the zone draws with, and its theme-sync key.
+    pub role: crate::zone_render::ZoneRole,
     /// Corpus-resolved name for the zone label chip + the readout
     /// pill's zone line (the chip itself lands with the label
     /// rendering pass; kept here so hit-testing has the full view).
@@ -665,166 +673,13 @@ impl ZoneMirror {
     }
 }
 
-/// Marks the mirror entities for one zone (fill/stroke/casing share
-/// one parent so `ZoneEnded` despawns the stack in one shot).
+/// Marks the mirror entity for one zone (one SDF quad per zone;
+/// `ZoneEnded` despawns it in one shot). Carries the role so the
+/// theme swap can re-push the right semantic colors.
 #[derive(Component)]
 pub struct ZoneView {
     pub id: blackletter_protocol::ids::ZoneId,
-}
-
-/// Shared zone materials: one handle per role (fill/stroke/casing),
-/// so a theme swap recolors every zone by updating three assets
-/// instead of respawning stacks. Built at Startup, updated by
-/// `zone_theme_sync`.
-#[derive(Resource, Default)]
-pub struct ZoneMaterials {
-    pub fill: Handle<ColorMaterial>,
-    pub stroke: Handle<ColorMaterial>,
-    pub casing: Handle<ColorMaterial>,
-}
-
-pub fn build_zone_materials(
-    mut materials: ResMut<Assets<ColorMaterial>>,
-    theme: Res<crate::theme::ActiveTheme>,
-    mut zone_mats: ResMut<ZoneMaterials>,
-) {
-    let t = &theme.map_tokens;
-    zone_mats.fill = materials.add(ColorMaterial::from(
-        crate::chrome::col(t.aoe_fill).with_alpha(0.22),
-    ));
-    zone_mats.stroke = materials.add(ColorMaterial::from(crate::chrome::col(t.aoe_stroke)));
-    zone_mats.casing = materials.add(ColorMaterial::from(crate::chrome::col(theme.palette.bg)));
-}
-
-/// Theme swap (`t`): rewrite the three shared materials in place —
-/// every live zone and ghost follows.
-pub fn zone_theme_sync(
-    changed: Res<crate::theme::ThemeChanged>,
-    theme: Res<crate::theme::ActiveTheme>,
-    mut materials: ResMut<Assets<ColorMaterial>>,
-    zone_mats: Res<ZoneMaterials>,
-) {
-    if !changed.0 {
-        return;
-    }
-    let t = &theme.map_tokens;
-    for (handle, color) in [
-        (
-            &zone_mats.fill,
-            crate::chrome::col(t.aoe_fill).with_alpha(0.22),
-        ),
-        (&zone_mats.stroke, crate::chrome::col(t.aoe_stroke)),
-        (&zone_mats.casing, crate::chrome::col(theme.palette.bg)),
-    ] {
-        if let Some(mut m) = materials.get_mut(handle) {
-            m.color = color;
-        }
-    }
-}
-
-/// Spawn a zone's draw stack: translucent `aoe_fill` interior,
-/// `aoe_stroke` rim, 1px `bg` casing behind the rim (the §3.7
-/// knock-out language, reused from path previews). Under the token
-/// stack (z -0.2..-0.4: above the backdrop and light discs, below
-/// token bodies at 0.0). Hidden zones ride the DM layer only.
-pub fn spawn_zone(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    zone_mats: &ZoneMaterials,
-    z: &ZoneViewData,
-) {
-    use blackletter_protocol::commands::ZoneShape;
-    let layers = if z.hidden {
-        crate::app::DM_LAYER
-    } else {
-        crate::app::TABLE_LAYER
-    };
-    let center = match z.shape {
-        ZoneShape::Circle { center, .. }
-        | ZoneShape::Square { center, .. }
-        | ZoneShape::Rect { min: center, .. } => center,
-    };
-    let pos = cell_to_world(blackletter_table::grid::Pos(center.0, center.1));
-    let anchor = commands
-        .spawn((
-            Visibility::default(),
-            Transform::from_translation(pos),
-            ZoneView { id: z.id },
-            layers,
-        ))
-        .id();
-    match z.shape {
-        ZoneShape::Circle { radius_ft, .. } => {
-            let d = f32::from(radius_ft) * 2.0 / 5.0 * CELL_PX;
-            let circle = meshes.add(Circle { radius: 1.0 });
-            let ring = |diameter: f32, mat: Handle<ColorMaterial>, z_off: f32| {
-                (
-                    Mesh2d(circle.clone()),
-                    MeshMaterial2d(mat),
-                    Transform::from_xyz(0.0, 0.0, z_off).with_scale(Vec3::splat(diameter)),
-                )
-            };
-            let kids = [
-                commands
-                    .spawn(ring(d + 2.0, zone_mats.casing.clone(), -0.4))
-                    .id(),
-                commands.spawn(ring(d, zone_mats.stroke.clone(), -0.3)).id(),
-                commands.spawn(ring(d, zone_mats.fill.clone(), -0.2)).id(),
-            ];
-            commands.entity(anchor).add_children(&kids);
-        }
-        ZoneShape::Square { side_ft, .. } => {
-            let s = f32::from(side_ft) / 5.0 * CELL_PX;
-            let square = meshes.add(Rectangle::new(1.0, 1.0));
-            let ring = |size: f32, mat: Handle<ColorMaterial>, z_off: f32| {
-                (
-                    Mesh2d(square.clone()),
-                    MeshMaterial2d(mat),
-                    Transform::from_xyz(0.0, 0.0, z_off).with_scale(Vec3::splat(size)),
-                )
-            };
-            let kids = [
-                commands
-                    .spawn(ring(s + 2.0, zone_mats.casing.clone(), -0.4))
-                    .id(),
-                commands.spawn(ring(s, zone_mats.stroke.clone(), -0.3)).id(),
-                commands.spawn(ring(s, zone_mats.fill.clone(), -0.2)).id(),
-            ];
-            commands.entity(anchor).add_children(&kids);
-        }
-        ZoneShape::Rect { min, max } => {
-            // Rect corners are inclusive cell corners; the quad
-            // spans (max-min+1) cells, centered between cell centers
-            // (the anchor moves from the min corner's cell center).
-            let w = (max.0 - min.0 + 1) as f32 * CELL_PX;
-            let h = (max.1 - min.1 + 1) as f32 * CELL_PX;
-            let cx = (min.0 + max.0 + 1) as f32 / 2.0 * CELL_PX;
-            let cy = (min.1 + max.1 + 1) as f32 / 2.0 * CELL_PX;
-            let square = meshes.add(Rectangle::new(1.0, 1.0));
-            let ring = |sx: f32, sy: f32, mat: Handle<ColorMaterial>, z_off: f32| {
-                (
-                    Mesh2d(square.clone()),
-                    MeshMaterial2d(mat),
-                    Transform::from_xyz(0.0, 0.0, z_off).with_scale(Vec3::new(sx, sy, 1.0)),
-                )
-            };
-            let kids = [
-                commands
-                    .spawn(ring(w + 2.0, h + 2.0, zone_mats.casing.clone(), -0.4))
-                    .id(),
-                commands
-                    .spawn(ring(w, h, zone_mats.stroke.clone(), -0.3))
-                    .id(),
-                commands
-                    .spawn(ring(w, h, zone_mats.fill.clone(), -0.2))
-                    .id(),
-            ];
-            commands
-                .entity(anchor)
-                .insert(Transform::from_xyz(cx, cy, 0.0));
-            commands.entity(anchor).add_children(&kids);
-        }
-    }
+    pub role: crate::zone_render::ZoneRole,
 }
 
 /// Render ping rings from outcome bodies + age them out.
