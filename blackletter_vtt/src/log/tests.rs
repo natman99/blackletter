@@ -1,8 +1,8 @@
 //! Log tests: the record path (server truth + pending intents),
 //! undo/redo strikes, filters, and the reaction window.
 
-use super::*;
 use super::actions::LogInlineAction;
+use super::*;
 use crate::session::SessionOut;
 use blackletter_protocol::ids::{OpId, TokenId, ZoneId};
 use blackletter_protocol::messages::MessageBody;
