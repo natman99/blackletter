@@ -6,12 +6,16 @@
 //! outcome broadcasts.
 //!
 //! Keys (Table mode): `z` cycles the zone brush (circle -> square ->
-//! off); `[`/`]` step the radius/side through the SRD's common AoE
+//! off; `z` with a token selected opens the distance finder instead
+//! — a circle centered on the token whose edge tracks the cursor,
+//! with the radius on the info pill); the wheel resizes an open
+//! brush by 5 ft per notch; `[`/`]` snap to the SRD's common AoE
 //! sizes; `q` ends the zone under the cursor. A ghost preview (the
-//! `aoe_fill`/`aoe_stroke` tokens from §3.7, cased like path
-//! previews) rides the cursor so placement reads before it commits —
-//! preview-and-stage, never silently mutate.
+//! zone SDF shader, same perimeter + pattern as a live zone) rides
+//! the cursor so placement reads before it commits — preview-and-
+//! stage, never silently mutate.
 
+use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 
 use blackletter_protocol::commands::{ClientCommand, CommandPayload, ZoneShape};
@@ -19,14 +23,22 @@ use blackletter_protocol::ids::{OpId, ZoneId};
 use blackletter_table::grid::Pos;
 
 use crate::input::{InputMode, MovePreview};
+use crate::mirror::CELL_PX;
 use crate::session::{LocalSession, LocalTable};
 
-/// The SRD's common AoE diameters/radii in feet, ascending. The
-/// brush steps through this ladder rather than free numeric entry
-/// (keyboard-native cockpit; inline overrides land with the
-/// inspector). Circle entries are radii, square entries are sides —
-/// both read as "the spell's size" the way the corpus row states it.
+/// The SRD's common AoE diameters/radii in feet, ascending. `[`/`]`
+/// snap the brush to this ladder (the SRD presets); the scroll wheel
+/// steps by 5 ft between them for free sizing. Circle entries are
+/// radii, square entries are sides — both read as "the spell's
+/// size" the way the corpus row states it.
 pub const AOE_LADDER_FT: [u16; 6] = [5, 10, 20, 30, 40, 60];
+
+/// Wheel step for the zone brush (feet per notch).
+pub const ZONE_WHEEL_STEP_FT: u16 = 5;
+/// Brush size bounds (feet): 5 ft is the smallest authored AoE,
+/// 300 ft is past every SRD zone (the *Cloudkill* line is 30 ft).
+pub const ZONE_MIN_FT: u16 = 5;
+pub const ZONE_MAX_FT: u16 = 300;
 
 #[derive(Resource, Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub enum ZoneBrush {
@@ -51,11 +63,21 @@ impl bevy::app::Plugin for ZonePlugin {
 }
 
 /// The zone brush state (cockpit-side; the actor owns zone truth).
+/// Also carries the distance finder (the `z`-with-token overlay):
+/// one resource keeps the readout pill's system params inside
+/// Bevy's 16-tuple limit.
 #[derive(Resource)]
 pub struct ZoneState {
     pub brush: ZoneBrush,
-    /// Ladder index (shared by both brushes).
-    pub size_idx: usize,
+    /// Brush size in feet (circle radius / square side). `[`/`]`
+    /// snap to the SRD ladder rungs; the wheel steps by
+    /// `ZONE_WHEEL_STEP_FT` between them (user 2026-12-30: while a
+    /// brush is open, the wheel resizes it 5 ft per notch).
+    pub size_ft: u16,
+    /// The distance finder (`z` with a token selected): a circle
+    /// centered on the token, edge at the cursor, radius on the
+    /// pill. Ephemeral cockpit state — never touches the actor.
+    pub finder: DistanceFinder,
     /// The corpus slug the next placement resolves against. The
     /// Phase 3 demo gate is *Spike Growth*; the spell picker (the
     /// inspector's spell list) replaces this with a chosen row, and
@@ -64,11 +86,22 @@ pub struct ZoneState {
     pub spell_slug: String,
 }
 
+/// The distance finder state (lives on `ZoneState`).
+#[derive(Debug, Default)]
+pub struct DistanceFinder {
+    pub open: bool,
+    pub token: Option<blackletter_protocol::ids::TokenId>,
+    /// Current radius in feet (written by `draw_distance_finder`,
+    /// read by the pill).
+    pub radius_ft: u32,
+}
+
 impl Default for ZoneState {
     fn default() -> Self {
         Self {
             brush: ZoneBrush::Off,
-            size_idx: 2, // 20 ft: Spike Growth's radius, the demo gate
+            size_ft: 20, // Spike Growth's radius, the demo gate
+            finder: DistanceFinder::default(),
             spell_slug: "spike-growth".into(),
         }
     }
@@ -77,7 +110,29 @@ impl Default for ZoneState {
 impl ZoneState {
     #[must_use]
     pub fn size_ft(&self) -> u16 {
-        AOE_LADDER_FT[self.size_idx.min(AOE_LADDER_FT.len() - 1)]
+        self.size_ft.clamp(ZONE_MIN_FT, ZONE_MAX_FT)
+    }
+
+    /// Step the brush size by `delta` feet, clamped to the bounds.
+    pub fn step_size(&mut self, delta_ft: i32) {
+        let next = i32::from(self.size_ft()) + delta_ft;
+        self.size_ft = next.clamp(i32::from(ZONE_MIN_FT), i32::from(ZONE_MAX_FT)) as u16;
+    }
+
+    /// Snap to the nearest ladder rung below (`down`) or above
+    /// (`down == false`) the current size — `[`/`]` are the SRD
+    /// preset keys, the wheel is the free-sizing key.
+    pub fn snap_ladder(&mut self, down: bool) {
+        let cur = i32::from(self.size_ft());
+        let rungs: Vec<i32> = AOE_LADDER_FT.iter().map(|v| i32::from(*v)).collect();
+        let pick = if down {
+            rungs.iter().rev().find(|r| **r < cur)
+        } else {
+            rungs.iter().find(|r| **r > cur)
+        };
+        if let Some(r) = pick {
+            self.size_ft = *r as u16;
+        }
     }
 
     /// The shape a click at `cell` would place.
@@ -98,33 +153,82 @@ impl ZoneState {
     }
 }
 
-/// `z` cycles the zone brush; `[`/`]` step the size ladder while a
-/// brush is active. Table mode only (Draft owns those keys for
-/// corridor width).
+/// `z` cycles the zone brush; with a token selected it opens the
+/// distance finder instead (user 2026-12-30): a circle centered on
+/// the selected token whose edge tracks the cursor, radius shown on
+/// the info pill. `[`/`]` snap the brush size to the SRD ladder
+/// rungs while a brush is active. Table mode only (Draft owns those
+/// keys for corridor width).
 pub fn zone_keys(
     mode: Res<InputMode>,
     mut zones: ResMut<ZoneState>,
+    selection: Res<crate::input::Selection>,
     keys: Res<ButtonInput<KeyCode>>,
 ) {
     if *mode != InputMode::Table {
         return;
     }
     if keys.just_pressed(KeyCode::KeyZ) {
-        zones.brush = match zones.brush {
-            ZoneBrush::Off => ZoneBrush::Circle,
-            ZoneBrush::Circle => ZoneBrush::Square,
-            ZoneBrush::Square => ZoneBrush::Off,
-        };
+        if let Some(tok) = selection.token {
+            // Distance finder toggle: z opens it on the selected
+            // token, z again closes it.
+            if zones.finder.token == Some(tok) && zones.finder.open {
+                zones.finder.open = false;
+            } else {
+                zones.finder.open = true;
+                zones.finder.token = Some(tok);
+            }
+        } else {
+            zones.brush = match zones.brush {
+                ZoneBrush::Off => ZoneBrush::Circle,
+                ZoneBrush::Circle => ZoneBrush::Square,
+                ZoneBrush::Square => ZoneBrush::Off,
+            };
+        }
     }
     if zones.brush == ZoneBrush::Off {
         return;
     }
-    let last = AOE_LADDER_FT.len() - 1;
     if keys.just_pressed(KeyCode::BracketLeft) {
-        zones.size_idx = zones.size_idx.saturating_sub(1);
+        zones.snap_ladder(true);
     }
     if keys.just_pressed(KeyCode::BracketRight) {
-        zones.size_idx = (zones.size_idx + 1).min(last);
+        zones.snap_ladder(false);
+    }
+}
+
+/// While a zone brush is open, the scroll wheel resizes it: one
+/// notch = 5 ft in or out (user 2026-12-30). Runs in the camera
+/// input window but BEFORE `camera_input` consumes the wheel events
+/// — when the brush owns the wheel, the camera must not also zoom
+/// (the brush steals the wheel only while it is open; with the
+/// brush off, every notch stays zoom).
+pub fn zone_wheel_resize(
+    mode: Res<InputMode>,
+    mut zones: ResMut<ZoneState>,
+    mut wheels_ev: MessageReader<MouseWheel>,
+    log_open: Res<crate::log::LogOpen>,
+    dm_windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+) {
+    if *mode != InputMode::Table || zones.brush == ZoneBrush::Off {
+        return;
+    }
+    // The log's ScrollArea keeps its wheel even with a brush open
+    // (same guard as the camera: read and discard, never replay).
+    let over_log = log_open.0
+        && dm_windows.single().ok().is_some_and(|w| {
+            w.cursor_position()
+                .is_some_and(|c| crate::log::cursor_in_panel(c, w.size()))
+        });
+    for ev in wheels_ev.read() {
+        if over_log || ev.y == 0.0 {
+            continue;
+        }
+        zones.step_size(if ev.y > 0.0 {
+            i32::from(ZONE_WHEEL_STEP_FT)
+        } else {
+            -i32::from(ZONE_WHEEL_STEP_FT)
+        });
     }
 }
 
@@ -135,12 +239,96 @@ pub fn zone_keys(
 #[derive(Component)]
 pub struct ZoneGhost;
 
+/// Draw the distance finder: a circle centered on the selected
+/// token with its edge at the cursor (world-space radius, so it
+/// reads true at any zoom), rendered through the zone SDF shader in
+/// the Control role (arcane perimeter: a measurement reads as
+/// geometry, not a placement). Rebuilt only when the token, cursor
+/// cell, or rounded radius changes — the same event-driven
+/// discipline as the zone ghost.
+pub fn draw_distance_finder(
+    mode: Res<InputMode>,
+    mut zones: ResMut<ZoneState>,
+    preview: Res<MovePreview>,
+    tokens: Query<(&crate::mirror::TokenView, &Transform)>,
+    theme: Res<crate::theme::ActiveTheme>,
+    mut last: Local<Option<(Option<Pos>, u32)>>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<crate::zone_render::ZoneMaterial>>,
+    rings: Query<Entity, With<DistanceFinderRing>>,
+) {
+    let active = *mode == InputMode::Table && zones.finder.open && zones.finder.token.is_some();
+    let finder_token = active.then(|| zones.finder.token).flatten();
+    let token_pos = finder_token.and_then(|tok| {
+        tokens
+            .iter()
+            .find(|(v, _)| v.id == tok)
+            .map(|(_, t)| t.translation.xy())
+    });
+    let (Some(cursor_cell), Some(token_pos)) = (preview.hover.filter(|_| active), token_pos) else {
+        if last.is_some() {
+            *last = None;
+            zones.finder.radius_ft = 0;
+            for e in rings.iter() {
+                commands.entity(e).despawn();
+            }
+        }
+        return;
+    };
+    // The circle edge rides the cursor's world position (cell
+    // center: the board is cell-grained, and the pill shows the
+    // rounded feet either way).
+    let cursor = crate::mirror::cell_to_world(cursor_cell).xy();
+    let radius_px = (cursor - token_pos).length().max(CELL_PX * 0.5);
+    let radius_ft = (radius_px / CELL_PX * 5.0).round() as u32;
+    // Change key: the cursor cell AND the rounded radius (a radius
+    // change inside one cell still redraws the edge).
+    if last.as_ref() == Some(&(Some(cursor_cell), radius_ft)) {
+        return;
+    }
+    *last = Some((Some(cursor_cell), radius_ft));
+    zones.finder.radius_ft = radius_ft;
+    for e in rings.iter() {
+        commands.entity(e).despawn();
+    }
+    let shape = ZoneShape::Circle {
+        center: (0, 0),
+        radius_ft: radius_ft.max(1) as u16,
+    };
+    let mut mat =
+        crate::zone_render::zone_material(&shape, crate::zone_render::ZoneRole::Control, 0, &theme);
+    // Measurement, not terrain: near-clear interior so the map
+    // under the disc stays readable; the perimeter carries the read.
+    mat.pattern = crate::grammar::ZonePattern::Aura.code();
+    // The shader maps uv -> local coords through the material's
+    // quad_size, so the transform scale must match it exactly:
+    // derive both from the shape (the rounded-feet radius), not the
+    // raw pixel radius. The shape's cell center is a placeholder:
+    // the ring centers on the token's world position.
+    let (geom, _) = crate::zone_render::shape_geom(&shape);
+    mat.center = token_pos;
+    commands.spawn((
+        Mesh2d(meshes.add(Rectangle::new(1.0, 1.0))),
+        MeshMaterial2d(materials.add(mat)),
+        Transform::from_xyz(token_pos.x, token_pos.y, crate::grammar::z::SIGHTLINES)
+            .with_scale(Vec3::new(geom.y * 2.0 + 16.0, geom.z * 2.0 + 16.0, 1.0)),
+        DistanceFinderRing,
+        crate::app::DM_LAYER,
+        bevy::picking::Pickable::IGNORE,
+    ));
+}
+
+/// Marker for the distance finder's ring quad.
+#[derive(Component)]
+pub struct DistanceFinderRing;
+
 pub fn draw_zone_ghost(
     mode: Res<InputMode>,
     zones: Res<ZoneState>,
     preview: Res<MovePreview>,
     theme: Res<crate::theme::ActiveTheme>,
-    mut last: Local<Option<(ZoneBrush, usize, Option<Pos>)>>,
+    mut last: Local<Option<(ZoneBrush, u16, Option<Pos>)>>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<crate::zone_render::ZoneMaterial>>,
@@ -156,7 +344,7 @@ pub fn draw_zone_ghost(
         }
         return;
     }
-    let key = (zones.brush, zones.size_idx, preview.hover);
+    let key = (zones.brush, zones.size_ft(), preview.hover);
     if last.as_ref() == Some(&key) {
         return;
     }
@@ -371,10 +559,47 @@ mod tests {
             "default ladder rung: Spike Growth's 20-ft radius"
         );
         assert_eq!(z.spell_slug, "spike-growth");
-        z.size_idx = 0;
+        z.size_ft = 5;
         assert_eq!(z.size_ft(), 5);
-        z.size_idx = 99;
-        assert_eq!(z.size_ft(), 60, "out-of-range index clamps, never panics");
+        z.size_ft = 999;
+        assert_eq!(z.size_ft(), 300, "out-of-range sizes clamp, never panic");
+        z.size_ft = 1;
+        assert_eq!(z.size_ft(), 5, "below the floor clamps up");
+    }
+
+    #[test]
+    fn wheel_steps_by_five_between_rungs() {
+        let mut z = ZoneState::default();
+        z.step_size(i32::from(ZONE_WHEEL_STEP_FT));
+        assert_eq!(z.size_ft(), 25, "one notch up: 20 -> 25");
+        z.step_size(-2 * i32::from(ZONE_WHEEL_STEP_FT));
+        assert_eq!(z.size_ft(), 15, "two notches down: 25 -> 15");
+        // Clamps at the bounds.
+        for _ in 0..100 {
+            z.step_size(-i32::from(ZONE_WHEEL_STEP_FT));
+        }
+        assert_eq!(z.size_ft(), ZONE_MIN_FT);
+        for _ in 0..200 {
+            z.step_size(i32::from(ZONE_WHEEL_STEP_FT));
+        }
+        assert_eq!(z.size_ft(), ZONE_MAX_FT);
+    }
+
+    #[test]
+    fn brackets_snap_to_nearest_rungs() {
+        let mut z = ZoneState::default();
+        z.size_ft = 25;
+        z.snap_ladder(true);
+        assert_eq!(z.size_ft, 20, "down snaps to the rung below");
+        z.snap_ladder(false);
+        assert_eq!(z.size_ft, 30, "up snaps to the rung above");
+        // At a rung, down goes to the previous rung (strictly below).
+        z.snap_ladder(true);
+        assert_eq!(z.size_ft, 20);
+        // Off the top of the ladder: up is a no-op, not a clamp.
+        z.size_ft = 60;
+        z.snap_ladder(false);
+        assert_eq!(z.size_ft, 60);
     }
 
     #[test]
@@ -382,7 +607,7 @@ mod tests {
         let mut z = ZoneState::default();
         assert_eq!(z.shape_at(Pos(1, 2)), None, "Off places nothing");
         z.brush = ZoneBrush::Circle;
-        z.size_idx = 2;
+        z.size_ft = 20;
         assert_eq!(
             z.shape_at(Pos(1, 2)),
             Some(ZoneShape::Circle {

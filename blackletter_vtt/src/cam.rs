@@ -95,6 +95,7 @@ pub fn camera_input(
     player_windows: Query<&Window, With<crate::player_window::PlayerWindow>>,
     dm_windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     log_open: Res<crate::log::LogOpen>,
+    zones: Res<crate::zones::ZoneState>,
     dm: ResMut<DmCamera>,
     table: ResMut<TableCamera>,
 ) {
@@ -121,6 +122,10 @@ pub fn camera_input(
             w.cursor_position()
                 .is_some_and(|c| crate::log::cursor_in_panel(c, w.size()))
         });
+    // An open zone brush owns the wheel (5 ft per notch sizing,
+    // `zone_wheel_resize`): the camera reads the events and
+    // discards them, so a sizing notch never also zooms.
+    let wheel_taken = over_log || zones.brush != crate::zones::ZoneBrush::Off;
     if player_focused || !dm_alive {
         drive_view(
             &mut table.center,
@@ -129,7 +134,7 @@ pub fn camera_input(
             &mut wheels_ev,
             time.delta_secs(),
             wasd,
-            over_log,
+            wheel_taken,
         );
     } else {
         drive_view(
@@ -139,7 +144,7 @@ pub fn camera_input(
             &mut wheels_ev,
             time.delta_secs(),
             wasd,
-            over_log,
+            wheel_taken,
         );
     }
 }
@@ -155,15 +160,25 @@ fn drive_view(
     wheels_ev: &mut MessageReader<MouseWheel>,
     dt: f32,
     wasd: bool,
-    over_log: bool,
+    wheel_taken: bool,
 ) {
-    // over_log: the wheel belongs to the log's ScrollArea — read
-    // (and discard) the events so they cannot replay later.
+    // wheel_taken: the wheel belongs elsewhere (the log's
+    // ScrollArea, or an open zone brush) — read (and discard) the
+    // events so they cannot replay later.
     for ev in wheels_ev.read() {
-        if over_log {
+        if wheel_taken {
             continue;
         }
-        let factor = (-ev.y * 0.001).exp2();
+        // Wheel zoom per notch (user 2026-12-30: the old 0.001
+        // exponent made one notch ~0.07% — minutes of scrolling for
+        // nothing). Wayland delivers Pixel units (tens of px per
+        // notch), X11 Line units (~1 per notch): scale per unit so
+        // both land near a quarter-turn of zoom per notch.
+        let exponent = match ev.unit {
+            bevy::input::mouse::MouseScrollUnit::Line => -ev.y * 0.3,
+            bevy::input::mouse::MouseScrollUnit::Pixel => -ev.y * 0.006,
+        };
+        let factor = exponent.exp2();
         *zoom = (*zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
     }
     // Pan speed in world px per SECOND, scaled by zoom so panning

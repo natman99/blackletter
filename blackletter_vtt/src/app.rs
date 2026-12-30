@@ -220,6 +220,7 @@ impl Plugin for FramePipelinePlugin {
                             crate::viewas::view_as_key,
                             crate::viewas::decoy_keys,
                             crate::zones::draw_zone_ghost,
+                            crate::zones::draw_distance_finder,
                             crate::overlay::draw_selection,
                         )
                             .chain(),
@@ -253,6 +254,11 @@ impl Plugin for FramePipelinePlugin {
                     crate::log::log_hover_visuals,
                     crate::chrome::sync_init_rail,
                     crate::chrome::sync_inspector,
+                    // The zone brush steals the wheel while it is
+                    // open (5 ft per notch): must read the events
+                    // before camera_input does, or the camera zooms
+                    // while sizing.
+                    crate::zones::zone_wheel_resize,
                     crate::cam::camera_input,
                     crate::cam::apply_camera,
                     crate::player_window::sync_player_cam,

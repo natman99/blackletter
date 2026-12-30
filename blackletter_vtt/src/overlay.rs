@@ -178,6 +178,7 @@ pub fn readout_pill(
     cams: Query<(&Transform, &Projection)>,
     preview: Res<MovePreview>,
     selection: Res<Selection>,
+    zones: Res<crate::zones::ZoneState>,
     tokens: Query<(&TokenView, &Transform)>,
     fog: Res<crate::fog::FogState>,
     map: Res<crate::mapload::TableMap>,
@@ -239,6 +240,22 @@ pub fn readout_pill(
         let mut sections: Vec<(String, bool)> = Vec::new();
         if is_dm {
             label.push_str(&format!("{}, {}", cell.0, cell.1));
+            // Zone brush open: the size + shape rides the pill next
+            // to the coords (user 2026-12-30) — the wheel steps 5
+            // ft, so the number is the live sizing readout.
+            if zones.brush != crate::zones::ZoneBrush::Off {
+                let shape_word = match zones.brush {
+                    crate::zones::ZoneBrush::Circle => "circle",
+                    crate::zones::ZoneBrush::Square => "square",
+                    crate::zones::ZoneBrush::Off => "",
+                };
+                label.push_str(&format!(" \u{b7} {} ft {shape_word}", zones.size_ft()));
+            }
+            // Distance finder open: the live radius from the
+            // selected token to the cursor.
+            if zones.finder.open && zones.finder.radius_ft > 0 {
+                label.push_str(&format!(" \u{b7} radius {} ft", zones.finder.radius_ft));
+            }
             if preview.path.len() > 1 {
                 // The dimension tag speaks the line-style language:
                 // past the speed bound the path itself is dashed,
