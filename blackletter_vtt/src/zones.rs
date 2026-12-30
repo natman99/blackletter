@@ -308,6 +308,13 @@ pub fn draw_distance_finder(
     // the ring centers on the token's world position.
     let (geom, _) = crate::zone_render::shape_geom(&shape);
     mat.center = token_pos;
+    // The SRD cone (60 degrees total) from the token toward the
+    // cursor, apex at the token, range = the circle's radius (the
+    // rounded feet, so the arc lands exactly on the ring). The
+    // shader composites it with max() against the circle's own
+    // coverage, so the wedge over the ring never doubles opacity.
+    let facing = (cursor - token_pos).y.atan2((cursor - token_pos).x);
+    mat.cone = bevy::math::Vec4::new(crate::zone_render::CONE_HALF_ANGLE_RAD, geom.y, facing, 1.0);
     commands.spawn((
         Mesh2d(meshes.add(Rectangle::new(1.0, 1.0))),
         MeshMaterial2d(materials.add(mat)),

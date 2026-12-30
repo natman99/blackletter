@@ -79,13 +79,15 @@ pub const SPEED_FT: u32 = 30;
 
 /// Tab toggles the modal mode (Table <-> Inspect); `b` enters Draft
 /// (plan §3.3 tier 1: `InputMode::Draft` alongside the v1 modes);
-/// `Esc` (outside Draft, which owns Esc for its own exit) clears the
-/// token selection.
+/// `Esc` (outside Draft, which owns Esc for its own exit) closes
+/// overlays top-down: an open zone brush, then the distance finder,
+/// then the token selection.
 pub fn mode_keys(
     mut mode: ResMut<InputMode>,
     mut selection: ResMut<Selection>,
     mut preview: ResMut<MovePreview>,
     mut flag: ResMut<PreviewChanged>,
+    mut zones: ResMut<crate::zones::ZoneState>,
     keys: Res<ButtonInput<KeyCode>>,
     // The ? cheat sheet owns Escape with top priority.
     cheat: Res<crate::chrome::CheatSheet>,
@@ -102,12 +104,17 @@ pub fn mode_keys(
     if keys.just_pressed(KeyCode::KeyB) && *mode != InputMode::Draft {
         *mode = InputMode::Draft;
     }
-    if keys.just_pressed(KeyCode::Escape)
-        && *mode != InputMode::Draft
-        && !cheat.0
-        && selection.token.is_some()
-    {
-        clear_selection(&mut selection, &mut preview, &mut flag);
+    if keys.just_pressed(KeyCode::Escape) && *mode != InputMode::Draft && !cheat.0 {
+        // Escape closes overlays top-down (user 2026-12-30): an
+        // open zone brush first, then the distance finder, then the
+        // selection. One press, one step out.
+        if zones.brush != crate::zones::ZoneBrush::Off {
+            zones.brush = crate::zones::ZoneBrush::Off;
+        } else if zones.finder.open {
+            zones.finder.open = false;
+        } else if selection.token.is_some() {
+            clear_selection(&mut selection, &mut preview, &mut flag);
+        }
     }
 }
 
@@ -318,7 +325,7 @@ pub fn click_actions(
     session: Res<LocalSession>,
     table: Res<LocalTable>,
     inspector: Res<crate::chrome::InspectorOpen>,
-    zones: Res<crate::zones::ZoneState>,
+    mut zones: ResMut<crate::zones::ZoneState>,
     log_open: Res<crate::log::LogOpen>,
 ) {
     if *mode != InputMode::Table {
@@ -365,6 +372,18 @@ pub fn click_actions(
     // selected token) — it opens from a roll row in the table log,
     // or with `x` against the newest roll.
     if right {
+        // Right-click closes overlays top-down, same ladder as
+        // Escape (user 2026-12-30): an open zone brush first, then
+        // the distance finder; only with neither open does it fall
+        // through to select/clear-token semantics.
+        if zones.brush != crate::zones::ZoneBrush::Off {
+            zones.brush = crate::zones::ZoneBrush::Off;
+            return;
+        }
+        if zones.finder.open {
+            zones.finder.open = false;
+            return;
+        }
         if let Some((view, _)) = tokens
             .iter()
             .find(|(_, t)| crate::mirror::world_to_cell(t.translation) == cell)

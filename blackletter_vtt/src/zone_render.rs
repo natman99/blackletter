@@ -103,7 +103,18 @@ pub struct ZoneMaterial {
     /// (hatch spacing world px, hatch line px, dash count, dash duty)
     #[uniform(8)]
     pub params: Vec4,
+    /// Optional cone overlay (the spell-cone preview):
+    /// (half-angle rad, range world px, facing rad, enabled 0/1).
+    /// Apex at `center`. Composited with `max()` in the shader, so a
+    /// cone over a filled zone never stacks to double opacity.
+    #[uniform(9)]
+    pub cone: Vec4,
 }
+
+/// The SRD's standard cone angle: 60 degrees total (30 degrees each
+/// side of the facing), the same wedge *Burning Hands* and
+/// *Cone of Cold* draw.
+pub const CONE_HALF_ANGLE_RAD: f32 = std::f32::consts::FRAC_PI_6;
 
 impl Material2d for ZoneMaterial {
     fn fragment_shader() -> ShaderRef {
@@ -189,6 +200,8 @@ pub fn zone_material(
         // 9px hatch spacing (the fog shroud's spacing: one drafting
         // rhythm across the board); 16 angular dashes at 55% duty.
         params: Vec4::new(9.0, 1.0, 16.0, 0.55),
+        // No cone by default (the finder opts in).
+        cone: Vec4::ZERO,
     }
 }
 
@@ -332,5 +345,16 @@ mod tests {
             "overlapping zones must not share angles"
         );
         assert_eq!(a.pattern, ZonePattern::Hatch.code());
+    }
+
+    #[test]
+    fn zone_material_defaults_to_no_cone() {
+        let theme = ActiveTheme::default();
+        let shape = ZoneShape::Circle {
+            center: (0, 0),
+            radius_ft: 5,
+        };
+        let m = zone_material(&shape, ZoneRole::Hazard, 0, &theme);
+        assert_eq!(m.cone, Vec4::ZERO, "cones are opt-in");
     }
 }

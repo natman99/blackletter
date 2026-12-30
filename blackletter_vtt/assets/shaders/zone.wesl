@@ -39,6 +39,11 @@ import bevy_sprite_render::mesh2d::{vertex_output::VertexOutput, bindings::mesh}
 @group(constants::MATERIAL_BIND_GROUP) @binding(7) var<uniform> casing: vec3<f32>;
 // (hatch spacing world px, hatch line px, dash count, dash duty)
 @group(constants::MATERIAL_BIND_GROUP) @binding(8) var<uniform> params: vec4<f32>;
+// Optional cone overlay (the spell-cone preview):
+// (half-angle rad, range world px, facing rad, enabled 0/1). The
+// apex is the shape center. Composited with max(), never added: a
+// cone over a filled zone must not stack to double opacity.
+@group(constants::MATERIAL_BIND_GROUP) @binding(9) var<uniform> cone: vec4<f32>;
 
 // Analytic zone SDF in world px (negative inside).
 fn sdf(local: vec2<f32>) -> f32 {
@@ -91,6 +96,18 @@ fn radial_dash(local_pos: vec2<f32>) -> f32 {
     return smoothstep(0.0, fw, f) * (1.0 - smoothstep(params.w - fw, params.w, f));
 }
 
+// Cone overlay SDF (apex at the shape center, facing cone.z, half
+// angle cone.x, range cone.y). Negative inside. The wedge sides use
+// the exact distance (ad * r), so the two flanks stay straight and
+// the arc stays round at any zoom.
+fn cone_sdf(local: vec2<f32>) -> f32 {
+    let r = length(local);
+    let a = atan2(local.y, local.x) - cone.z;
+    let wrapped = atan2(sin(a), cos(a)); // -pi..pi
+    let ad = abs(wrapped) - cone.x; // >0 outside the wedge sides
+    return max(r - cone.y, ad * max(r, 1.0));
+}
+
 // Monochrome `+` stipple (difficult terrain / rubble): drafting
 // plus-marks on a world grid, faded out when cells shrink below a
 // few screen px.
@@ -121,7 +138,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var rgb = vec3<f32>(0.0);
     var a = 0.0;
 
-    if (d < 0.0) {
+    let in_cone = cone.w > 0.5 && cone_sdf(local) < 0.0;
+
+    if (d < 0.0 || in_cone) {
         var fill_rgb = wash;
         var fill_a = 0.0;
         switch (pattern) {
@@ -141,14 +160,33 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                 fill_a = 0.05;
             }
         }
+        // The cone overlay shares the zone's hatch rhythm and is
+        // composited with max(), never added: where the cone lies
+        // over an already-filled zone the two coverages are the same
+        // ink at the same strength, so the overlap reads as ONE
+        // hatched area (20% over 20% stays 20%, not 40%).
+        if (in_cone) {
+            let cone_a = hatch_octaves(world, shape.w) * 0.25 + 0.10;
+            if (cone_a > fill_a) {
+                fill_a = cone_a;
+                fill_rgb = border.rgb;
+            }
+        }
         rgb = fill_rgb * fill_a;
         a = fill_a;
     }
 
-    // 3-part perimeter. Auras get the dashed angular ring.
+    // 3-part perimeter. Auras get the dashed angular ring. The zone
+    // edge and the cone edge are unioned by max() before compositing
+    // (never two separate over-blends): where the cone's flank
+    // crosses the zone's rim, one line draws, not two stacked.
     var sc = sdf_cased_stroke(d, 1.5, 1.0);
     if (pattern == 3u && shape.x < 0.5) {
         sc.x = sc.x * radial_dash(local);
+    }
+    if (cone.w > 0.5) {
+        let cs = sdf_cased_stroke(cone_sdf(local), 1.5, 1.0);
+        sc = max(sc, cs);
     }
     // Casing (bg knock-out) first, then the semantic border.
     let ca = sc.y;
