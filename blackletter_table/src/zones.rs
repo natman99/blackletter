@@ -69,6 +69,17 @@ pub fn shape_covers(shape: &blackletter_protocol::commands::ZoneShape, p: Pos) -
     }
 }
 
+/// The shape's center cell, when it has one (Circle and Square do;
+/// Rect is corner-defined). The moving-aura re-centering writes
+/// through this, so the actor never pattern-matches shapes by hand.
+#[must_use]
+pub fn shape_center_mut(shape: &mut ZoneShape) -> Option<&mut (i32, i32)> {
+    match shape {
+        ZoneShape::Circle { center, .. } | ZoneShape::Square { center, .. } => Some(center),
+        ZoneShape::Rect { .. } => None,
+    }
+}
+
 /// What an EffectLink is anchored to (plan: `Concentration` or
 /// `Status(EffectId)`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

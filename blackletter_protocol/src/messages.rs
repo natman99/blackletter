@@ -105,6 +105,16 @@ pub enum MessageBody {
     ZoneEnded {
         zone: ZoneId,
     },
+    /// A live zone's shape changed without ending: today only the
+    /// re-centering of a moving-aura zone (a `moving-aura` tagged
+    /// zone rides its caster's cell, so every `MoveToken` moves it).
+    /// The mirror replaces the view's shape and respawns the quad —
+    /// the same body shape undo's restore diff emits, so no new
+    /// client machinery is needed.
+    ZoneUpdated {
+        zone: ZoneId,
+        shape: crate::commands::ZoneShape,
+    },
     /// A decoy mask was authored (or cleared) on a token. DM-cockpit
     /// state: the transport's viewer filter sends this to DM viewers
     /// only — non-DM viewers learn nothing (their HP views already

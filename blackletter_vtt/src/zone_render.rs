@@ -50,7 +50,13 @@ pub enum ZoneRole {
 #[must_use]
 pub fn role_for_tags(tags: &[String]) -> ZoneRole {
     let has = |t: &str| tags.iter().any(|s| s == t);
-    if has("movement-hazard") || has("turn-trigger") {
+    // A moving aura reads as an aura first (dashed ring, near-clear
+    // interior): the motion is the read that matters at the table,
+    // whatever the zone also does (Spirit Guardians is both
+    // movement-hazard and aura).
+    if has("moving-aura") {
+        ZoneRole::Aura
+    } else if has("movement-hazard") || has("turn-trigger") {
         ZoneRole::Hazard
     } else if has("light-obscurement") || has("heavy-obscurement") {
         ZoneRole::Control

@@ -252,8 +252,13 @@ pub fn project(
                 hp: render_hp(&hp_policy(&viewer, own == Some(*token), shown, Some(shown))),
             }];
         }
-        // Hidden zones: absent from non-DM streams, end included.
-        MessageBody::ZonePlaced { zone, .. } | MessageBody::ZoneEnded { zone } => {
+        // Hidden zones: absent from non-DM streams, end and
+        // re-center included (a moving hidden zone's updates would
+        // leak its caster's position to viewers who never saw the
+        // zone at all).
+        MessageBody::ZonePlaced { zone, .. }
+        | MessageBody::ZoneEnded { zone }
+        | MessageBody::ZoneUpdated { zone, .. } => {
             if viewer != Viewer::Dm && hidden.contains(zone) {
                 return Vec::new();
             }

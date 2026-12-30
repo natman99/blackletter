@@ -39,6 +39,10 @@ pub enum ZoneTag {
     MovementHazard,
     TurnTrigger,
     Hidden,
+    /// A moving-token aura (*Spirit Guardians*, *Darkness* cast on
+    /// self): the zone's center rides its caster's cell, so the
+    /// actor re-centers it on every `MoveToken`.
+    MovingAura,
 }
 
 impl std::fmt::Display for ZoneTag {
@@ -50,6 +54,7 @@ impl std::fmt::Display for ZoneTag {
             ZoneTag::MovementHazard => "movement-hazard",
             ZoneTag::TurnTrigger => "turn-trigger",
             ZoneTag::Hidden => "hidden",
+            ZoneTag::MovingAura => "moving-aura",
         };
         f.write_str(s)
     }
@@ -66,6 +71,7 @@ impl FromStr for ZoneTag {
             "movement-hazard" | "hazard" => Ok(ZoneTag::MovementHazard),
             "turn-trigger" => Ok(ZoneTag::TurnTrigger),
             "hidden" | "camouflaged" => Ok(ZoneTag::Hidden),
+            "moving-aura" | "aura" => Ok(ZoneTag::MovingAura),
             other => Err(format!("unknown zone tag `{other}`")),
         }
     }
@@ -84,6 +90,7 @@ mod tests {
             ZoneTag::MovementHazard,
             ZoneTag::TurnTrigger,
             ZoneTag::Hidden,
+            ZoneTag::MovingAura,
         ] {
             assert_eq!(tag.to_string().parse::<ZoneTag>().unwrap(), tag);
         }

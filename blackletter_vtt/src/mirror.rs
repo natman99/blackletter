@@ -553,6 +553,33 @@ pub fn apply_outcomes(
                         }
                     }
                 }
+                blackletter_protocol::messages::MessageBody::ZoneUpdated { zone, shape } => {
+                    // A moving aura re-centered (the actor moved its
+                    // caster): replace the view's shape and respawn
+                    // the quad at the new center. Same despawn +
+                    // spawn path as ZonePlaced — one quad per zone,
+                    // rebuilt only when the actor says it moved.
+                    for (e, view) in zone_views.iter() {
+                        if view.id == zone {
+                            commands.entity(e).despawn();
+                        }
+                    }
+                    // Index first (immutable), then the write, then
+                    // the clone for the spawner: one borrow at a time.
+                    let index = zones.zones.iter().position(|z| z.id == zone);
+                    if let Some(i) = index {
+                        zones.zones[i].shape = shape;
+                        let view = zones.zones[i].clone();
+                        crate::zone_render::spawn_zone(
+                            &mut commands,
+                            &mut meshes,
+                            &mut zone_materials,
+                            &theme,
+                            &view,
+                            i,
+                        );
+                    }
+                }
                 blackletter_protocol::messages::MessageBody::ConcentrationPrompt { caster, dc } => {
                     zones.prompts.retain(|p| p.caster != caster);
                     zones.prompts.push(ConcPrompt { caster, dc });

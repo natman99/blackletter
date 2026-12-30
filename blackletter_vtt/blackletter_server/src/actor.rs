@@ -140,6 +140,52 @@ fn clamp_shape(
     }
 }
 
+/// A moving aura is a Self-range spell: its shape centers on the
+/// caster's cell, whatever the client sent (the cursor cell is not
+/// authoritative for a Self spell). Live and replay both place
+/// through this so the two paths cannot drift.
+fn center_aura_on_caster(
+    shape: &mut blackletter_protocol::commands::ZoneShape,
+    tags: &[blackletter_types::sheet::spells::ZoneTag],
+    caster_pos: Option<blackletter_table::grid::Pos>,
+) {
+    if !tags.contains(&blackletter_types::sheet::spells::ZoneTag::MovingAura) {
+        return;
+    }
+    if let Some(pos) = caster_pos
+        && let Some(c) = blackletter_table::zones::shape_center_mut(shape)
+    {
+        *c = (pos.0, pos.1);
+    }
+}
+
+/// Which zones in `enc` ride `token` as moving auras (tagged
+/// `moving-aura`, concentration link anchored to this token). A
+/// free function so the live MoveToken arm and replay agree.
+fn aura_riders(
+    enc: &blackletter_table::state::Encounter,
+    token: blackletter_protocol::ids::TokenId,
+) -> Vec<blackletter_protocol::ids::ZoneId> {
+    enc.zones
+        .iter()
+        .filter(|z| {
+            z.tags
+                .contains(&blackletter_types::sheet::spells::ZoneTag::MovingAura)
+                && z.link.is_some_and(|lid| {
+                    enc.links.iter().any(|l| {
+                        l.id == lid
+                            && matches!(
+                                &l.anchor,
+                                blackletter_table::zones::LinkAnchor::Concentration { caster }
+                                    if *caster == token
+                            )
+                    })
+                })
+        })
+        .map(|z| z.id)
+        .collect()
+}
+
 /// Resolve a PlaceZone slug against the corpus: (label, authored
 /// tags, rounds cap, corpus slug). An unresolvable slug is a
 /// DM-authored zone: the slug is the label, no tags, untimed.
@@ -1063,14 +1109,38 @@ impl TableActor {
                 if ok {
                     enc.token_mut(*token).expect("found").pos =
                         blackletter_table::grid::Pos(to.0, to.1);
-                    vec![
-                        MessageBody::TokenMoved {
-                            token: *token,
-                            from: (from.0, from.1),
-                            to: *to,
-                        },
-                        applied_ack(cmd),
-                    ]
+                    // Moving auras ride their caster (plan §3.3
+                    // deferred item, user 2026-12-30): a zone tagged
+                    // `moving-aura` whose concentration link anchors
+                    // to this token re-centers on the destination
+                    // cell. The actor owns the re-centering, so WAL
+                    // replay and undo (which snapshots whole
+                    // encounter slices) reproduce it for free.
+                    let mut bodies = vec![MessageBody::TokenMoved {
+                        token: *token,
+                        from: (from.0, from.1),
+                        to: *to,
+                    }];
+                    let to_pos = blackletter_table::grid::Pos(to.0, to.1);
+                    // Pass 1 (immutable): which zones ride this
+                    // token. Pass 2 (mutable): re-center them. Two
+                    // passes because the link lookup reads enc while
+                    // the re-center writes it.
+                    let riders = aura_riders(enc, *token);
+                    for z in &mut enc.zones {
+                        if riders.contains(&z.id)
+                            && let Some(c) =
+                                blackletter_table::zones::shape_center_mut(&mut z.shape)
+                        {
+                            *c = (to_pos.0, to_pos.1);
+                            bodies.push(MessageBody::ZoneUpdated {
+                                zone: z.id,
+                                shape: z.shape.clone(),
+                            });
+                        }
+                    }
+                    bodies.push(applied_ack(cmd));
+                    bodies
                 } else {
                     return Outcome::Rejected {
                         kind: RejectKind::IllegalMove,
@@ -1116,7 +1186,13 @@ impl TableActor {
                 let (label, tags, rounds_left, slug) = zone_row(&self.corpus, spell_index);
                 // Clamp shape sizes to a sane table range rather than
                 // trusting client numbers (same discipline as light).
-                let shape = clamp_shape(shape.clone());
+                let mut shape = clamp_shape(shape.clone());
+                // A moving aura is a Self-range spell: at placement
+                // the actor centers it on the caster's cell, whatever
+                // the client sent. Every later MoveToken re-centers
+                // it (see the MoveToken arm).
+                let caster_pos = caster.and_then(|c| enc.token(c)).map(|t| t.pos);
+                center_aura_on_caster(&mut shape, &tags, caster_pos);
                 enc.zones.push(Zone {
                     id: *zone,
                     encounter: enc.id,
@@ -1387,6 +1463,20 @@ impl TableActor {
                     bodies.push(MessageBody::ZoneEnded { zone: z.id });
                 }
             }
+            // Zones both sides still hold but whose shape differs
+            // (undo of a move that re-centered a moving aura): the
+            // restore puts the old center back, so the mirror needs
+            // the shape, not a full re-place.
+            for z in &snap.zones {
+                if let Some(cur) = enc.zone(z.id)
+                    && cur.shape != z.shape
+                {
+                    bodies.push(MessageBody::ZoneUpdated {
+                        zone: z.id,
+                        shape: z.shape.clone(),
+                    });
+                }
+            }
         }
         bodies
     }
@@ -1465,6 +1555,18 @@ impl TableActor {
                     for enc in self.world.encounters.values_mut() {
                         if let Some(t) = enc.token_mut(*token) {
                             t.pos = blackletter_table::grid::Pos(to.0, to.1);
+                            // Same aura re-centering as the live arm
+                            // (shared helper, so the paths agree).
+                            let riders = aura_riders(enc, *token);
+                            let to_pos = blackletter_table::grid::Pos(to.0, to.1);
+                            for z in &mut enc.zones {
+                                if riders.contains(&z.id)
+                                    && let Some(c) =
+                                        blackletter_table::zones::shape_center_mut(&mut z.shape)
+                                {
+                                    *c = (to_pos.0, to_pos.1);
+                                }
+                            }
                             applied += 1;
                             break;
                         }
@@ -1529,12 +1631,17 @@ impl TableActor {
                         }
                         _ => None,
                     };
+                    let mut shape = clamp_shape(shape.clone());
+                    // Same Self-range centering as the live arm
+                    // (shared helper, so the paths agree).
+                    let caster_pos = caster.and_then(|c| enc.token(c)).map(|t| t.pos);
+                    center_aura_on_caster(&mut shape, &tags, caster_pos);
                     enc.zones.push(Zone {
                         id: *zone,
                         encounter: *encounter,
                         spell_index: slug,
                         label,
-                        shape: clamp_shape(shape.clone()),
+                        shape,
                         tags,
                         rounds_left,
                         link,
@@ -2477,6 +2584,168 @@ mod tests {
                 .unwrap(),
             dir,
         )
+    }
+
+    /// A pack dir with a *Spirit Guardians*-shaped row carrying the
+    /// `moving-aura` tag (the zone rides its caster's cell).
+    fn aura_corpus(tag: &str) -> (CorpusHandle, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("bl_aura_corpus_{tag}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spell = r#"[{"index":"spirit-guardians","name":"Spirit Guardians","desc":["x"],"range":"Self","components":["V","S","M"],"material":"a wooden staff","ritual":false,"casting_time":"1 action","level":3,"school":{"index":"conjuration","name":"Conjuration","url":""},"duration":"Up to 10 minutes","concentration":true,"classes":[],"subclasses":[],"url":"","area_of_effect":{"type":"sphere","size":15},"zone_tags":["movement-hazard","moving-aura"]}]"#;
+        std::fs::write(dir.join("5e-SRD-Spells.json"), spell).unwrap();
+        (
+            CorpusHandle::load(&dir, blackletter_types::database::reference::Edition::Y2014)
+                .unwrap(),
+            dir,
+        )
+    }
+
+    #[test]
+    fn moving_aura_zones_ride_their_caster_and_undo_restores_them() {
+        let (mut a, dir) = actor("aura");
+        let (corpus, corpus_dir) = aura_corpus("move");
+        a.corpus = corpus;
+        let (enc, caster) = seed_token(&mut a);
+        let session = blackletter_protocol::ids::SessionId::new_v4();
+        let zone = blackletter_protocol::ids::ZoneId::new_v4();
+        // Place the aura centered on the caster (0,0), 15 ft radius.
+        let out = a.handle(
+            session,
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::PlaceZone {
+                    encounter: enc,
+                    zone,
+                    spell_index: "spirit-guardians".into(),
+                    // A deliberately wrong center: Spirit Guardians
+                    // is Self-range, so the actor re-centers the
+                    // shape on the caster's cell (0,0) regardless of
+                    // what the client sent.
+                    shape: blackletter_protocol::commands::ZoneShape::Circle {
+                        center: (7, 7),
+                        radius_ft: 15,
+                    },
+                    caster: Some(caster),
+                },
+            },
+        );
+        assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
+        // The corpus tags (including moving-aura) ride the body.
+        let placed = out_bodies(&out);
+        assert!(placed.iter().any(|t| t == "moving-aura"));
+        // Self-range centering: the placed shape rides the caster.
+        let z = a.world.encounters[&enc].zone(zone).expect("zone");
+        assert_eq!(
+            z.shape.center_cell(),
+            Some((0, 0)),
+            "a moving aura centers on its caster at placement"
+        );
+
+        // Move the caster: the aura re-centers, and the actor
+        // broadcasts a ZoneUpdated carrying the new shape.
+        let out = a.handle(
+            session,
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::MoveToken {
+                    token: caster,
+                    to: (4, 2),
+                },
+            },
+        );
+        let updated = match &out {
+            Outcome::Applied { bodies, .. } => bodies
+                .iter()
+                .find_map(|b| match b {
+                    MessageBody::ZoneUpdated { zone: z, shape } => Some((*z, shape.clone())),
+                    _ => None,
+                })
+                .expect("ZoneUpdated body on the move"),
+            other => panic!("expected applied, got {other:?}"),
+        };
+        assert_eq!(updated.0, zone);
+        assert_eq!(
+            updated.1,
+            blackletter_protocol::commands::ZoneShape::Circle {
+                center: (4, 2),
+                radius_ft: 15
+            }
+        );
+        // The world agrees.
+        let z = a.world.encounters[&enc].zone(zone).expect("zone");
+        assert_eq!(z.shape.center_cell(), Some((4, 2)));
+
+        // Undo the move: the aura center goes back to (0,0) and the
+        // restore diff emits the shape correction.
+        let out = a.handle(
+            session,
+            &ClientCommand {
+                op_id: OpId::new_v4(),
+                expected_build_revision: None,
+                expected_combat_revision: None,
+                tx_id: None,
+                payload: CommandPayload::Undo {},
+            },
+        );
+        let z = a.world.encounters[&enc].zone(zone).expect("zone");
+        assert_eq!(z.shape.center_cell(), Some((0, 0)), "undo re-centers");
+        match &out {
+            Outcome::Applied { bodies, .. } => assert!(
+                bodies
+                    .iter()
+                    .any(|b| matches!(b, MessageBody::ZoneUpdated { .. })),
+                "restore diff carries the shape correction"
+            ),
+            other => panic!("expected applied, got {other:?}"),
+        }
+
+        // WAL replay reproduces the final state (the move's
+        // re-centering is part of the logged delta path): a fresh
+        // actor seeded at the snapshot state, replaying the same WAL
+        // dir, lands on the same world.
+        let mut b = TableActor::new(wal::open(&dir.join("events.db")).unwrap(), 8);
+        b.corpus = a.corpus.clone();
+        b.world
+            .encounters
+            .entry(enc)
+            .or_default()
+            .tokens
+            .push(a.world.encounters[&enc].token(caster).unwrap().clone());
+        let n = b.replay().unwrap();
+        assert!(n > 0, "replay applied rows");
+        let zone_b = b.world.encounters[&enc]
+            .zones
+            .iter()
+            .find(|z| z.spell_index.as_deref() == Some("spirit-guardians"))
+            .expect("aura zone after replay");
+        assert_eq!(
+            zone_b.shape.center_cell(),
+            Some((0, 0)),
+            "replay lands on the post-undo center"
+        );
+        std::mem::drop(a);
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&corpus_dir).ok();
+    }
+
+    /// Pull the ZonePlaced tags out of an outcome.
+    fn out_bodies(out: &Outcome) -> Vec<String> {
+        match out {
+            Outcome::Applied { bodies, .. } => bodies
+                .iter()
+                .find_map(|b| match b {
+                    MessageBody::ZonePlaced { tags, .. } => Some(tags.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
     }
 
     #[test]

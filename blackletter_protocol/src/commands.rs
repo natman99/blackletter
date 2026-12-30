@@ -326,6 +326,20 @@ pub enum ZoneShape {
     },
 }
 
+impl ZoneShape {
+    /// The shape's center cell, when it has one (Circle and Square
+    /// do; Rect is corner-defined). The moving-aura re-centering
+    /// reads through this; `blackletter_table::zones::shape_center_mut`
+    /// is the write-side twin.
+    #[must_use]
+    pub fn center_cell(&self) -> Option<(i32, i32)> {
+        match self {
+            ZoneShape::Circle { center, .. } | ZoneShape::Square { center, .. } => Some(*center),
+            ZoneShape::Rect { .. } => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
