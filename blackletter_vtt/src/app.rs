@@ -221,7 +221,7 @@ impl Plugin for FramePipelinePlugin {
                             crate::viewas::decoy_keys,
                             crate::zones::draw_zone_ghost,
                             crate::zones::draw_distance_finder,
-                            crate::overlay::draw_selection,
+                            crate::overlay::draw_focus_ring,
                         )
                             .chain(),
                     )

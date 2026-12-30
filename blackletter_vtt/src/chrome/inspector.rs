@@ -18,7 +18,7 @@ pub fn sync_inspector(
     map: Res<crate::mapload::TableMap>,
     fog: Res<crate::fog::FogState>,
     tokens: Query<&TokenView>,
-    selection: Res<crate::input::Selection>,
+    focus: Res<crate::input::Focus>,
     view_as: Res<crate::viewas::ViewAs>,
     mirror: Res<crate::mirror::ZoneMirror>,
     mut lines: Query<(&mut Text, &InspectorLine)>,
@@ -45,7 +45,7 @@ pub fn sync_inspector(
         map.cells_y,
         map.format.unwrap_or("sketch"),
         fog.fogged.iter().filter(|f| !**f).count(),
-        selection.token,
+        focus.token,
         *view_as,
         token_sig.join(","),
         roll_sig,
@@ -75,7 +75,7 @@ pub fn sync_inspector(
 
     // Values only: the label column (EXTENT, TERRAIN, ...) is
     // static per row; the value carries no "key:" prefix.
-    let selected = selection
+    let selected = focus
         .token
         .and_then(|id| tokens.iter().find(|v| v.id == id));
     let texts = [

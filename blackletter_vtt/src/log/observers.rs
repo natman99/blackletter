@@ -40,12 +40,12 @@ pub fn on_log_star(
 
 /// Pill clicks: tier pills switch the tier; the TOK pill toggles the
 /// selected-token narrowing (on while it matches the current
-/// selection, off otherwise).
+/// focus, off otherwise).
 pub fn on_log_pill(
     ev: On<bevy::ui_widgets::Activate>,
     pills: Query<&LogPill>,
     tok_pill: Query<&LogTokenPill>,
-    selection: Res<crate::input::Selection>,
+    focus: Res<crate::input::Focus>,
     mut filter: ResMut<LogFilter>,
 ) {
     if let Ok(p) = pills.get(ev.entity) {
@@ -53,7 +53,7 @@ pub fn on_log_pill(
         return;
     }
     if tok_pill.get(ev.entity).is_ok() {
-        filter.token = match (filter.token, selection.token) {
+        filter.token = match (filter.token, focus.token) {
             (Some(cur), Some(sel)) if cur == sel => None,
             (_, Some(sel)) => Some(sel),
             _ => None,

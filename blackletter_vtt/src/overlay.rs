@@ -15,7 +15,7 @@ use bevy::prelude::*;
 use bevy::ui::{BackgroundColor, BorderColor, UiTargetCamera};
 
 use crate::chrome::{TableCameras, col};
-use crate::input::{MovePreview, Selection};
+use crate::input::{Focus, MovePreview};
 use crate::mirror::{CELL_PX, TokenView};
 use crate::theme::ActiveTheme;
 use bevy::window::PrimaryWindow;
@@ -35,26 +35,26 @@ pub fn cased_quad(size: Vec2, fill: Color, bg: Color) -> impl Bundle {
     )
 }
 
-/// Marks the selection ring (rebuilt when the selection changes).
+/// Marks the focus ring (rebuilt when the focus changes).
 #[derive(Component)]
-pub struct SelectionRing;
+pub struct FocusRing;
 
 /// Ring the selected token: `token_ring` fill around the token body,
 /// `bg` casing outside it. Behind the token (z -0.5) so the token
 /// body covers the ring's interior.
-pub fn draw_selection(
-    selection: Res<Selection>,
+pub fn draw_focus_ring(
+    focus: Res<Focus>,
     mut last: Local<Option<blackletter_protocol::ids::TokenId>>,
     theme: Res<ActiveTheme>,
     tokens: Query<(&TokenView, &Transform)>,
     mut commands: Commands,
 ) {
-    if *last == selection.token && !theme.is_changed() {
+    if *last == focus.token && !theme.is_changed() {
         return;
     }
-    *last = selection.token;
-    commands.despawn_all::<With<SelectionRing>>();
-    let Some(sel) = selection.token else { return };
+    *last = focus.token;
+    commands.despawn_all::<With<FocusRing>>();
+    let Some(sel) = focus.token else { return };
     let Some((_, t)) = tokens.iter().find(|(v, _)| v.id == sel) else {
         return;
     };
@@ -65,10 +65,10 @@ pub fn draw_selection(
         cased_quad(size, col(m.token_ring), col(p.bg)),
         // Behind the token body (z 0): the ring reads as an outline.
         Transform::from_translation(t.translation + Vec3::new(0.0, 0.0, -0.5)),
-        SelectionRing,
-        // DM-side: the selection is the DM's hover state, not table
+        FocusRing,
+        // DM-side: the focus is the DM's hover state, not table
         // content — the player window must not show what the DM has
-        // selected (infosec: selection is not client-sent state).
+        // selected (infosec: focus is not client-sent state).
         crate::app::DM_LAYER,
     ));
 }
@@ -83,9 +83,9 @@ pub struct TurnAnchorPip;
 /// at the cell the selected token occupied when it was selected —
 /// the "it started here" mark for revisions and corrections. The
 /// absolute distance number rides the readout pill (`readout_pill`).
-/// DM-side only: like the selection ring, it is cockpit state.
+/// DM-side only: like the focus ring, it is cockpit state.
 pub fn draw_turn_anchor(
-    selection: Res<Selection>,
+    focus: Res<Focus>,
     mut last: Local<
         Option<(
             blackletter_protocol::ids::TokenId,
@@ -95,9 +95,9 @@ pub fn draw_turn_anchor(
     theme: Res<ActiveTheme>,
     mut commands: Commands,
 ) {
-    let anchor = selection
+    let anchor = focus
         .token
-        .and_then(|t| selection.turn_start.filter(|(id, _)| *id == t));
+        .and_then(|t| focus.turn_start.filter(|(id, _)| *id == t));
     if *last == anchor && !theme.is_changed() {
         return;
     }
@@ -177,7 +177,7 @@ pub fn readout_pill(
     dm_window: Query<Entity, With<PrimaryWindow>>,
     cams: Query<(&Transform, &Projection)>,
     preview: Res<MovePreview>,
-    selection: Res<Selection>,
+    focus: Res<Focus>,
     zones: Res<crate::zones::ZoneState>,
     tokens: Query<(&TokenView, &Transform)>,
     fog: Res<crate::fog::FogState>,
@@ -279,7 +279,7 @@ pub fn readout_pill(
             // when a wall breaks the straight line — the range is
             // known but suspect. Soft warning only: no hard block,
             // per the plan's "soft warnings, never hard locks".
-            if let Some(sel) = selection.token
+            if let Some(sel) = focus.token
                 && let Some((view, t)) = tokens.iter().find(|(v, _)| v.id == sel)
             {
                 let from = crate::mirror::world_to_cell(t.translation);
@@ -306,8 +306,8 @@ pub fn readout_pill(
             // Turn travel: absolute distance from the turn-start
             // anchor to the token's CURRENT cell (the pip on the
             // board marks where it began).
-            if let Some((id, start)) = selection.turn_start
-                && selection.token == Some(id)
+            if let Some((id, start)) = focus.turn_start
+                && focus.token == Some(id)
                 && let Some((_, t)) = tokens.iter().find(|(v, _)| v.id == id)
             {
                 let now = crate::mirror::world_to_cell(t.translation);
@@ -323,10 +323,10 @@ pub fn readout_pill(
             // over the token being moved.
         } else {
             // Player infosec: coords only over explored cells; no
-            // DM hover state. Selection is DM-side state in this
+            // DM hover state. Focus is DM-side state in this
             // local app (one shared world): a real player client
-            // would have its own selection, so until per-window
-            // selection lands, the player pill shows none.
+            // would have its own focus, so until per-window
+            // focus lands, the player pill shows none.
             if !fog.is_fogged(cell) {
                 label.push_str(&format!("{}, {}", cell.0, cell.1));
             }

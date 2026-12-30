@@ -40,7 +40,7 @@ pub fn sync_log_panel(
     theme: Res<crate::theme::ActiveTheme>,
     fonts: Res<crate::theme::UiFonts>,
     cams: Res<crate::chrome::TableCameras>,
-    selection: Res<crate::input::Selection>,
+    focus: Res<crate::input::Focus>,
     mut last: Local<PanelKey>,
     mut commands: Commands,
     panels: Query<Entity, With<LogPanel>>,
@@ -171,7 +171,7 @@ pub fn sync_log_panel(
     }
     // The selected-token pill: appears when a token is selected,
     // toggles the narrowing (the plan's filter-by-selected-token).
-    if let Some(sel) = selection.token {
+    if let Some(sel) = focus.token {
         let on = filter.token == Some(sel);
         commands.entity(header).with_child((
             Node {
@@ -554,7 +554,7 @@ pub fn on_log_row(
     mut jump: ResMut<LogJump>,
     mut menu: ResMut<crate::rolls::ReactionMenu>,
     mut target: ResMut<crate::rolls::ReactionTarget>,
-    mut selection: ResMut<crate::input::Selection>,
+    mut focus: ResMut<crate::input::Focus>,
     mut mirror: ResMut<crate::mirror::ZoneMirror>,
     session: Res<crate::session::LocalSession>,
 ) {
@@ -609,7 +609,7 @@ pub fn on_log_row(
         if r.kind == EntityKind::Token
             && let Ok(id) = r.id.parse::<TokenId>()
         {
-            selection.token = Some(id);
+            focus.token = Some(id);
         }
         return;
     }

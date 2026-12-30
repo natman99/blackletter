@@ -83,14 +83,14 @@ pub fn view_as_key(
 pub fn decoy_keys(
     mode: Res<crate::input::InputMode>,
     keys: Res<ButtonInput<KeyCode>>,
-    selection: Res<crate::input::Selection>,
+    focus: Res<crate::input::Focus>,
     tokens: Query<&crate::mirror::TokenView>,
     session: Res<crate::session::LocalSession>,
 ) {
     if *mode != crate::input::InputMode::Table || !keys.just_pressed(KeyCode::KeyH) {
         return;
     }
-    let Some(id) = selection.token else { return };
+    let Some(id) = focus.token else { return };
     let Some(t) = tokens.iter().find(|v| v.id == id) else {
         return;
     };

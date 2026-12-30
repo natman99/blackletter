@@ -33,13 +33,13 @@ use crate::theme::{ActiveTheme, UiFonts};
 pub fn roll_key(
     mode: Res<InputMode>,
     keys: Res<ButtonInput<KeyCode>>,
-    selection: Res<crate::input::Selection>,
+    focus: Res<crate::input::Focus>,
     session: Res<LocalSession>,
 ) {
     if *mode != InputMode::Table || !keys.just_pressed(KeyCode::KeyR) {
         return;
     }
-    let Some(token) = selection.token else { return };
+    let Some(token) = focus.token else { return };
     session.send(crate::session::SessionIn::Command(
         session.dm_session,
         ClientCommand {
@@ -90,7 +90,7 @@ pub struct ReactionMenu(pub bool);
 pub struct ReactionTarget(pub Option<OpId>);
 
 /// `x` (Table mode): toggle the reaction menu (answers the newest
-/// roll; the payer follows the card's roller, so no selection is
+/// roll; the payer follows the card's roller, so no focus is
 /// required).
 pub fn reaction_menu_key(
     mode: Res<InputMode>,
@@ -111,7 +111,7 @@ pub fn reaction_menu_key(
     }
     if keys.just_pressed(KeyCode::KeyX) {
         // The `x` shortcut answers the NEWEST card; a log-row click
-        // sets a specific target instead. No token selection is
+        // sets a specific target instead. No token focus is
         // required: the payer follows the card's roller.
         target.0 = None;
         menu.0 = !menu.0;
@@ -155,13 +155,13 @@ pub fn target_card(
 }
 
 /// The menu itself: corpus reaction spells, the targeted card line
-/// on top. Rebuilt only when the open state, selection, or targeted
+/// on top. Rebuilt only when the open state, focus, or targeted
 /// card changes (cheap change key).
 #[allow(clippy::too_many_arguments)]
 pub fn reaction_menu(
     menu: Res<ReactionMenu>,
     target: Res<ReactionTarget>,
-    selection: Res<crate::input::Selection>,
+    focus: Res<crate::input::Focus>,
     mirror: Res<ZoneMirror>,
     tokens: Query<&crate::mirror::TokenView>,
     corpus: Res<CorpusRes>,
@@ -187,7 +187,7 @@ pub fn reaction_menu(
         // change in the visible card counts).
         ((c.natural.unwrap_or(-99) as i128) * 1000 + c.total.unwrap_or(-99) as i128) as u128
     });
-    let key = (menu.0, selection.token, card_key);
+    let key = (menu.0, focus.token, card_key);
     if *last == Some(key) {
         return;
     }
@@ -407,7 +407,7 @@ pub fn reaction_slot_keys(
         return;
     };
     // The payer is the ROLLER of the targeted card, not the current
-    // selection (the user: "I don't want to react selected onto a
+    // focus (the user: "I don't want to react selected onto a
     // token, I want to just target a roll"). A reaction answers a
     // roll; who pays follows from whose roll it was.
     let token = card.spec.token;

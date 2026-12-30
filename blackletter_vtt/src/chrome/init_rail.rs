@@ -1,6 +1,6 @@
 //! The initiative rail: a mirror of the staged roster (row =
 //! staged order; no initiative field on the wire yet) and its
-//! row-click selection observer.
+//! row-click focus observer.
 
 use bevy::ui::{BackgroundColor, BorderColor, BorderRadius, CornerRadius};
 use bevy::ui_widgets::{Activate, ActivateOnPress, Button};
@@ -16,7 +16,7 @@ pub fn sync_init_rail(
     theme: Res<ActiveTheme>,
     fonts: Res<UiFonts>,
     tokens: Query<(&TokenView, &Transform)>,
-    selection: Res<crate::input::Selection>,
+    focus: Res<crate::input::Focus>,
     mut sig: Local<String>,
     mut commands: Commands,
     rails: Query<(Entity, &Children), With<InitRail>>,
@@ -38,11 +38,11 @@ pub fn sync_init_rail(
         })
         .collect();
     parts.sort(); // stable order independent of query iteration order
-    // Selection rides the signature: the active row's ring border
-    // thickens with the selection, so a selection change must
+    // Focus rides the signature: the active row's ring border
+    // thickens with the focus, so a focus change must
     // rebuild the strip (it used to be invisible until the roster
     // changed).
-    parts.push(format!("sel:{:?}", selection.token));
+    parts.push(format!("sel:{:?}", focus.token));
     let new_sig = parts.join(";");
     if new_sig == *sig {
         return;
@@ -64,7 +64,7 @@ pub fn sync_init_rail(
     roster.sort_by_key(|(v, _)| v.order);
     for (i, (view, _)) in roster.iter().enumerate() {
         let ring = col(faction_ring(p, view.faction));
-        let active = selection.token == Some(view.id);
+        let active = focus.token == Some(view.id);
         let row = commands
             .spawn((
                 Node {
@@ -198,20 +198,20 @@ pub fn sync_init_rail(
 
 /// Clicking an initiative-rail row selects its token (re-clicking
 /// deselects, matching map token clicks). The hover_preview system
-/// gates on selection changes, so the path preview recomputes for
-/// the new selection under a stationary cursor.
+/// gates on focus changes, so the path preview recomputes for
+/// the new focus under a stationary cursor.
 pub fn on_init_row_activate(
     ev: On<Activate>,
     rows: Query<&InitRow, With<Button>>,
     parents: Query<&ChildOf>,
-    mut selection: ResMut<crate::input::Selection>,
+    mut focus: ResMut<crate::input::Focus>,
 ) {
     // The Activate event bubbles from the clicked child (text,
     // pill) to the row Button; walk up to the row.
     let mut e = ev.entity;
     loop {
         if let Ok(row) = rows.get(e) {
-            selection.token = if selection.token == Some(row.0) {
+            focus.token = if focus.token == Some(row.0) {
                 None
             } else {
                 Some(row.0)

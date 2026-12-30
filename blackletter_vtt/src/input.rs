@@ -23,14 +23,14 @@ use blackletter_table::path::{GridMap, find_path};
 use crate::mirror::{CELL_PX, cell_to_world};
 use crate::session::{LocalSession, LocalTable};
 
-/// Owns the modal input state: mode, selection, and the move-preview
+/// Owns the modal input state: mode, focus, and the move-preview
 /// scratch buffers.
 pub struct InputPlugin;
 
 impl Plugin for InputPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<InputMode>()
-            .init_resource::<Selection>()
+            .init_resource::<Focus>()
             .init_resource::<MovePreview>()
             .init_resource::<PreviewChanged>();
     }
@@ -45,16 +45,28 @@ pub enum InputMode {
     Draft,
 }
 
-/// The DM's selected token (cockpit-side selection state).
+/// The unified focus marker (user 2026-12-30): ONE resource names
+/// the token everything cockpit-side draws from — the focus
+/// ring, the path preview, the distance finder/cone, the pill's
+/// range line, the init-rail row, the inspector, roll targets.
+/// Before this, the distance finder kept its own `finder.token`
+/// beside the focus: clicking a second token while the finder
+/// was open left the ring on one token and the zone on the other.
+///
+/// Deliberately NOT server-authoritative: in server mode each
+/// client owns its own focus (what *I* am pointing at is not table
+/// truth). This resource is per-process cockpit state, exactly like
+/// the camera and hover state; a future player client keeps its own
+/// copy and never syncs it.
 #[derive(Resource, Default)]
-pub struct Selection {
+pub struct Focus {
     pub token: Option<TokenId>,
-    /// Where the selected token stood when the selection was made:
-    /// the turn-start anchor. The overlay draws a ghost pip there
-    /// and the pill shows the absolute distance from it, so a DM
+    /// Where the focused token stood when focus was gained: the
+    /// turn-start anchor. The overlay draws a ghost pip there and
+    /// the pill shows the absolute distance from it, so a DM
     /// mid-turn can see (and undo) exactly how far the token has
-    /// traveled this turn. `turn_anchor` maintains it; selection
-    /// sites only set `token`.
+    /// traveled this turn. `turn_anchor` maintains it; focus sites
+    /// only set `token`.
     pub turn_start: Option<(TokenId, Pos)>,
 }
 
@@ -81,10 +93,10 @@ pub const SPEED_FT: u32 = 30;
 /// (plan §3.3 tier 1: `InputMode::Draft` alongside the v1 modes);
 /// `Esc` (outside Draft, which owns Esc for its own exit) closes
 /// overlays top-down: an open zone brush, then the distance finder,
-/// then the token selection.
+/// then the token focus.
 pub fn mode_keys(
     mut mode: ResMut<InputMode>,
-    mut selection: ResMut<Selection>,
+    mut focus: ResMut<Focus>,
     mut preview: ResMut<MovePreview>,
     mut flag: ResMut<PreviewChanged>,
     mut zones: ResMut<crate::zones::ZoneState>,
@@ -107,41 +119,37 @@ pub fn mode_keys(
     if keys.just_pressed(KeyCode::Escape) && *mode != InputMode::Draft && !cheat.0 {
         // Escape closes overlays top-down (user 2026-12-30): an
         // open zone brush first, then the distance finder, then the
-        // selection. One press, one step out.
+        // focus. One press, one step out.
         if zones.brush != crate::zones::ZoneBrush::Off {
             zones.brush = crate::zones::ZoneBrush::Off;
         } else if zones.finder.open {
             zones.finder.open = false;
-        } else if selection.token.is_some() {
-            clear_selection(&mut selection, &mut preview, &mut flag);
+        } else if focus.token.is_some() {
+            clear_focus(&mut focus, &mut preview, &mut flag);
         }
     }
 }
 
-/// Drop the selection and its path preview (the quads go with the
+/// Drop the focus and its path preview (the quads go with the
 /// next `draw_preview` run — the flag forces it even if hover did
 /// not move).
-fn clear_selection(
-    selection: &mut Selection,
-    preview: &mut MovePreview,
-    flag: &mut PreviewChanged,
-) {
-    selection.token = None;
-    selection.turn_start = None;
+fn clear_focus(focus: &mut Focus, preview: &mut MovePreview, flag: &mut PreviewChanged) {
+    focus.token = None;
+    focus.turn_start = None;
     preview.path.clear();
     preview.cost_ft = 0;
     preview.difficult.clear();
     flag.0 = true;
 }
 
-/// Mode transitions clear the Table-mode selection and path preview
-/// outright: a stale selection ring and path quads floating over
-/// Draft (or Inspect) are confusing, and the selection has no
+/// Mode transitions clear the Table-mode focus and path preview
+/// outright: a stale focus ring and path quads floating over
+/// Draft (or Inspect) are confusing, and the focus has no
 /// meaning outside Table.
 pub fn mode_switch_cleanup(
     mode: Res<InputMode>,
     mut last: Local<InputMode>,
-    mut selection: ResMut<Selection>,
+    mut focus: ResMut<Focus>,
     mut preview: ResMut<MovePreview>,
     mut flag: ResMut<PreviewChanged>,
 ) {
@@ -149,8 +157,8 @@ pub fn mode_switch_cleanup(
         return;
     }
     *last = *mode;
-    if selection.token.is_some() || !preview.path.is_empty() {
-        clear_selection(&mut selection, &mut preview, &mut flag);
+    if focus.token.is_some() || !preview.path.is_empty() {
+        clear_focus(&mut focus, &mut preview, &mut flag);
     }
 }
 
@@ -213,7 +221,7 @@ pub fn window_px_to_cell(cx: f32, cy: f32, w: f32, h: f32, center: Vec2, zoom: f
 /// Hover: recompute the A* preview when the hovered cell changes.
 pub fn hover_preview(
     mode: Res<InputMode>,
-    selection: Res<Selection>,
+    focus: Res<Focus>,
     windows: Single<&Window, With<PrimaryWindow>>,
     cam: Res<crate::cam::DmCamera>,
     tokens: Query<(&crate::mirror::TokenView, &Transform)>,
@@ -231,18 +239,18 @@ pub fn hover_preview(
     // CLEAR, not freeze at the last cell (a stale hover made `f`
     // reveal wherever the cursor last was, not where it is).
     let cell = pointer_cell(&windows, &cam);
-    // Recompute on hover change OR selection change: selecting a
+    // Recompute on hover change OR focus change: selecting a
     // token while the cursor sits still must show its path too
-    // (the last_cell gate alone left a fresh selection previewless
+    // (the last_cell gate alone left a fresh focus previewless
     // until the mouse moved).
-    if *last_cell == cell && *last_sel == selection.token {
+    if *last_cell == cell && *last_sel == focus.token {
         return; // nothing moved: preview unchanged
     }
     *last_cell = cell;
-    *last_sel = selection.token;
+    *last_sel = focus.token;
     flag.0 = true;
     preview.hover = cell;
-    let (Some(cell), Some(sel)) = (cell, selection.token) else {
+    let (Some(cell), Some(sel)) = (cell, focus.token) else {
         preview.path.clear();
         preview.cost_ft = 0;
         preview.difficult.clear();
@@ -278,31 +286,31 @@ pub fn hover_preview(
     }
 }
 
-/// Record the turn-start anchor when the selection changes: the
+/// Record the turn-start anchor when the focus changes: the
 /// token's cell at the moment it becomes selected. Runs before
 /// hover_preview/draw_preview so the overlay and pill see the
-/// anchor the same frame the selection lands.
+/// anchor the same frame the focus lands.
 pub fn turn_anchor(
-    mut selection: ResMut<Selection>,
+    mut focus: ResMut<Focus>,
     mut last: Local<Option<TokenId>>,
     tokens: Query<(&crate::mirror::TokenView, &Transform)>,
 ) {
-    if *last == selection.token {
+    if *last == focus.token {
         return;
     }
-    *last = selection.token;
+    *last = focus.token;
     // ResMut + a Local change key (a Res AND a ResMut of the same
     // resource in one system panics the scheduler).
-    let anchor = selection.token.and_then(|sel| {
+    let anchor = focus.token.and_then(|sel| {
         tokens
             .iter()
             .find(|(v, _)| v.id == sel)
             .map(|(_, t)| (sel, crate::mirror::world_to_cell(t.translation)))
     });
-    selection.turn_start = anchor;
+    focus.turn_start = anchor;
 }
 
-/// Click: on a token -> select it; on the ground with a selection ->
+/// Click: on a token -> select it; on the ground with a focus ->
 /// commit the previewed move as a MoveToken command through the
 /// actor (which re-validates and broadcasts TokenMoved).
 ///
@@ -315,7 +323,7 @@ pub fn turn_anchor(
 /// else the cell is ground.
 pub fn click_actions(
     mode: Res<InputMode>,
-    mut selection: ResMut<Selection>,
+    mut focus: ResMut<Focus>,
     buttons: Res<ButtonInput<MouseButton>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     cam: Res<crate::cam::DmCamera>,
@@ -365,7 +373,7 @@ pub fn click_actions(
     }
     let cell = window_px_to_cell(cursor.x, cursor.y, size.x, size.y, cam.center, cam.zoom);
     // Right button: on a token, select it. On empty ground, clear
-    // the selection and its path preview (escape hatch; Draft
+    // the focus and its path preview (escape hatch; Draft
     // mode's right-click commit lives in the draft system, and
     // this system is Table-mode only). The reaction menu no longer
     // opens here (the user: reactions target a ROLL, not a
@@ -388,16 +396,16 @@ pub fn click_actions(
             .iter()
             .find(|(_, t)| crate::mirror::world_to_cell(t.translation) == cell)
         {
-            selection.token = Some(view.id);
-        } else if selection.token.is_some() || !preview.path.is_empty() {
-            clear_selection(&mut selection, &mut preview, &mut flag);
+            focus.token = Some(view.id);
+        } else if focus.token.is_some() || !preview.path.is_empty() {
+            clear_focus(&mut focus, &mut preview, &mut flag);
         }
         return;
     }
     // Zone brush active: the click places (modal-brush semantics —
     // same as Draft's brushes). Placement under a token is legal
     // (Spike Growth centered on a creature is a real 2014 play).
-    if crate::zones::try_place_zone(&zones, &selection, cell, &session, &table) {
+    if crate::zones::try_place_zone(&zones, &focus, cell, &session, &table) {
         return;
     }
     // Token occupying the clicked cell? (geometric hit test)
@@ -407,15 +415,15 @@ pub fn click_actions(
     {
         // Re-clicking the selected token deselects it (the only
         // other way out was selecting a different token).
-        selection.token = if selection.token == Some(view.id) {
+        focus.token = if focus.token == Some(view.id) {
             None
         } else {
             Some(view.id)
         };
         return;
     }
-    // Ground click with a selection and a valid path.
-    let (Some(sel), Some(hover)) = (selection.token, preview.hover) else {
+    // Ground click with a focus and a valid path.
+    let (Some(sel), Some(hover)) = (focus.token, preview.hover) else {
         return;
     };
     // The path always ends at the hover cell (A* includes both
@@ -439,15 +447,15 @@ pub fn click_actions(
             },
         },
     ));
-    // A committed move ends the selection: the path preview and
+    // A committed move ends the focus: the path preview and
     // ring would otherwise linger on a token that has "finished
     // its turn". (Deselect client-side NOW — the mirror's TokenMoved
     // arrives after, and nothing else clears it.) Clear the preview
     // HERE too: hover_preview only recomputes when the hovered cell
     // *changes*, so after a commit the old path quads sat on the
     // board until the cursor moved to a new cell.
-    selection.token = None;
-    selection.turn_start = None;
+    focus.token = None;
+    focus.turn_start = None;
     preview.path.clear();
     preview.cost_ft = 0;
     flag.0 = true;
@@ -840,7 +848,7 @@ mod tests {
 pub fn undo_and_pull(
     mode: Res<InputMode>,
     keys: Res<ButtonInput<KeyCode>>,
-    selection: Res<Selection>,
+    focus: Res<Focus>,
     tokens: Query<(&crate::mirror::TokenView, &Transform)>,
     session: Res<LocalSession>,
     cams: Res<crate::chrome::TableCameras>,
@@ -873,7 +881,7 @@ pub fn undo_and_pull(
     }
     if keys.just_pressed(KeyCode::KeyC) {
         // Pull, by window focus:
-        // - DM window: center the DM view on the selection (if
+        // - DM window: center the DM view on the focus (if
         //   any), record that as the scene's focus anchor, and
         //   broadcast it to the players.
         // - Player window (or solo, DM camera gone): snap the
@@ -881,7 +889,7 @@ pub fn undo_and_pull(
         let player_focused = player_windows.single().is_ok_and(|w| w.focused);
         let dm_alive = live.get(cams.dm).is_ok();
         if !player_focused && dm_alive {
-            if let Some(sel) = selection.token {
+            if let Some(sel) = focus.token {
                 if let Some((_, t)) = tokens.iter().find(|(v, _)| v.id == sel) {
                     dm.center = Vec2::new(t.translation.x, t.translation.y);
                 }
@@ -901,14 +909,14 @@ pub fn undo_and_pull(
 pub fn light_key(
     mode: Res<InputMode>,
     keys: Res<ButtonInput<KeyCode>>,
-    selection: Res<Selection>,
+    focus: Res<Focus>,
     tokens: Query<&crate::mirror::TokenView>,
     session: Res<LocalSession>,
 ) {
     if *mode != InputMode::Table || !keys.just_pressed(KeyCode::KeyL) {
         return;
     }
-    let Some(token) = selection.token else { return };
+    let Some(token) = focus.token else { return };
     // The cycle order is client-side (a display preference); the
     // actor stores whatever radii arrive, clamped. The current
     // radii come from the mirror (the client's view of the token).

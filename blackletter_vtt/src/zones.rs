@@ -86,11 +86,14 @@ pub struct ZoneState {
     pub spell_slug: String,
 }
 
-/// The distance finder state (lives on `ZoneState`).
+/// The distance finder state (lives on `ZoneState`). The token it
+/// centers on is NOT stored here: the finder follows the unified
+/// `Focus` marker, so focusing another token moves the zone with it
+/// (the old `finder.token` copy is what let the ring and the zone
+/// split across two tokens).
 #[derive(Debug, Default)]
 pub struct DistanceFinder {
     pub open: bool,
-    pub token: Option<blackletter_protocol::ids::TokenId>,
     /// Current radius in feet (written by `draw_distance_finder`,
     /// read by the pill).
     pub radius_ft: u32,
@@ -162,22 +165,19 @@ impl ZoneState {
 pub fn zone_keys(
     mode: Res<InputMode>,
     mut zones: ResMut<ZoneState>,
-    selection: Res<crate::input::Selection>,
+    focus: Res<crate::input::Focus>,
     keys: Res<ButtonInput<KeyCode>>,
 ) {
     if *mode != InputMode::Table {
         return;
     }
     if keys.just_pressed(KeyCode::KeyZ) {
-        if let Some(tok) = selection.token {
-            // Distance finder toggle: z opens it on the selected
-            // token, z again closes it.
-            if zones.finder.token == Some(tok) && zones.finder.open {
-                zones.finder.open = false;
-            } else {
-                zones.finder.open = true;
-                zones.finder.token = Some(tok);
-            }
+        if focus.token.is_some() {
+            // Distance finder toggle: z opens it on the focused
+            // token, z again closes it. The finder has no token of
+            // its own: it follows `Focus`, so focusing another
+            // token moves the zone (and its cone) along.
+            zones.finder.open = !zones.finder.open;
         } else {
             zones.brush = match zones.brush {
                 ZoneBrush::Off => ZoneBrush::Circle,
@@ -239,33 +239,38 @@ pub fn zone_wheel_resize(
 #[derive(Component)]
 pub struct ZoneGhost;
 
-/// Draw the distance finder: a circle centered on the selected
-/// token with its edge at the cursor (world-space radius, so it
-/// reads true at any zoom), rendered through the zone SDF shader in
-/// the Control role (arcane perimeter: a measurement reads as
-/// geometry, not a placement). Rebuilt only when the token, cursor
-/// cell, or rounded radius changes — the same event-driven
-/// discipline as the zone ghost.
+/// Draw the distance finder: a circle centered on the FOCUSED token
+/// with its edge at the cursor (world-space radius, so it reads
+/// true at any zoom), rendered through the zone SDF shader in the
+/// Control role (arcane perimeter: a measurement reads as geometry,
+/// not a placement). The finder follows the unified `Focus` marker:
+/// focusing another token moves the circle (and its cone) with it.
+/// Rebuilt only when focus, cursor cell, or rounded radius changes —
+/// the same event-driven discipline as the zone ghost.
 pub fn draw_distance_finder(
     mode: Res<InputMode>,
     mut zones: ResMut<ZoneState>,
+    focus: Res<crate::input::Focus>,
     preview: Res<MovePreview>,
     tokens: Query<(&crate::mirror::TokenView, &Transform)>,
     theme: Res<crate::theme::ActiveTheme>,
-    mut last: Local<Option<(Option<Pos>, u32)>>,
+    mut last: Local<Option<(Pos, u32, Option<Pos>)>>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<crate::zone_render::ZoneMaterial>>,
     rings: Query<Entity, With<DistanceFinderRing>>,
 ) {
-    let active = *mode == InputMode::Table && zones.finder.open && zones.finder.token.is_some();
-    let finder_token = active.then(|| zones.finder.token).flatten();
-    let token_pos = finder_token.and_then(|tok| {
-        tokens
-            .iter()
-            .find(|(v, _)| v.id == tok)
-            .map(|(_, t)| t.translation.xy())
-    });
+    let active = *mode == InputMode::Table && zones.finder.open && focus.token.is_some();
+    let token_pos = if active {
+        focus.token.and_then(|tok| {
+            tokens
+                .iter()
+                .find(|(v, _)| v.id == tok)
+                .map(|(_, t)| t.translation.xy())
+        })
+    } else {
+        None
+    };
     let (Some(cursor_cell), Some(token_pos)) = (preview.hover.filter(|_| active), token_pos) else {
         if last.is_some() {
             *last = None;
@@ -283,11 +288,21 @@ pub fn draw_distance_finder(
     let radius_px = (cursor - token_pos).length().max(CELL_PX * 0.5);
     let radius_ft = (radius_px / CELL_PX * 5.0).round() as u32;
     // Change key: the cursor cell AND the rounded radius (a radius
-    // change inside one cell still redraws the edge).
-    if last.as_ref() == Some(&(Some(cursor_cell), radius_ft)) {
+    // change inside one cell still redraws the edge). Focus changes
+    // move the center: the focused token's cell rides the key too,
+    // so re-focusing another token redraws the ring there even when
+    // the cursor never moved.
+    let focus_cell = focus.token.and_then(|tok| {
+        tokens
+            .iter()
+            .find(|(v, _)| v.id == tok)
+            .map(|(_, t)| crate::mirror::world_to_cell(t.translation))
+    });
+    let key = (cursor_cell, radius_ft, focus_cell);
+    if last.as_ref() == Some(&key) {
         return;
     }
-    *last = Some((Some(cursor_cell), radius_ft));
+    *last = Some(key);
     zones.finder.radius_ft = radius_ft;
     for e in rings.iter() {
         commands.entity(e).despawn();
@@ -394,7 +409,7 @@ pub fn draw_zone_ghost(
 /// click was consumed.
 pub fn try_place_zone(
     zones: &ZoneState,
-    selection: &crate::input::Selection,
+    focus: &crate::input::Focus,
     cell: Pos,
     session: &LocalSession,
     table: &LocalTable,
@@ -414,7 +429,7 @@ pub fn try_place_zone(
                 zone: ZoneId::new_v4(),
                 spell_index: zones.spell_slug.clone(),
                 shape,
-                caster: selection.token,
+                caster: focus.token,
             },
         },
     ));
