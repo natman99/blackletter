@@ -191,6 +191,203 @@ pub fn line_of_sight(transparent: impl Fn(Pos) -> bool, a: Pos, b: Pos) -> bool 
     }
 }
 
+/// 2014 cover verdict (DMG "Cover", p.176).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cover {
+    None,
+    /// +2 AC and Dexterity saves.
+    Half,
+    /// +5 AC and Dexterity saves.
+    ThreeQuarters,
+    /// No line of effect at all.
+    Total,
+}
+
+impl Cover {
+    /// The AC/DEX-save bonus the verdict grants (0 for None/Total —
+    /// Total means you cannot target them at all, not "+nothing").
+    #[must_use]
+    pub fn ac_bonus(self) -> i32 {
+        match self {
+            Cover::None | Cover::Total => 0,
+            Cover::Half => 2,
+            Cover::ThreeQuarters => 5,
+        }
+    }
+}
+
+/// The cover verdict plus the blocking cells the rays hit (deduped,
+/// in ray order) — the visual pass stamps its cover notch at the
+/// first one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoverVerdict {
+    pub cover: Cover,
+    pub blockers: Vec<Pos>,
+}
+
+/// Segment-vs-cell-interior test: true when the segment spends a
+/// positive length strictly inside the cell's open square. Rays that
+/// only touch a cell at a corner or run exactly along its edge do
+/// NOT count — the DMG's own corner example shows a shot grazing a
+/// wall's edge grants no cover. Corner coordinates are integers, so
+/// the f32 math is exact.
+fn crosses_interior(p0: (f32, f32), p1: (f32, f32), cell: Pos) -> bool {
+    let (lo_x, hi_x) = (cell.0 as f32, cell.0 as f32 + 1.0);
+    let (lo_y, hi_y) = (cell.1 as f32, cell.1 as f32 + 1.0);
+    let (mut tmin, mut tmax) = (0.0f32, 1.0f32);
+    for (p0c, p1c, lo, hi) in [(p0.0, p1.0, lo_x, hi_x), (p0.1, p1.1, lo_y, hi_y)] {
+        let d = p1c - p0c;
+        if d.abs() < 1e-9 {
+            // Axis-parallel: the constant coordinate must be strictly
+            // inside the slab, or the ray grazes the cell's edge.
+            if p0c <= lo || p0c >= hi {
+                return false;
+            }
+        } else {
+            let (mut t0, mut t1) = ((lo - p0c) / d, (hi - p0c) / d);
+            if t0 > t1 {
+                std::mem::swap(&mut t0, &mut t1);
+            }
+            tmin = tmin.max(t0);
+            tmax = tmax.min(t1);
+            if tmin >= tmax {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// 2014 cover between two cells (DMG "Cover": draw lines from the
+/// attacker's space corners to the target's space corners; blocking
+/// terrain along the lines grants cover). Two predicates so terrain
+/// and creatures are distinguished: an intervening CREATURE grants
+/// half cover at most ("Because you can move only halfway around
+/// your foe, your target has half cover" — the DMG never lets a
+/// body yield three-quarters or total cover).
+///
+/// Convention (documented, testable):
+/// 1. The CENTER line blocked by terrain means no line of effect —
+///    Total. This matches `line_of_sight` (also center-based), so
+///    the VTT's LoS and cover verdicts never disagree: a cell the
+///    fog already hides cannot claim "three-quarters, shootable".
+/// 2. Otherwise the four parallel corner-to-corner rays PLUS the
+///    center line (five lines) grade the degree: 0 blocked -> None,
+///    1-2 -> Half, 3-5 -> ThreeQuarters. The center line rides the
+///    grading because axis-aligned shots put all four corner rays on
+///    grid lines, where an intervening body would grade as nothing.
+///    Grazing a blocker's edge or corner is NOT blocking (the DMG's
+///    corner diagram: a shot along a wall's edge is a clean shot).
+/// 3. Creature-only blockers cap the verdict at Half.
+///
+/// Endpoints are exempt (a token in a wall cell is not its own
+/// cover). Pure geometry: the caller decides what `terrain` and
+/// `creatures` mean (walls, closed doors, out-of-bounds, token
+/// spaces other than the endpoints).
+#[must_use]
+pub fn cover_between(
+    terrain: impl Fn(Pos) -> bool,
+    creatures: impl Fn(Pos) -> bool,
+    a: Pos,
+    b: Pos,
+) -> CoverVerdict {
+    let center = (
+        (a.0 as f32 + 0.5, a.1 as f32 + 0.5),
+        (b.0 as f32 + 0.5, b.1 as f32 + 0.5),
+    );
+    // The four parallel corner pairs (non-crossing).
+    let corners = [
+        ((a.0 as f32, a.1 as f32), (b.0 as f32, b.1 as f32)),
+        (
+            (a.0 as f32 + 1.0, a.1 as f32),
+            (b.0 as f32 + 1.0, b.1 as f32),
+        ),
+        (
+            (a.0 as f32, a.1 as f32 + 1.0),
+            (b.0 as f32, b.1 as f32 + 1.0),
+        ),
+        (
+            (a.0 as f32 + 1.0, a.1 as f32 + 1.0),
+            (b.0 as f32 + 1.0, b.1 as f32 + 1.0),
+        ),
+    ];
+    // Cells the rays can touch: the bounding box of both spaces.
+    let xlo = a.0.min(b.0);
+    let xhi = a.0.max(b.0) + 1;
+    let ylo = a.1.min(b.1);
+    let yhi = a.1.max(b.1) + 1;
+
+    let mut blockers: Vec<Pos> = Vec::new();
+    let mut note = |cell: Pos| {
+        if !blockers.contains(&cell) {
+            blockers.push(cell);
+        }
+    };
+
+    // Rule 1: center line vs terrain = line of effect.
+    let mut center_creature = false;
+    for cy in ylo..yhi {
+        for cx in xlo..xhi {
+            let cell = Pos(cx, cy);
+            if cell == a || cell == b || !crosses_interior(center.0, center.1, cell) {
+                continue;
+            }
+            if terrain(cell) {
+                note(cell);
+                return CoverVerdict {
+                    cover: Cover::Total,
+                    blockers,
+                };
+            } else if creatures(cell) {
+                center_creature = true;
+                note(cell);
+            }
+        }
+    }
+
+    // Rule 2: the four parallel corner rays PLUS the center line
+    // grade the degree (five lines total). The center line rides the
+    // grading because axis-aligned shots put all four corner rays on
+    // grid lines, where an intervening body would grade as nothing —
+    // the DMG's intervening-creature rule needs the center line to
+    // see the body.
+    let mut blocked = center_creature as u32;
+    let mut terrain_involved = false;
+    for (p0, p1) in corners {
+        let mut ray_terrain = false;
+        let mut ray_creature = false;
+        for cy in ylo..yhi {
+            for cx in xlo..xhi {
+                let cell = Pos(cx, cy);
+                if cell == a || cell == b || !crosses_interior(p0, p1, cell) {
+                    continue;
+                }
+                if terrain(cell) {
+                    ray_terrain = true;
+                    note(cell);
+                } else if creatures(cell) {
+                    ray_creature = true;
+                    note(cell);
+                }
+            }
+        }
+        if ray_terrain || ray_creature {
+            blocked += 1;
+            if ray_terrain {
+                terrain_involved = true;
+            }
+        }
+    }
+    let cover = match blocked {
+        0 => Cover::None,
+        1..=2 => Cover::Half,
+        // Rule 3: bodies never yield more than half cover.
+        _ if !terrain_involved => Cover::Half,
+        _ => Cover::ThreeQuarters,
+    };
+    CoverVerdict { cover, blockers }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,6 +425,100 @@ mod tests {
         // pathfinder's no-corner-cutting policy.
         let walls = |p: Pos| !(p == Pos(1, 0) || p == Pos(0, 1));
         assert!(!line_of_sight(walls, Pos(0, 0), Pos(1, 1)));
+    }
+
+    // --- cover (DMG 2014 "Cover", corner-to-corner rays) ---
+
+    // No terrain, no creatures: everything transparent.
+    fn open(_: Pos) -> bool {
+        false
+    }
+
+    #[test]
+    fn cover_open_field_is_none() {
+        let v = cover_between(open, open, Pos(0, 0), Pos(4, 0));
+        assert_eq!(v.cover, Cover::None);
+        assert!(v.blockers.is_empty());
+    }
+
+    #[test]
+    fn cover_adjacent_no_wall_is_none() {
+        // A wall behind the attacker (outside the ray box) changes
+        // nothing.
+        let wall = |p: Pos| p == Pos(-1, 0);
+        let v = cover_between(wall, open, Pos(0, 0), Pos(1, 0));
+        assert_eq!(v.cover, Cover::None);
+    }
+
+    #[test]
+    fn cover_wall_on_the_center_line_is_total() {
+        // Attacker (0,0) fires at (3,0); a wall at (1,0) sits on the
+        // center line: no line of effect.
+        let wall = |p: Pos| p == Pos(1, 0);
+        let v = cover_between(wall, open, Pos(0, 0), Pos(3, 0));
+        assert_eq!(v.cover, Cover::Total);
+        assert_eq!(v.blockers, vec![Pos(1, 0)]);
+    }
+
+    #[test]
+    fn cover_pillar_clipping_one_ray_is_half() {
+        // Attacker (0,0), target (4,2): the five lines are the center
+        // plus four parallel corner rays. A wall at (2,2) clips only
+        // the topmost corner ray (the center line passes through the
+        // open cell (2,1) below it): one blocked line -> Half.
+        let wall = |p: Pos| p == Pos(2, 2);
+        let v = cover_between(wall, open, Pos(0, 0), Pos(4, 2));
+        assert_eq!(v.cover, Cover::Half, "a pillar clips one ray");
+        assert_eq!(v.blockers, vec![Pos(2, 2)]);
+    }
+
+    #[test]
+    fn cover_wall_edge_graze_is_not_cover() {
+        // DMG corner diagram: a shot running exactly along a wall's
+        // edge is a clean shot. Wall occupies the y=1 row; the shot
+        // down the y=0 lane runs along the wall's bottom boundary but
+        // never enters its interior.
+        let wall = |p: Pos| p.1 == 1;
+        let v = cover_between(wall, open, Pos(0, 0), Pos(4, 0));
+        assert_eq!(v.cover, Cover::None, "edge-grazing is not cover");
+    }
+
+    #[test]
+    fn cover_three_quarters_needs_terrain_on_most_rays() {
+        // Attacker (0,0), target (6,2). Walls {(3,2),(4,2)} clip the
+        // two upper corner rays; (5,1) clips the two lower ones; the
+        // center line (y = x/3 + 1/3) grazes past every wall cell
+        // without entering an interior. Four of five lines blocked ->
+        // three-quarters cover.
+        let wall = |p: Pos| p == Pos(3, 2) || p == Pos(4, 2) || p == Pos(5, 1);
+        let v = cover_between(wall, open, Pos(0, 0), Pos(6, 2));
+        assert_eq!(v.cover, Cover::ThreeQuarters);
+        assert_eq!(v.blockers.len(), 3);
+    }
+
+    #[test]
+    fn cover_creature_caps_at_half() {
+        // An intervening creature never yields more than half cover,
+        // even if it sits on every ray.
+        let creature = |p: Pos| p.0 == 2;
+        let v = cover_between(open, creature, Pos(0, 0), Pos(4, 0));
+        assert_eq!(v.cover, Cover::Half, "bodies cap at half");
+    }
+
+    #[test]
+    fn cover_endpoints_are_exempt() {
+        // A token standing in a wall cell is not its own cover.
+        let wall = |p: Pos| p == Pos(0, 0) || p == Pos(4, 0);
+        let v = cover_between(wall, open, Pos(0, 0), Pos(4, 0));
+        assert_eq!(v.cover, Cover::None);
+    }
+
+    #[test]
+    fn cover_ac_bonus_matches_the_verdict() {
+        assert_eq!(Cover::None.ac_bonus(), 0);
+        assert_eq!(Cover::Half.ac_bonus(), 2);
+        assert_eq!(Cover::ThreeQuarters.ac_bonus(), 5);
+        assert_eq!(Cover::Total.ac_bonus(), 0, "Total is no LoE, not +0");
     }
 
     #[test]
