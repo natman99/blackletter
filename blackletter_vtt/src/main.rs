@@ -33,6 +33,7 @@ mod rolls;
 mod session;
 mod theme;
 mod viewas;
+mod zone_badges;
 mod zone_render;
 mod zones;
 
@@ -85,6 +86,7 @@ fn main() {
         .add_plugins(draft::DraftPlugin)
         .add_plugins(mirror::MirrorPlugin)
         .add_plugins(zones::ZonePlugin)
+        .add_plugins(zone_badges::ZoneBadgesPlugin)
         .add_plugins(rolls::RollsPlugin { corpus })
         .add_plugins(log::LogPlugin)
         .add_plugins(viewas::ViewAsPlugin)

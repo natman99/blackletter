@@ -75,6 +75,9 @@ pub mod z {
     pub const SIGHTLINES: f32 = 1.2;
     /// Pings and attention rings (top of the map stack).
     pub const PINGS: f32 = 1.5;
+    /// Zone badges (the clickable tag chips; above pings so a badge
+    /// stays clickable over an attention ring).
+    pub const ZONE_BADGES: f32 = 1.8;
     /// The fog veil quads (see module docs: the standing exception).
     pub const FOG_VEIL: f32 = 500.0;
     /// UI chrome (rails, pills, banners).

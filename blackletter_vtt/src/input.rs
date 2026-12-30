@@ -378,6 +378,9 @@ pub fn click_actions(
     inspector: Res<crate::chrome::InspectorOpen>,
     mut zones: ResMut<crate::zones::ZoneState>,
     log_open: Res<crate::log::LogOpen>,
+    badges: Query<&crate::zone_badges::ZoneBadge>,
+    mut zone_focus: ResMut<crate::zone_badges::ZoneFocus>,
+    mut badges_dirty: ResMut<crate::zone_badges::BadgesDirty>,
 ) {
     if *mode != InputMode::Table {
         return;
@@ -415,6 +418,54 @@ pub fn click_actions(
         return;
     }
     let cell = window_px_to_cell(cursor.x, cursor.y, size.x, size.y, cam.center, cam.zoom);
+    // Zone badges are map-space chrome: a click on a badge belongs
+    // to the badge, before any token/ground semantics (the same
+    // band-guard philosophy one level up). Geometric hit test, on
+    // press — the picking backend fires on release, the double-fire
+    // trap the token clicks already documented.
+    let world_px = crate::zone_badges::window_px_to_world(
+        cursor.x, cursor.y, size.x, size.y, cam.center, cam.zoom,
+    );
+    if let Some((zone, remove)) = crate::zone_badges::badge_hit(&badges, world_px) {
+        if right {
+            // Right-click on a badge clears the zone selection
+            // (the escape ladder's map-space rung).
+            if zone_focus.0 == Some(zone) {
+                zone_focus.0 = None;
+                badges_dirty.0 = true;
+            }
+            return;
+        }
+        if remove {
+            // The `x` chip: end the zone (the actor's EndZone; the
+            // mirror despawns quad + badge on the ZoneEnded body).
+            session.send(crate::session::SessionIn::Command(
+                session.dm_session,
+                ClientCommand {
+                    op_id: blackletter_protocol::ids::OpId::new_v4(),
+                    expected_build_revision: None,
+                    expected_combat_revision: None,
+                    tx_id: None,
+                    payload: CommandPayload::EndZone { zone },
+                },
+            ));
+            return;
+        }
+        // The label chip: select (clicking the selected badge again
+        // deselects — the token idiom).
+        zone_focus.0 = if zone_focus.0 == Some(zone) {
+            None
+        } else {
+            Some(zone)
+        };
+        badges_dirty.0 = true;
+        return;
+    }
+    // A click anywhere else on the table clears the zone selection
+    // (single-selection semantics: focus follows the click).
+    if zone_focus.0.take().is_some() {
+        badges_dirty.0 = true;
+    }
     // Right button: on a token, select it. On empty ground, clear
     // the focus and its path preview (escape hatch; Draft
     // mode's right-click commit lives in the draft system, and

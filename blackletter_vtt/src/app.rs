@@ -254,6 +254,12 @@ impl Plugin for FramePipelinePlugin {
                     crate::grade::grade_toggle.run_if(crate::input::dm_owns_keyboard),
                     crate::theme::theme_cycle.run_if(crate::input::dm_owns_keyboard),
                     crate::zone_render::zone_theme_sync,
+                    // Zone badges: this block runs after the block
+                    // holding apply_outcomes (the outer chain), and
+                    // sits after theme_cycle within the block, so
+                    // the mirror's zone-set changes and the theme
+                    // swap both land before the rebuild reads them.
+                    crate::zone_badges::sync_zone_badges,
                     crate::chrome::retheme_chrome,
                     crate::chrome::sync_tray,
                     crate::chrome::inspector_key.run_if(crate::input::dm_owns_keyboard),

@@ -236,6 +236,7 @@ pub fn cheat_sheet() -> &'static [(&'static str, &'static [&'static str])] {
                 "z zone brush \u{b7} z w/ token distance finder",
                 "wheel size zone \u{b7} [ ] snap SRD size",
                 "q end zone \u{b7} p ping",
+                "click zone badge select \u{b7} del or \u{d7} remove",
                 "n next round",
                 "r roll d20",
                 "m view-as preview \u{b7} h set decoy",

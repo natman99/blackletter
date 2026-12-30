@@ -382,6 +382,8 @@ pub fn apply_outcomes(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
     mut log: ResMut<crate::log::TableLog>,
+    mut badges: ResMut<crate::zone_badges::BadgesDirty>,
+    mut zone_focus: ResMut<crate::zone_badges::ZoneFocus>,
 ) {
     // Log name/label snapshots: built once per frame from the
     // mirror's own state (the applier's queries are mutable, so
@@ -538,6 +540,7 @@ pub fn apply_outcomes(
                     zones.zones.retain(|z| z.id != view.id);
                     let index = zones.zones.len();
                     zones.zones.push(view.clone());
+                    badges.0 = true;
                     crate::zone_render::spawn_zone(
                         &mut commands,
                         &mut meshes,
@@ -549,6 +552,10 @@ pub fn apply_outcomes(
                 }
                 blackletter_protocol::messages::MessageBody::ZoneEnded { zone } => {
                     zones.zones.retain(|z| z.id != zone);
+                    if zone_focus.0 == Some(zone) {
+                        zone_focus.0 = None;
+                    }
+                    badges.0 = true;
                     for (e, view) in zone_views.iter() {
                         if view.id == zone {
                             commands.entity(e).despawn();
@@ -571,6 +578,7 @@ pub fn apply_outcomes(
                     let index = zones.zones.iter().position(|z| z.id == zone);
                     if let Some(i) = index {
                         zones.zones[i].shape = shape;
+                        badges.0 = true;
                         let view = zones.zones[i].clone();
                         crate::zone_render::spawn_zone(
                             &mut commands,
@@ -613,6 +621,7 @@ pub fn apply_outcomes(
                     // free). The badge/sidebar re-read on change.
                     if let Some(v) = zones.zones.iter_mut().find(|v| v.id == zone) {
                         v.caster = caster;
+                        badges.0 = true;
                     }
                 }
                 blackletter_protocol::messages::MessageBody::ConcentrationBroken {
@@ -620,7 +629,11 @@ pub fn apply_outcomes(
                     zones: gone,
                 } => {
                     zones.prompts.retain(|p| p.caster != caster);
+                    badges.0 = true;
                     for z in gone {
+                        if zone_focus.0 == Some(z) {
+                            zone_focus.0 = None;
+                        }
                         zones.zones.retain(|v| v.id != z);
                         for (e, view) in zone_views.iter() {
                             if view.id == z {
@@ -630,7 +643,11 @@ pub fn apply_outcomes(
                     }
                 }
                 blackletter_protocol::messages::MessageBody::RoundAdvanced { expired, .. } => {
+                    badges.0 = true;
                     for z in expired {
+                        if zone_focus.0 == Some(z) {
+                            zone_focus.0 = None;
+                        }
                         zones.zones.retain(|v| v.id != z);
                         for (e, view) in zone_views.iter() {
                             if view.id == z {
