@@ -518,6 +518,7 @@ pub fn apply_outcomes(
                     label,
                     shape,
                     tags,
+                    caster,
                     ..
                 } => {
                     // Mirror-side: the actor already resolved tags
@@ -532,6 +533,7 @@ pub fn apply_outcomes(
                         role: crate::zone_render::role_for_tags(&tags),
                         label,
                         hidden: tags.iter().any(|t| t == "hidden"),
+                        caster,
                     };
                     zones.zones.retain(|z| z.id != view.id);
                     let index = zones.zones.len();
@@ -583,6 +585,35 @@ pub fn apply_outcomes(
                 blackletter_protocol::messages::MessageBody::ConcentrationPrompt { caster, dc } => {
                     zones.prompts.retain(|p| p.caster != caster);
                     zones.prompts.push(ConcPrompt { caster, dc });
+                }
+                blackletter_protocol::messages::MessageBody::ConcentrationSet {
+                    token,
+                    concentrating,
+                } => {
+                    // The holder flag is the actor's truth (a tether
+                    // set it, a drop/teardown cleared it): the rail's
+                    // status pill follows through conditions.
+                    for (_, mut view, _) in q.iter_mut() {
+                        if view.id == token {
+                            if concentrating {
+                                if !view.conditions.iter().any(|c| c == "concentrating") {
+                                    view.conditions.push("concentrating".into());
+                                }
+                            } else {
+                                view.conditions.retain(|c| c != "concentrating");
+                            }
+                            break;
+                        }
+                    }
+                }
+                blackletter_protocol::messages::MessageBody::ZoneLinked { zone, caster } => {
+                    // The tether changed (LinkZone, or undo's restore
+                    // diff correcting it): the view data follows; the
+                    // quad itself is untouched (a tether is geometry-
+                    // free). The badge/sidebar re-read on change.
+                    if let Some(v) = zones.zones.iter_mut().find(|v| v.id == zone) {
+                        v.caster = caster;
+                    }
                 }
                 blackletter_protocol::messages::MessageBody::ConcentrationBroken {
                     caster,
@@ -689,9 +720,14 @@ pub struct ZoneViewData {
     /// Corpus-resolved name for the zone label chip + the readout
     /// pill's zone line (the chip itself lands with the label
     /// rendering pass; kept here so hit-testing has the full view).
-    #[allow(dead_code)]
     pub label: String,
     pub hidden: bool,
+    /// The caster whose concentration this zone rides (`None` =
+    /// untethered). Drives the tether hairline and the effects
+    /// sidebar's owner line; the actor is the authority (ZonePlaced
+    /// carries it, ZoneLinked corrects it, undo's restore diff
+    /// re-emits it).
+    pub caster: Option<blackletter_protocol::ids::TokenId>,
 }
 
 impl ZoneMirror {

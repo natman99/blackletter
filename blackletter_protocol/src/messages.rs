@@ -101,6 +101,12 @@ pub enum MessageBody {
         /// Zone tags the viewer may see (a Hidden zone is invisible
         /// to players until detected — the row simply isn't sent).
         tags: Vec<String>,
+        /// The caster whose concentration this zone rides, when it
+        /// rides one (the tether the mirror renders and the effects
+        /// sidebar names). `serde(default)`: WAL rows predating the
+        /// field replay as untethered.
+        #[serde(default)]
+        caster: Option<TokenId>,
     },
     ZoneEnded {
         zone: ZoneId,
@@ -137,6 +143,24 @@ pub enum MessageBody {
     ConcentrationBroken {
         caster: TokenId,
         zones: Vec<ZoneId>,
+    },
+    /// A zone's tether changed (LinkZone): the zone now rides
+    /// `caster`'s concentration. `None` caster = the tether was
+    /// removed (the zone stands alone again). The mirror keeps the
+    /// pair so tether rendering and the effects sidebar can name the
+    /// caster; undo's restore diff re-emits it (or ZoneEnded) so the
+    /// client converges without a re-seed.
+    ZoneLinked {
+        zone: ZoneId,
+        caster: Option<TokenId>,
+    },
+    /// A token's concentration-holder flag changed (a tether made or
+    /// dropped it): the rail's status pill and the inspector follow.
+    /// The flag is the actor's truth (2014 concentration is
+    /// exclusive); clients never set it directly.
+    ConcentrationSet {
+        token: TokenId,
+        concentrating: bool,
     },
     /// The round advanced; `expired` zones hit their duration cap
     /// and tore down with it.

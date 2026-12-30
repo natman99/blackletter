@@ -133,6 +133,21 @@ pub enum CommandPayload {
     EndZone {
         zone: ZoneId,
     },
+    /// Tether an existing zone to a token as a concentration effect
+    /// (the drag-a-zone-badge-onto-a-token path; also the seam a
+    /// future cast-from-sheet flow uses: cast resolves to PlaceZone
+    /// with `caster`, this is the retro-fit for zones placed without
+    /// one). The actor's semantics (2014 concentration is exclusive):
+    /// if the token already holds a concentration, it is DROPPED
+    /// first — every zone linked to the old anchor tears down and a
+    /// `ConcentrationBroken` body logs it — then the token becomes a
+    /// concentration holder and the zone joins a fresh anchor. If the
+    /// zone was tethered to a different token, that token loses the
+    /// tether (and the holder flag, if it held nothing else).
+    LinkZone {
+        zone: ZoneId,
+        caster: crate::ids::TokenId,
+    },
     /// Advance the encounter's round counter (the DM ends a round):
     /// every timed zone ages one round, and zones whose cap hits
     /// zero expire. 2014 combat time — rounds are what durations

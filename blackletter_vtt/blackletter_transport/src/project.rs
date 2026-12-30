@@ -256,9 +256,12 @@ pub fn project(
         // re-center included (a moving hidden zone's updates would
         // leak its caster's position to viewers who never saw the
         // zone at all).
+        // A tether on a hidden zone leaks the zone's existence (and
+        // its caster), so it rides the same filter.
         MessageBody::ZonePlaced { zone, .. }
         | MessageBody::ZoneEnded { zone }
-        | MessageBody::ZoneUpdated { zone, .. } => {
+        | MessageBody::ZoneUpdated { zone, .. }
+        | MessageBody::ZoneLinked { zone, .. } => {
             if viewer != Viewer::Dm && hidden.contains(zone) {
                 return Vec::new();
             }

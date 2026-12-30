@@ -226,6 +226,90 @@ fn zone_row(
     }
 }
 
+/// Tether a zone to a token as a concentration effect (LinkZone).
+/// Shared by the live arm and WAL replay so the paths cannot drift
+/// (same discipline as `center_aura_on_caster`). 2014 concentration
+/// is exclusive: the caster drops whatever they were holding first
+/// (its zones tear down), the zone unhooks from any previous anchor
+/// (that caster loses the holder flag when nothing else hangs on
+/// it), then a fresh anchor binds zone to caster and the caster
+/// becomes a holder. Returns the tokens whose `concentrating` flag
+/// changed, as (token, new_flag) — the live arm turns these into
+/// `ConcentrationSet` bodies; replay only needs the state.
+/// Assumes the zone and the caster exist in `enc` (the live arm
+/// rejects otherwise; replay skips missing subjects).
+fn apply_link(
+    enc: &mut blackletter_table::state::Encounter,
+    zone: blackletter_protocol::ids::ZoneId,
+    caster: blackletter_protocol::ids::TokenId,
+) -> (
+    Vec<(blackletter_protocol::ids::TokenId, bool)>,
+    Vec<blackletter_protocol::ids::ZoneId>,
+) {
+    use blackletter_table::zones::LinkAnchor;
+    let mut flags = Vec::new();
+    // The zone's current anchor caster, if tethered at all.
+    let old_caster = enc.zone(zone).and_then(|z| z.link).and_then(|lk| {
+        enc.links
+            .iter()
+            .find(|l| l.id == lk)
+            .and_then(|l| match &l.anchor {
+                LinkAnchor::Concentration { caster: c } => Some(*c),
+                _ => None,
+            })
+    });
+    if old_caster == Some(caster) {
+        // Already tethered to this token: idempotent no-op.
+        return (flags, Vec::new());
+    }
+    // 1. The new caster drops their old concentration (torn-down
+    // zones come back for the log row).
+    let broken = if enc.token(caster).is_some_and(|t| t.concentrating) {
+        enc.break_concentration(caster)
+    } else {
+        Vec::new()
+    };
+    // 2. Unhook the zone from its old anchor; an anchor left holding
+    // nothing releases its caster's flag.
+    if let Some(lk) = enc.zone(zone).and_then(|z| z.link) {
+        enc.links.retain(|l| l.id != lk);
+        if let Some(z) = enc.zone_mut(zone) {
+            z.link = None;
+        }
+        if let Some(old) = old_caster {
+            let still = enc
+                .links
+                .iter()
+                .any(|l| matches!(&l.anchor, LinkAnchor::Concentration { caster: c } if *c == old));
+            if !still
+                && let Some(t) = enc.token_mut(old)
+                && t.concentrating
+            {
+                t.concentrating = false;
+                flags.push((old, false));
+            }
+        }
+    }
+    // 3. Fresh anchor + holder flag.
+    let id = blackletter_protocol::ids::EffectLinkId::new_v4();
+    enc.links.push(blackletter_table::zones::EffectLink {
+        id,
+        anchor: LinkAnchor::Concentration { caster },
+        zones: vec![zone],
+        statuses: vec![],
+    });
+    if let Some(z) = enc.zone_mut(zone) {
+        z.link = Some(id);
+    }
+    if let Some(t) = enc.token_mut(caster)
+        && !t.concentrating
+    {
+        t.concentrating = true;
+        flags.push((caster, true));
+    }
+    (flags, broken)
+}
+
 /// One undoable unit: the pre-mutation state of everything a single
 /// command could touch. `tokens` covers the token-subject path;
 /// `encounter` covers the spatial slice (zones, links, round) for
@@ -281,6 +365,7 @@ fn is_undoable(payload: &CommandPayload) -> bool {
             | CommandPayload::SetDecoy { .. }
             | CommandPayload::PlaceZone { .. }
             | CommandPayload::EndZone { .. }
+            | CommandPayload::LinkZone { .. }
             | CommandPayload::EncounterTurn { .. }
             | CommandPayload::ResolveReaction { .. }
     )
@@ -439,6 +524,11 @@ impl TableActor {
             }
             CommandPayload::PlaceZone { encounter, .. } => (Some(*encounter), None),
             CommandPayload::EndZone { zone } => (self.find_zone_encounter(*zone), None),
+            // LinkZone touches TWO tokens (the new caster's flag, the
+            // old caster's release) plus the spatial slice: the
+            // encounter resolves through the zone, and
+            // capture_undoable snapshots both casters explicitly.
+            CommandPayload::LinkZone { zone, .. } => (self.find_zone_encounter(*zone), None),
             CommandPayload::EncounterTurn { encounter } => (Some(*encounter), None),
             // Undo/Redo/Ping are table-wide: resolve to any encounter
             // is wrong; they bypass the token-subject path. The
@@ -1212,6 +1302,10 @@ impl TableActor {
                         label,
                         shape,
                         tags: tag_names,
+                        // The tether rides the body: the mirror's
+                        // tether map and the effects sidebar name the
+                        // caster without a second round-trip.
+                        caster: link.and_then(|_| *caster),
                     },
                 ]
             }
@@ -1228,6 +1322,45 @@ impl TableActor {
                     enc.links.retain(|l| l.id != lk);
                 }
                 vec![applied_ack(cmd), MessageBody::ZoneEnded { zone: z.id }]
+            }
+            CommandPayload::LinkZone { zone, caster } => {
+                // Subjects are validated here (a forged zone/token
+                // pair would strand the teardown anchor); the
+                // semantics live in apply_link, shared with replay.
+                if enc.zone(*zone).is_none() {
+                    return Outcome::Rejected {
+                        kind: RejectKind::UnknownId,
+                        reason: format!("no zone {zone} on the table"),
+                    };
+                }
+                if enc.token(*caster).is_none() {
+                    return Outcome::Rejected {
+                        kind: RejectKind::UnknownId,
+                        reason: format!("no token {caster} in this encounter"),
+                    };
+                }
+                let (flags, broken) = apply_link(enc, *zone, *caster);
+                let mut bodies = Vec::new();
+                if !broken.is_empty() {
+                    // The dropped concentration, logged by name count
+                    // (the same row a failed CON save produces).
+                    bodies.push(MessageBody::ConcentrationBroken {
+                        caster: *caster,
+                        zones: broken,
+                    });
+                }
+                for (token, concentrating) in flags {
+                    bodies.push(MessageBody::ConcentrationSet {
+                        token,
+                        concentrating,
+                    });
+                }
+                bodies.push(MessageBody::ZoneLinked {
+                    zone: *zone,
+                    caster: Some(*caster),
+                });
+                bodies.push(applied_ack(cmd));
+                bodies
             }
             CommandPayload::EncounterTurn { .. } => {
                 // Anchors before the tick: casters whose every linked
@@ -1322,6 +1455,11 @@ impl TableActor {
             CommandPayload::PlaceZone { encounter: enc, .. }
             | CommandPayload::EncounterTurn { encounter: enc } => Some(*enc),
             CommandPayload::EndZone { zone } => self.find_zone_encounter(*zone),
+            // LinkZone resolves its encounter through the zone (the
+            // tether mutates the spatial slice); BOTH casters' token
+            // snapshots are added below (the new caster's set, the
+            // old caster's release).
+            CommandPayload::LinkZone { zone, .. } => self.find_zone_encounter(*zone),
             // The slot spend is the undoable part (the forced reroll
             // card is an audit artifact: the log keeps both rolls,
             // and undoing a reaction restores the slot without
@@ -1344,6 +1482,31 @@ impl TableActor {
                 && let Some(t) = e.token(*token)
             {
                 tokens.push((*token, t.snapshot()));
+            }
+            // LinkZone flips two tokens' concentration flags: the
+            // new caster (set) and the zone's current anchor caster
+            // (released). Snapshot both before the mutation.
+            if let CommandPayload::LinkZone { zone, caster } = &cmd.payload {
+                if let Some(t) = e.token(*caster) {
+                    tokens.push((*caster, t.snapshot()));
+                }
+                let old = e.zone(*zone).and_then(|z| z.link).and_then(|lk| {
+                    e.links
+                        .iter()
+                        .find(|l| l.id == lk)
+                        .and_then(|l| match &l.anchor {
+                            blackletter_table::zones::LinkAnchor::Concentration { caster: c } => {
+                                Some(*c)
+                            }
+                            _ => None,
+                        })
+                });
+                if let Some(old) = old
+                    && old != *caster
+                    && let Some(t) = e.token(old)
+                {
+                    tokens.push((old, t.snapshot()));
+                }
             }
         }
         UndoGroup {
@@ -1423,26 +1586,51 @@ impl TableActor {
     fn restore_bodies(&self, group: &UndoGroup) -> Vec<MessageBody> {
         let mut bodies = Vec::new();
         for (id, snap) in &group.tokens {
-            let current = self
-                .world
-                .encounters
-                .values()
-                .find_map(|e| e.token(*id))
-                .map(|t| (t.pos.0, t.pos.1));
-            if let Some(from) = current
-                && from != snap.pos
-            {
-                bodies.push(MessageBody::TokenMoved {
-                    token: *id,
-                    from,
-                    to: snap.pos,
-                });
+            let found = self.world.encounters.values().find_map(|e| e.token(*id));
+            if let Some(t) = found {
+                let from = (t.pos.0, t.pos.1);
+                if from != snap.pos {
+                    bodies.push(MessageBody::TokenMoved {
+                        token: *id,
+                        from,
+                        to: snap.pos,
+                    });
+                }
+                // The concentration flag rode the snapshot (LinkZone
+                // flips it on two tokens): the rail's pill follows
+                // the restore.
+                if t.concentrating != snap.concentrating {
+                    bodies.push(MessageBody::ConcentrationSet {
+                        token: *id,
+                        concentrating: snap.concentrating,
+                    });
+                }
             }
         }
         if let Some((enc_id, snap)) = &group.encounter {
             let Some(enc) = self.world.encounters.get(enc_id) else {
                 return bodies;
             };
+            // The snapshot's tether for a zone (its link row's
+            // concentration caster), shared by the ZonePlaced and
+            // ZoneLinked diffs below.
+            let snap_caster =
+                |zid| {
+                    snap.zones
+                        .iter()
+                        .find(|z| z.id == zid)
+                        .and_then(|z| z.link)
+                        .and_then(|lk| {
+                            snap.links.iter().find(|l| l.id == lk).and_then(|l| {
+                                match &l.anchor {
+                                blackletter_protocol::commands::LinkAnchorSnapshot::Concentration {
+                                    caster,
+                                } => Some(*caster),
+                                _ => None,
+                            }
+                            })
+                        })
+                };
             // Zones the restore brings back (undo of EndZone / of a
             // teardown cascade): in the snapshot, not on the table.
             for z in &snap.zones {
@@ -1453,6 +1641,7 @@ impl TableActor {
                         label: z.label.clone(),
                         shape: z.shape.clone(),
                         tags: z.tags.clone(),
+                        caster: snap_caster(z.id),
                     });
                 }
             }
@@ -1474,6 +1663,34 @@ impl TableActor {
                     bodies.push(MessageBody::ZoneUpdated {
                         zone: z.id,
                         shape: z.shape.clone(),
+                    });
+                }
+            }
+            // Tethers that differ (undo of a LinkZone): the mirror's
+            // tether map must converge, so emit ZoneLinked with the
+            // snapshot's caster. Zones coming back / going away
+            // already carry their tether through ZonePlaced (the
+            // mirror re-reads the link from the snapshot row) or
+            // despawn via ZoneEnded — only surviving zones need the
+            // explicit correction.
+            let cur_caster = |zid| {
+                enc.zone(zid).and_then(|z| z.link).and_then(|lk| {
+                    enc.links
+                        .iter()
+                        .find(|l| l.id == lk)
+                        .and_then(|l| match &l.anchor {
+                            blackletter_table::zones::LinkAnchor::Concentration { caster: c } => {
+                                Some(*c)
+                            }
+                            _ => None,
+                        })
+                })
+            };
+            for z in &snap.zones {
+                if enc.zone(z.id).is_some() && snap_caster(z.id) != cur_caster(z.id) {
+                    bodies.push(MessageBody::ZoneLinked {
+                        zone: z.id,
+                        caster: snap_caster(z.id),
                     });
                 }
             }
@@ -1654,6 +1871,19 @@ impl TableActor {
                             if let Some(lk) = z.link {
                                 enc.links.retain(|l| l.id != lk);
                             }
+                            applied += 1;
+                            break;
+                        }
+                    }
+                }
+                CommandPayload::LinkZone { zone, caster } => {
+                    // Same helper as the live arm (paths cannot
+                    // drift). Subjects missing (a token removed
+                    // between crash and replay): skip, like the
+                    // other zone arms.
+                    for enc in self.world.encounters.values_mut() {
+                        if enc.zone(*zone).is_some() && enc.token(*caster).is_some() {
+                            apply_link(enc, *zone, *caster);
                             applied += 1;
                             break;
                         }
@@ -2856,6 +3086,246 @@ mod tests {
         );
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&corpus_dir).ok();
+    }
+
+    /// LinkZone: the tether-as-concentration flow (user 2026-12-31).
+    /// Covers: fresh tether (holder flag + ZoneLinked body), moving
+    /// a tether between tokens (old holder released), 2014
+    /// exclusivity (a new tether drops the caster's old
+    /// concentration and tears down its zones, logged), undo
+    /// (restore diff re-tethers and re-places the torn-down zone),
+    /// and WAL replay parity.
+    #[test]
+    fn link_zone_tethers_as_concentration_with_drop_undo_and_replay() {
+        let (mut a, dir) = actor("link");
+        let (enc, caster) = seed_token(&mut a);
+        // A second token in the SAME encounter (the rival holder).
+        let rival = {
+            let t = Token {
+                id: TokenId::new_v4(),
+                encounter: enc,
+                label: "R".into(),
+                pos: blackletter_table::grid::Pos(1, 1),
+                faction: blackletter_table::state::Faction::Party,
+                hp_current: 10,
+                hp_max: 10,
+                temp_hp: 0,
+                decoy_hp: None,
+                slots: vec![],
+                conditions: vec![],
+                concentrating: false,
+                exhaustion: 0,
+                death_saves: (0, 0),
+                light: None,
+                combat_revision: 0,
+                sheet: None,
+            };
+            let id = t.id;
+            a.world.encounters.get_mut(&enc).unwrap().tokens.push(t);
+            id
+        };
+        let session = blackletter_protocol::ids::SessionId::new_v4();
+        let zone = blackletter_protocol::ids::ZoneId::new_v4();
+        let place = ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            tx_id: None,
+            payload: CommandPayload::PlaceZone {
+                encounter: enc,
+                zone,
+                spell_index: "wall-of-force".into(),
+                shape: blackletter_protocol::commands::ZoneShape::Circle {
+                    center: (2, 2),
+                    radius_ft: 20,
+                },
+                caster: None,
+            },
+        };
+        assert!(matches!(a.handle(session, &place), Outcome::Applied { .. }));
+
+        let link = |zone, caster| ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            tx_id: None,
+            payload: CommandPayload::LinkZone { zone, caster },
+        };
+
+        // 1. Fresh tether: the zone gets an anchor, the token
+        // becomes a holder, and the bodies name both.
+        let bodies = match a.handle(session, &link(zone, caster)) {
+            Outcome::Applied { bodies, .. } => bodies.clone(),
+            other => panic!("expected applied, got {other:?}"),
+        };
+        assert!(bodies.iter().any(|b| matches!(
+            b,
+            MessageBody::ConcentrationSet { token, concentrating: true } if *token == caster
+        )));
+        assert!(bodies.iter().any(|b| matches!(
+            b,
+            MessageBody::ZoneLinked { zone: z, caster: Some(c) } if *z == zone && *c == caster
+        )));
+        assert!(a.world.encounters[&enc].zone(zone).unwrap().link.is_some());
+        assert!(
+            a.world.encounters[&enc]
+                .token(caster)
+                .unwrap()
+                .concentrating
+        );
+
+        // 2. Idempotent re-link: no churn (no flag bodies).
+        let bodies = match a.handle(session, &link(zone, caster)) {
+            Outcome::Applied { bodies, .. } => bodies.clone(),
+            other => panic!("expected applied, got {other:?}"),
+        };
+        assert!(
+            !bodies
+                .iter()
+                .any(|b| matches!(b, MessageBody::ConcentrationSet { .. }))
+        );
+
+        // 3. Move the tether to the rival: the rival becomes the
+        // holder, the old caster is released (nothing else hangs on
+        // the old anchor).
+        let bodies = match a.handle(session, &link(zone, rival)) {
+            Outcome::Applied { bodies, .. } => bodies.clone(),
+            other => panic!("expected applied, got {other:?}"),
+        };
+        assert!(bodies.iter().any(|b| matches!(
+            b,
+            MessageBody::ConcentrationSet { token, concentrating: true } if *token == rival
+        )));
+        assert!(bodies.iter().any(|b| matches!(
+            b,
+            MessageBody::ConcentrationSet { token, concentrating: false } if *token == caster
+        )));
+        assert!(
+            !a.world.encounters[&enc]
+                .token(caster)
+                .unwrap()
+                .concentrating
+        );
+        assert!(a.world.encounters[&enc].token(rival).unwrap().concentrating);
+
+        // 4. 2014 exclusivity: a NEW zone tethered to the rival
+        // drops the rival's old concentration — the first zone
+        // tears down, and the drop is logged (ConcentrationBroken
+        // names it).
+        let zone2 = blackletter_protocol::ids::ZoneId::new_v4();
+        let place2 = ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            tx_id: None,
+            payload: CommandPayload::PlaceZone {
+                encounter: enc,
+                zone: zone2,
+                spell_index: "spike-growth".into(),
+                shape: blackletter_protocol::commands::ZoneShape::Circle {
+                    center: (4, 4),
+                    radius_ft: 20,
+                },
+                caster: None,
+            },
+        };
+        assert!(matches!(
+            a.handle(session, &place2),
+            Outcome::Applied { .. }
+        ));
+        let bodies = match a.handle(session, &link(zone2, rival)) {
+            Outcome::Applied { bodies, .. } => bodies.clone(),
+            other => panic!("expected applied, got {other:?}"),
+        };
+        assert!(bodies.iter().any(|b| matches!(
+            b,
+            MessageBody::ConcentrationBroken { caster: c, zones } if *c == rival && zones == &vec![zone]
+        )), "the dropped concentration must be logged: {bodies:?}");
+        assert!(
+            a.world.encounters[&enc].zone(zone).is_none(),
+            "the old linked zone tears down"
+        );
+        assert!(a.world.encounters[&enc].zone(zone2).unwrap().link.is_some());
+        assert!(a.world.encounters[&enc].token(rival).unwrap().concentrating);
+
+        // 5. Undo the exclusive drop: the torn-down zone comes back
+        // (re-tethered to the rival via the snapshot's link), zone2
+        // goes away, the rival stays the holder.
+        let undo = ClientCommand {
+            op_id: OpId::new_v4(),
+            expected_build_revision: None,
+            expected_combat_revision: None,
+            tx_id: None,
+            payload: CommandPayload::Undo {},
+        };
+        let bodies = match a.handle(session, &undo) {
+            Outcome::Applied { bodies, .. } => bodies.clone(),
+            other => panic!("expected applied, got {other:?}"),
+        };
+        assert!(bodies.iter().any(|b| matches!(
+            b,
+            MessageBody::ZonePlaced { zone: z, caster: Some(c), .. } if *z == zone && *c == rival
+        )), "undo re-places the torn-down zone WITH its tether: {bodies:?}");
+        // Undo reverts the LINK group only: zone2 was placed by a
+        // separate group, so it stays on the table (untethered).
+        let encm = a.world.encounters.get(&enc).unwrap();
+        assert!(encm.zone(zone).is_some());
+        assert!(encm.zone(zone).unwrap().link.is_some());
+        assert!(encm.zone(zone2).is_some());
+        assert!(encm.zone(zone2).unwrap().link.is_none());
+        assert!(encm.token(rival).unwrap().concentrating);
+
+        // 6. Replay parity: a fresh actor rebuilds the same tether
+        // state from the WAL (place, link, link, link, place2, link,
+        // undo rows).
+        drop(a);
+        let conn = wal::open(&dir.join("events.db")).unwrap();
+        let mut a2 = TableActor::new(conn, 8);
+        // Replay's contract: a freshly SEEDED world (tokens ride the
+        // seed snapshot, not the WAL), so both casters exist before
+        // the rows re-apply.
+        let e2 = a2.world.encounters.entry(enc).or_default();
+        for (id, label) in [(caster, "T"), (rival, "R")] {
+            e2.tokens.push(Token {
+                id,
+                encounter: enc,
+                label: label.into(),
+                pos: blackletter_table::grid::Pos(0, 0),
+                faction: blackletter_table::state::Faction::Hostile,
+                hp_current: 10,
+                hp_max: 10,
+                temp_hp: 0,
+                decoy_hp: None,
+                slots: vec![],
+                conditions: vec![],
+                concentrating: false,
+                exhaustion: 0,
+                death_saves: (0, 0),
+                light: None,
+                combat_revision: 0,
+                sheet: None,
+            });
+        }
+        a2.replay().unwrap();
+        let enc2 = a2.world.encounters.get(&enc).unwrap();
+        let z = enc2.zone(zone).expect("zone reconstructed");
+        assert!(z.link.is_some(), "the tether survives replay");
+        let anchor_caster = enc2
+            .links
+            .iter()
+            .find(|l| l.id == z.link.unwrap())
+            .and_then(|l| match &l.anchor {
+                blackletter_table::zones::LinkAnchor::Concentration { caster } => Some(*caster),
+                _ => None,
+            });
+        assert_eq!(anchor_caster, Some(rival), "replay tethers to the rival");
+        assert!(enc2.token(rival).unwrap().concentrating);
+        assert!(enc2.zone(zone2).is_some());
+        assert!(
+            enc2.zone(zone2).unwrap().link.is_none(),
+            "the undo row replays too"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -297,6 +297,32 @@ pub fn record(
                     ],
                 ));
             }
+            MessageBody::ZoneLinked { zone, caster } => {
+                // The tether (drag a zone badge onto a token): names
+                // both sides so the ledger reads as a rule event, not
+                // a UI action. `None` caster = the tether was cut.
+                let zlabel = zone_labels
+                    .iter()
+                    .find(|(z, _)| *z == *zone)
+                    .map(|(_, l)| l.clone())
+                    .unwrap_or_else(|| "zone".into());
+                let who = caster
+                    .and_then(|c| names.iter().find(|(t, _)| *t == c).map(|(_, l)| l.clone()));
+                let text = match who {
+                    Some(w) => format!("{zlabel} tethered to {w} (concentration)"),
+                    None => format!("{zlabel} tether cut"),
+                };
+                log.push(entry(
+                    LogKind::Zone,
+                    caster.and_then(actor),
+                    vec![LogSegment::text(text)],
+                ));
+            }
+            MessageBody::ConcentrationSet { .. } => {
+                // Not its own row: the flag is a consequence, and the
+                // tether/broken rows already carry the story. The
+                // rail's status pill is the surface for this one.
+            }
             MessageBody::ConcentrationPrompt { caster, dc } => {
                 let mut e = entry(
                     LogKind::Conc,

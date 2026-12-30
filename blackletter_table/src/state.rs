@@ -161,6 +161,10 @@ impl Encounter {
         self.zones.iter().find(|z| z.id == id)
     }
 
+    pub fn zone_mut(&mut self, id: blackletter_protocol::ids::ZoneId) -> Option<&mut Zone> {
+        self.zones.iter_mut().find(|z| z.id == id)
+    }
+
     /// The undoable slice of the spatial layer (zones, links, round):
     /// captured whole before a command that can touch it, restored
     /// whole on undo. Same exact-snapshot rule as tokens — a
