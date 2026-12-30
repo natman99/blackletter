@@ -19,17 +19,17 @@ Vtt: fix hotkeys on player window - remove buttons that shouldn't work, and also
 
 Vtt: Phase 3a live zones — ~~zone_tags seam on DatabaseSpell (pack rows author them, kebab-case FromStr grammar)~~ 61ab2bb 2026-12-23; ~~PlaceZone/EndZone actor handlers (tags resolved server-side from the corpus slug, client-minted ZoneId survives WAL replay, shape clamp, duration->rounds cap)~~ 7171b65 2026-12-23; ~~z/[ ]/q zone brushes + ghost preview + mirror ZoneView stacks (aoe_fill/aoe_stroke shared materials, hidden=DM layer) + config packs= layered corpus~~ 039807c 2026-12-23. Fixture: test-assets/campaign-pack shadows spike-growth with difficult-terrain/movement-hazard/hidden. NOT yet verified interactively: the headless gui display delivers pointer events but not key events (wlrctl focus fails) — drive z/q by hand on the real desktop.
 
-Global: make installer script + desktop/app launcher shortcuts for linux + windows. Add icon to windows executable
+Global: make installer script + desktop/app launcher shortcuts for Linux + Windows. Add icon to Windows executable(s)
 
 gui: remove duplicated theme crate (merge to blackletter_theme)
 
-Global: split up monolithic files in the codebase
+~~Global: split up monolithic files in the codebase~~ done 
 
 vtt: side portrait bar: single click -> select, double click -> focus camera on target (not the same as DM focus call, viewport-owned camera only)
 
 scripting: do a full audit and upgrade - fix sub-optimal apis and add in apis for new features that changed
 
-vtt: MASSIVE refactor - move everything into its own plugins, do NOT have massive main file handling every last system and resource
+~~vtt: MASSIVE refactor - move everything into its own plugins, do NOT have massive main file handling every last system and resource~~ a35d69a 2026-12-30 (per-module Plugins own resources/observers/shaders; app.rs owns the layer contract, Boot startup sets, and the Update frame pipeline; main() is bootstrap-only; boot verified headlessly)
 
 vtt: start using BEVY TESTS to make sure bevy plugins start and run: remove runtime crashes
 
@@ -38,3 +38,15 @@ vtt: shaders go in assets/shaders, not dumped in src/
 vtt: visual polish of zone shader & distance display
 
 Global: update skills to match new features and api changes
+
+gui: add ability to directly add ASI in feat add menu 
+
+vtt + gui: in gui app rolls go to vtt logs if connected
+
+wiki: typing in the search bar doesn't scroll to the new item if the focused item changes
+
+Global: make sure PB scaling meters and bonuses scale properly when leveling up
+
+workshop:  undo redo in monster workshop
+
+gui: clear display preview when all apps close
