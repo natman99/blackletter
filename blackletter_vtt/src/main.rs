@@ -34,6 +34,9 @@ mod theme;
 mod viewas;
 mod zones;
 
+#[cfg(test)]
+mod launch_tests;
+
 use bevy::{asset::AssetPlugin, prelude::*};
 
 fn main() {

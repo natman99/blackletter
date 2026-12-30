@@ -44,7 +44,6 @@ mod render;
 mod state;
 
 pub use fold::*;
-pub use geometry::*;
 pub use ghost::*;
 pub use material::*;
 pub use render::*;

@@ -181,7 +181,7 @@ impl Default for DraftState {
 
 /// One undo/redo snapshot of every mutable draft layer.
 #[derive(Clone)]
-struct DraftSnapshot {
+pub(super) struct DraftSnapshot {
     pub(super) carver: FloorCarver,
     pub(super) zones: Vec<Pos>,
     pub(super) elev: std::collections::HashMap<Pos, i16>,

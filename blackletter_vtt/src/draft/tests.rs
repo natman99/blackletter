@@ -2,6 +2,7 @@
 //! and the texture encodings.
 
 use super::*;
+use super::geometry::*;
 
 use blackletter_map::csg::FloorCarver;
 use blackletter_table::grid::Pos;
