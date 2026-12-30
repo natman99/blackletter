@@ -269,6 +269,14 @@ impl Plugin for FramePipelinePlugin {
                     // line's origin is the badge's transform) and
                     // after the drag systems set its dirty flag.
                     crate::tether::draw_tether_preview,
+                    // Standing tethers: hover-gated hairlines
+                    // (caster/badge/line/rail-row). Track first,
+                    // draw after (the draw reads the visible set).
+                    crate::tether::track_tether_hover,
+                    crate::tether::draw_standing_tethers,
+                )
+                    .chain(),
+                (
                     crate::chrome::retheme_chrome,
                     crate::chrome::sync_tray,
                     crate::chrome::inspector_key.run_if(crate::input::dm_owns_keyboard),

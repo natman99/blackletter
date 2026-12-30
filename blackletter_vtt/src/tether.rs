@@ -324,12 +324,236 @@ pub fn draw_tether_preview(
     }
 }
 
+/// The tethers currently worth drawing (zone ids): non-empty only
+/// while the cursor rests on a caster (map body or rail row), a
+/// tethered zone's badge, or a tether line itself. Hover-gated by
+/// design (the design language's tether rule: the board never turns
+/// into spaghetti).
+#[derive(Resource, Default)]
+pub struct TetherVisible {
+    pub zones: Vec<ZoneId>,
+}
+
+/// Marks the standing-tether quads (rebuilt wholesale on change).
+#[derive(Component)]
+pub struct StandingTetherQuad;
+
+/// Distance (screen px) within which the cursor counts as "on" a
+/// tether line (the hit band is generous: the line is 1px).
+const TETHER_HOVER_BAND_PX: f32 = 6.0;
+
+/// Squared distance from `p` to segment `a`..`b` (world px).
+#[must_use]
+pub fn seg_dist_sq(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let ab = b - a;
+    let len2 = ab.length_squared();
+    if len2 <= f32::EPSILON {
+        return (p - a).length_squared();
+    }
+    let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+    (p - (a + ab * t)).length_squared()
+}
+
+/// Which tethers the cursor is "on" this frame. Pure geometry over
+/// the mirror's tether map, so it is unit-testable without a world.
+/// `rail_caster` is the token whose initiative-rail row the cursor
+/// rests on (the sidebar end of the hover rule: hovering a name in
+/// the rail reveals that caster's tethers on the board).
+#[must_use]
+pub fn visible_tethers(
+    cursor_world: Vec2,
+    zoom: f32,
+    tethered: &[(ZoneId, Vec2, Vec2, TokenId)], // (zone, caster world, zone anchor, caster id)
+    rail_caster: Option<TokenId>,
+) -> Vec<ZoneId> {
+    let band = TETHER_HOVER_BAND_PX * zoom;
+    let band_sq = band * band;
+    let mut out = Vec::new();
+    for (zone, caster, anchor, caster_id) in tethered {
+        // On the caster body (half a cell), on the zone anchor
+        // (the badge end), on the line itself, or on the caster's
+        // rail row.
+        if rail_caster == Some(*caster_id)
+            || (cursor_world - *caster).length_squared() <= (CELL_PX * 0.5).powi(2)
+            || (cursor_world - *anchor).length_squared() <= (CELL_PX * 0.5).powi(2)
+            || seg_dist_sq(cursor_world, *caster, *anchor) <= band_sq
+        {
+            out.push(*zone);
+        }
+    }
+    out
+}
+
+/// Recompute the visible set every frame (cheap: tethered zones are
+/// a handful), and mark the draw system when it changes.
+pub fn track_tether_hover(
+    mut visible: ResMut<TetherVisible>,
+    mirror: Res<crate::mirror::ZoneMirror>,
+    tokens: Query<(&crate::mirror::TokenView, &Transform)>,
+    badges: Query<&ZoneBadge>,
+    rail_rows: Query<(&ComputedNode, &UiGlobalTransform, &crate::chrome::InitRow)>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    cam: Res<crate::cam::DmCamera>,
+    drag: Res<TetherDrag>,
+) {
+    // A live drag owns the picture (its preview is the tether); the
+    // standing set hides meanwhile.
+    if drag.dragging {
+        if !visible.zones.is_empty() {
+            visible.zones.clear();
+            visible.set_changed();
+        }
+        return;
+    }
+    let Ok(window) = windows.single() else {
+        if !visible.zones.is_empty() {
+            visible.zones.clear();
+            visible.set_changed();
+        }
+        return;
+    };
+    let Some(px) = window.cursor_position() else {
+        if !visible.zones.is_empty() {
+            visible.zones.clear();
+            visible.set_changed();
+        }
+        return;
+    };
+    let cursor_world = window_px_to_world(
+        px.x,
+        px.y,
+        window.width(),
+        window.height(),
+        cam.center,
+        cam.zoom,
+    );
+    // The rail row under the cursor (the UI picking backend's own
+    // rule, same as the drop path): hovering a name in the rail
+    // reveals that caster's tethers on the board.
+    let scale = window.scale_factor();
+    let phys = Vec2::new(px.x * scale, px.y * scale);
+    let rail_caster = rail_rows
+        .iter()
+        .find(|(node, xform, _)| node.contains_point(**xform, phys))
+        .map(|(_, _, row)| row.0);
+    let tethered: Vec<(ZoneId, Vec2, Vec2, TokenId)> = mirror
+        .zones
+        .iter()
+        .filter_map(|zv| {
+            let caster = zv.caster?;
+            let c = tokens
+                .iter()
+                .find(|(v, _)| v.id == caster)
+                .map(|(_, t)| t.translation.xy())?;
+            // The zone end is its badge anchor (the chip the drag
+            // started from), falling back to the shape center.
+            let anchor = badges
+                .iter()
+                .find(|b| b.zone == zv.id && !b.remove)
+                .map(|b| b.center)
+                .unwrap_or_else(|| crate::zone_render::shape_geom(&zv.shape).1);
+            Some((zv.id, c, anchor, caster))
+        })
+        .collect();
+    let next = visible_tethers(cursor_world, cam.zoom, &tethered, rail_caster);
+    if next != visible.zones {
+        visible.zones = next;
+        visible.set_changed();
+    }
+}
+
+/// Draw the standing tethers: dashed `arcane` hairlines (1px + 1px
+/// bg casing, zoom-compensated rhythm) between caster and zone.
+/// Rebuilt only when the visible set changes or the camera zooms
+/// (the dash rhythm is screen-constant); pan needs no rebuild —
+/// the quads live in world space.
+pub fn draw_standing_tethers(
+    visible: Res<TetherVisible>,
+    mirror: Res<crate::mirror::ZoneMirror>,
+    theme: Res<crate::theme::ActiveTheme>,
+    cam: Res<crate::cam::DmCamera>,
+    tokens: Query<(&crate::mirror::TokenView, &Transform)>,
+    badges: Query<&ZoneBadge>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<ColorMaterial>>,
+    mut last_zoom: Local<f32>,
+) {
+    let zoom_changed = (cam.zoom - *last_zoom).abs() > 1e-4;
+    if !zoom_changed && !visible.is_changed() {
+        return;
+    }
+    *last_zoom = cam.zoom;
+    commands.despawn_all::<With<StandingTetherQuad>>();
+    if visible.zones.is_empty() {
+        return;
+    }
+    let zoom = cam.zoom;
+    let p = &theme.palette;
+    let arcane = crate::chrome::col(p.arcane).with_alpha(0.85);
+    let casing = crate::chrome::col(p.bg);
+    let core = crate::grammar::HAIRLINE_PX * zoom;
+    let on = DASH_ON_PX * zoom;
+    let step = (DASH_ON_PX + DASH_OFF_PX) * zoom;
+    for zone in &visible.zones {
+        let Some(zv) = mirror.zones.iter().find(|zv| zv.id == *zone) else {
+            continue;
+        };
+        let Some(caster) = zv.caster else { continue };
+        let Some(c) = tokens
+            .iter()
+            .find(|(v, _)| v.id == caster)
+            .map(|(_, t)| t.translation.xy())
+        else {
+            continue;
+        };
+        let anchor = badges
+            .iter()
+            .find(|b| b.zone == *zone && !b.remove)
+            .map(|b| b.center)
+            .unwrap_or_else(|| crate::zone_render::shape_geom(&zv.shape).1);
+        let d = anchor - c;
+        let len = d.length();
+        if len < 1.0 {
+            continue;
+        }
+        let angle = d.y.atan2(d.x);
+        let dir = d / len;
+        let n = (len / step).ceil().max(1.0) as usize;
+        for k in 0..n {
+            let t = (k as f32 + 0.5) * step;
+            if t > len {
+                break;
+            }
+            let at = c + dir * t;
+            let seg = on.min(len - t + on).max(1.0);
+            commands.spawn((
+                Mesh2d(meshes.add(Rectangle::new(seg + 2.0 * zoom, core + 2.0 * zoom))),
+                MeshMaterial2d(materials.add(ColorMaterial::from(casing))),
+                Transform::from_xyz(at.x, at.y, z::SIGHTLINES - 0.1)
+                    .with_rotation(Quat::from_rotation_z(angle)),
+                StandingTetherQuad,
+                crate::app::DM_LAYER,
+            ));
+            commands.spawn((
+                Mesh2d(meshes.add(Rectangle::new(seg, core))),
+                MeshMaterial2d(materials.add(ColorMaterial::from(arcane))),
+                Transform::from_xyz(at.x, at.y, z::SIGHTLINES - 0.05)
+                    .with_rotation(Quat::from_rotation_z(angle)),
+                StandingTetherQuad,
+                crate::app::DM_LAYER,
+            ));
+        }
+    }
+}
+
 pub struct TetherPlugin;
 
 impl Plugin for TetherPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<TetherDrag>()
-            .init_resource::<TetherPreviewDirty>();
+            .init_resource::<TetherPreviewDirty>()
+            .init_resource::<TetherVisible>();
     }
 }
 
@@ -352,5 +576,52 @@ mod tests {
         let start = Vec2::new(100.0, 200.0);
         assert!((Vec2::new(104.0, 200.0) - start).length() <= DRAG_THRESHOLD_PX);
         assert!((Vec2::new(107.0, 200.0) - start).length() > DRAG_THRESHOLD_PX);
+    }
+
+    #[test]
+    fn segment_distance_clamps_to_the_endpoints() {
+        // Beyond the ends the distance is to the endpoint, not the
+        // infinite line (a tether is a segment, not a ray).
+        assert_eq!(
+            seg_dist_sq(Vec2::new(5.0, 0.0), Vec2::ZERO, Vec2::new(10.0, 0.0)),
+            0.0
+        );
+        assert_eq!(
+            seg_dist_sq(Vec2::new(-3.0, 4.0), Vec2::ZERO, Vec2::new(10.0, 0.0)),
+            25.0
+        );
+        assert_eq!(
+            seg_dist_sq(Vec2::new(0.0, 3.0), Vec2::ZERO, Vec2::ZERO),
+            9.0
+        );
+    }
+
+    #[test]
+    fn tether_hover_reveals_on_line_body_or_rail_row() {
+        let zone = ZoneId::new_v4();
+        let caster = TokenId::new_v4();
+        let other = TokenId::new_v4();
+        let tethered = [(zone, Vec2::new(0.0, 0.0), Vec2::new(200.0, 0.0), caster)];
+        // Far from everything: hidden.
+        assert!(visible_tethers(Vec2::new(100.0, 300.0), 1.0, &tethered, None).is_empty());
+        // On the line (within the 6px band).
+        assert_eq!(
+            visible_tethers(Vec2::new(100.0, 4.0), 1.0, &tethered, None),
+            vec![zone]
+        );
+        // Just off the band: hidden (the band is generous but finite).
+        assert!(visible_tethers(Vec2::new(100.0, 20.0), 1.0, &tethered, None).is_empty());
+        // On the caster body (half a cell).
+        assert_eq!(
+            visible_tethers(Vec2::new(20.0, 0.0), 1.0, &tethered, None),
+            vec![zone]
+        );
+        // Hovering the caster's rail row reveals it from the sidebar.
+        assert_eq!(
+            visible_tethers(Vec2::new(999.0, 999.0), 1.0, &tethered, Some(caster)),
+            vec![zone]
+        );
+        // A different caster's row does not.
+        assert!(visible_tethers(Vec2::new(999.0, 999.0), 1.0, &tethered, Some(other)).is_empty());
     }
 }
