@@ -48,7 +48,7 @@ pub struct DraftMaterial {
 
 impl Material2d for DraftMaterial {
     fn fragment_shader() -> ShaderRef {
-        AssetPath::from_path_buf(embedded_path!("draft_map.wesl"))
+        AssetPath::from_path_buf(embedded_path!("../../assets/shaders/draft_map.wesl"))
             .with_source("embedded")
             .into()
     }
@@ -58,5 +58,5 @@ impl Material2d for DraftMaterial {
 }
 
 pub fn register_draft_shader(app: &mut bevy::app::App) {
-    bevy::asset::embedded_asset!(app, "draft_map.wesl");
+    bevy::asset::embedded_asset!(app, "../../assets/shaders/draft_map.wesl");
 }

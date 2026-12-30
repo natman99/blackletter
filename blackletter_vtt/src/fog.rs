@@ -135,7 +135,7 @@ pub struct FogMaterial {
 
 impl Material2d for FogMaterial {
     fn fragment_shader() -> ShaderRef {
-        AssetPath::from_path_buf(embedded_path!("fog.wesl"))
+        AssetPath::from_path_buf(embedded_path!("../assets/shaders/fog.wesl"))
             .with_source("embedded")
             .into()
     }
@@ -172,7 +172,7 @@ pub struct FogDmMaterial {
 
 impl Material2d for FogDmMaterial {
     fn fragment_shader() -> ShaderRef {
-        AssetPath::from_path_buf(embedded_path!("fog_dm.wesl"))
+        AssetPath::from_path_buf(embedded_path!("../assets/shaders/fog_dm.wesl"))
             .with_source("embedded")
             .into()
     }
@@ -200,8 +200,8 @@ impl bevy::app::Plugin for FogPlugin {
 
 /// Register the embedded fog shaders (call from app setup).
 pub fn register_fog_shader(app: &mut bevy::app::App) {
-    bevy::asset::embedded_asset!(app, "fog.wesl");
-    bevy::asset::embedded_asset!(app, "fog_dm.wesl");
+    bevy::asset::embedded_asset!(app, "../assets/shaders/fog.wesl");
+    bevy::asset::embedded_asset!(app, "../assets/shaders/fog_dm.wesl");
 }
 
 /// Build the fog image from state (R8: one byte per cell).

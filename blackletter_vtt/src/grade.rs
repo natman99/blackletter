@@ -39,7 +39,7 @@ pub struct BackdropMaterial {
 
 impl Material2d for BackdropMaterial {
     fn fragment_shader() -> ShaderRef {
-        AssetPath::from_path_buf(embedded_path!("grade.wesl"))
+        AssetPath::from_path_buf(embedded_path!("../assets/shaders/grade.wesl"))
             .with_source("embedded")
             .into()
     }
@@ -63,7 +63,7 @@ impl bevy::app::Plugin for GradePlugin {
 
 /// Register the embedded grading shader (call from app setup).
 pub fn register_grade_shader(app: &mut bevy::app::App) {
-    bevy::asset::embedded_asset!(app, "grade.wesl");
+    bevy::asset::embedded_asset!(app, "../assets/shaders/grade.wesl");
 }
 
 /// Map theme tokens into the Ink Plate ramp (Vec4 sRGB, alpha 1).
