@@ -912,6 +912,21 @@ impl Material2d for DraftMaterial {
     }
 }
 
+/// Owns the draft-map tier: the material plugin, the embedded SDF
+/// shader, the draft state resources, and the startup quad spawn
+/// (after `load_map` fills the blocked cells the SDF seeds from).
+pub struct DraftPlugin;
+
+impl bevy::app::Plugin for DraftPlugin {
+    fn build(&self, app: &mut bevy::app::App) {
+        register_draft_shader(app);
+        app.add_plugins(bevy::sprite_render::Material2dPlugin::<DraftMaterial>::default())
+            .add_systems(Startup, spawn_draft_quad.in_set(crate::app::Boot::Draft))
+            .init_resource::<DraftState>()
+            .init_resource::<DraftChanged>();
+    }
+}
+
 pub fn register_draft_shader(app: &mut bevy::app::App) {
     bevy::asset::embedded_asset!(app, "draft_map.wesl");
 }
@@ -1053,7 +1068,7 @@ pub fn spawn_draft_quad(
             // Above the backdrop (-1), below tokens/previews (>= 1).
             Transform::from_xyz(lo + span / 2.0, lo + span / 2.0, 0.5),
             bevy::picking::Pickable::IGNORE,
-            crate::DM_LAYER,
+            crate::app::DM_LAYER,
         ))
         .id();
     info!(
@@ -1240,7 +1255,7 @@ pub fn draw_draft_ghost(
             // quad (0.5) — no z-fight; the ghost (2.0) stays on top.
             Transform::from_translation(crate::mirror::cell_to_world(*cell) + Vec3::splat(1.6)),
             DraftGhost,
-            crate::DM_LAYER,
+            crate::app::DM_LAYER,
         ));
     }
     // Committed elevation levels: stacked cardstock steps (plan
@@ -1273,7 +1288,7 @@ pub fn draw_draft_ghost(
             // 1.5: under the zone quads (1.6) and ghost (2.0).
             Transform::from_translation(crate::mirror::cell_to_world(cell) + Vec3::splat(1.5)),
             DraftGhost,
-            crate::DM_LAYER,
+            crate::app::DM_LAYER,
         ));
     }
     // Committed portals: gold hairline squares (rubrication: gold
@@ -1287,7 +1302,7 @@ pub fn draw_draft_ghost(
             ),
             Transform::from_translation(crate::mirror::cell_to_world(q.cell) + Vec3::splat(1.7)),
             DraftGhost,
-            crate::DM_LAYER,
+            crate::app::DM_LAYER,
         ));
         commands.spawn((
             Text2d(q.kind.label()[..1].to_uppercase()),
@@ -1299,7 +1314,7 @@ pub fn draw_draft_ghost(
             TextColor(crate::chrome::col(p.accent)),
             Transform::from_translation(crate::mirror::cell_to_world(q.cell) + Vec3::splat(2.4)),
             DraftGhost,
-            crate::DM_LAYER,
+            crate::app::DM_LAYER,
         ));
     }
     for cell in ghost_cells(&draft) {
@@ -1308,7 +1323,7 @@ pub fn draw_draft_ghost(
             // Above the draft quad (0.5): parent 2, casing child 1.
             Transform::from_translation(crate::mirror::cell_to_world(cell) + Vec3::splat(2.0)),
             DraftGhost,
-            crate::DM_LAYER,
+            crate::app::DM_LAYER,
         ));
     }
 

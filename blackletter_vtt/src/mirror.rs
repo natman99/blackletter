@@ -243,7 +243,7 @@ pub fn sync_tokens(
                     faction_str: faction_str(t.faction),
                 },
                 // Shared table content: both windows draw it (layer 0).
-                crate::TABLE_LAYER,
+                crate::app::TABLE_LAYER,
                 children![
                     disc(body, body_mat, 0.0),
                     // 2.5px ring band + 1px bg knock-out casing (the
@@ -272,7 +272,7 @@ pub fn sync_tokens(
                             ..default()
                         },
                         TextColor(crate::chrome::col(p.text)),
-                        crate::TABLE_LAYER,
+                        crate::app::TABLE_LAYER,
                         Transform::from_xyz(0.0, -2.0, 0.2),
                     ),
                 ],
@@ -326,7 +326,7 @@ fn spawn_light_discs(
                     Transform::from_xyz(0.0, 0.0, -0.7)
                         .with_scale(Vec3::splat(light_radius_px(dim))),
                     TokenLightDisc(owner),
-                    crate::TABLE_LAYER,
+                    crate::app::TABLE_LAYER,
                 ))
                 .id(),
         );
@@ -342,7 +342,7 @@ fn spawn_light_discs(
                     Transform::from_xyz(0.0, 0.0, -0.6)
                         .with_scale(Vec3::splat(light_radius_px(bright))),
                     TokenLightDisc(owner),
-                    crate::TABLE_LAYER,
+                    crate::app::TABLE_LAYER,
                 ))
                 .id(),
         );
@@ -489,7 +489,7 @@ pub fn apply_outcomes(
                         Ping {
                             born: time.elapsed_secs(),
                         },
-                        crate::TABLE_LAYER,
+                        crate::app::TABLE_LAYER,
                     ));
                 }
                 blackletter_protocol::messages::MessageBody::ZonePlaced {
@@ -582,6 +582,21 @@ pub fn apply_outcomes(
 #[derive(Component)]
 pub struct Ping {
     pub born: f32,
+}
+
+/// Owns the render-side mirror state: the zone/card mirror and the
+/// shared zone materials (built at boot, recolored by theme swaps).
+pub struct MirrorPlugin;
+
+impl bevy::app::Plugin for MirrorPlugin {
+    fn build(&self, app: &mut bevy::app::App) {
+        app.init_resource::<ZoneMirror>()
+            .init_resource::<ZoneMaterials>()
+            .add_systems(
+                Startup,
+                build_zone_materials.in_set(crate::app::Boot::ZoneMaterials),
+            );
+    }
 }
 
 /// Mirror-side zone truth (render + hit-test only; the actor owns
@@ -709,9 +724,9 @@ pub fn spawn_zone(
 ) {
     use blackletter_protocol::commands::ZoneShape;
     let layers = if z.hidden {
-        crate::DM_LAYER
+        crate::app::DM_LAYER
     } else {
-        crate::TABLE_LAYER
+        crate::app::TABLE_LAYER
     };
     let center = match z.shape {
         ZoneShape::Circle { center, .. }

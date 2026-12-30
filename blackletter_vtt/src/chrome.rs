@@ -50,6 +50,22 @@ use crate::input::InputMode;
 use crate::mirror::{CELL_PX, TokenView};
 use crate::theme::{ActiveTheme, UiFonts};
 
+/// Owns the chrome resources (drawer state, cheat sheet) and the
+/// chrome observers (panel toggle, init rows, brush buttons). The
+/// chrome itself spawns once the camera and fonts exist.
+pub struct ChromePlugin;
+
+impl Plugin for ChromePlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<InspectorOpen>()
+            .init_resource::<CheatSheet>()
+            .add_systems(Startup, spawn_chrome.in_set(crate::app::Boot::Chrome))
+            .add_observer(on_panel_toggle)
+            .add_observer(on_init_row_activate)
+            .add_observer(on_brush_button);
+    }
+}
+
 /// Coordinate-rail thickness in logical px (plan: hairline frame,
 /// not a panel).
 pub const RAIL_PX: f32 = 22.0;

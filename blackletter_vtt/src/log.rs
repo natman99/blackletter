@@ -164,6 +164,26 @@ pub struct LogEntry {
 /// is the archive). 200 rows is generous for one table session.
 const LOG_CAP: usize = 200;
 
+/// Owns the table log: the entry buffer, panel/filter/hover state,
+/// and the log-row observers (pill, star, hover in/out, row click).
+pub struct LogPlugin;
+
+impl bevy::app::Plugin for LogPlugin {
+    fn build(&self, app: &mut bevy::app::App) {
+        app.init_resource::<TableLog>()
+            .init_resource::<LogOpen>()
+            .init_resource::<LogHighlight>()
+            .init_resource::<LogJump>()
+            .init_resource::<LogFilter>()
+            .init_resource::<LogHover>()
+            .add_observer(on_log_row)
+            .add_observer(on_log_pill)
+            .add_observer(on_log_star)
+            .add_observer(on_log_pointer_over)
+            .add_observer(on_log_pointer_out);
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct TableLog {
     pub entries: Vec<LogEntry>,
@@ -930,7 +950,7 @@ pub fn log_hover_visuals(
                 Sprite::from_color(ring, Vec2::splat(crate::mirror::CELL_PX * 1.12)),
                 Transform::from_translation(t.translation + Vec3::Z * 0.02),
                 LogReticle,
-                crate::DM_LAYER,
+                crate::app::DM_LAYER,
             ));
             // Status tooltip: the DM's own view of the token (the
             // mirror holds viewer-resolved values; this window is

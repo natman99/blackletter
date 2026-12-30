@@ -49,6 +49,18 @@ impl Material2d for BackdropMaterial {
     }
 }
 
+/// Owns the imported-map grading pass: the material plugin, the
+/// embedded shader, and the env-seeded grade state (plan §3.3).
+pub struct GradePlugin;
+
+impl bevy::app::Plugin for GradePlugin {
+    fn build(&self, app: &mut bevy::app::App) {
+        register_grade_shader(app);
+        app.add_plugins(bevy::sprite_render::Material2dPlugin::<BackdropMaterial>::default())
+            .insert_resource(GradeState::from_env());
+    }
+}
+
 /// Register the embedded grading shader (call from app setup).
 pub fn register_grade_shader(app: &mut bevy::app::App) {
     bevy::asset::embedded_asset!(app, "grade.wesl");

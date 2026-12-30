@@ -12,9 +12,23 @@ use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, ActivateOnPress, Button};
 use blackletter_theme::Palette;
 
-use crate::PlayerWindow;
 use crate::chrome::{self, TableCameras};
 use crate::theme::ActiveTheme;
+
+/// Marks the opt-in player window so camera binding can tell it from
+/// the primary (DM) window without positional assumptions.
+#[derive(Component)]
+pub struct PlayerWindow;
+
+/// Owns the player-window observer (tray button -> window + camera +
+/// chrome).
+pub struct PlayerWindowPlugin;
+
+impl bevy::app::Plugin for PlayerWindowPlugin {
+    fn build(&self, app: &mut bevy::app::App) {
+        app.add_observer(on_player_button);
+    }
+}
 
 /// Marks the tray button (the observer filters on it).
 #[derive(Component)]
@@ -67,7 +81,7 @@ pub fn on_player_button(
                 ..default()
             },
             bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(window)),
-            crate::player_layers(),
+            crate::app::player_layers(),
         ))
         .id();
     cams.player = Some(cam);

@@ -10,6 +10,18 @@
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 
+/// Owns the two camera views (private DM viewport + broadcast view)
+/// and the focus anchor.
+pub struct CameraPlugin;
+
+impl Plugin for CameraPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<TableCamera>()
+            .init_resource::<DmCamera>()
+            .init_resource::<FocusAnchor>();
+    }
+}
+
 /// The broadcast view: what the players' window shows.
 #[derive(Resource)]
 pub struct TableCamera {
@@ -80,7 +92,7 @@ pub fn camera_input(
     mut wheels_ev: MessageReader<MouseWheel>,
     cams: Res<crate::chrome::TableCameras>,
     live: Query<(), With<Camera>>,
-    player_windows: Query<&Window, With<crate::PlayerWindow>>,
+    player_windows: Query<&Window, With<crate::player_window::PlayerWindow>>,
     dm_windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     log_open: Res<crate::log::LogOpen>,
     dm: ResMut<DmCamera>,

@@ -125,6 +125,27 @@ pub struct LocalTable {
     pub encounter: EncounterId,
 }
 
+/// Owns the actor-thread session and the local encounter id. The
+/// actor thread is spawned here (single writer from frame one); the
+/// layered corpus rides in so the actor resolves zone rows
+/// server-side. A spawn failure is fatal to the app — with no actor
+/// there is no table — so `main` keeps the load-fallback (empty
+/// corpus) decision, not this plugin.
+pub struct SessionPlugin {
+    pub campaign_dir: std::path::PathBuf,
+    pub corpus: blackletter_server::reload::CorpusHandle,
+}
+
+impl bevy::app::Plugin for SessionPlugin {
+    fn build(&self, app: &mut bevy::app::App) {
+        let session = LocalSession::spawn(&self.campaign_dir, self.corpus.clone())
+            .expect("local session actor starts");
+        app.insert_resource(session).insert_resource(LocalTable {
+            encounter: EncounterId::new_v4(),
+        });
+    }
+}
+
 /// Build the startup snapshot: the Crypt of the Ashen Lord demo
 /// encounter, mirroring the mockup (two PCs, the BBEG decoy, three
 /// skeletons at their map cells). Campaign load replaces this with

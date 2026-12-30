@@ -20,6 +20,15 @@ use crate::theme::{ActiveTheme, UiFonts};
 
 /// The viewer tier the cockpit is currently previewing. `None` =
 /// the DM's own tier (no preview).
+/// Owns the View-As preview tier (DM cockpit only).
+pub struct ViewAsPlugin;
+
+impl bevy::app::Plugin for ViewAsPlugin {
+    fn build(&self, app: &mut bevy::app::App) {
+        app.init_resource::<ViewAs>();
+    }
+}
+
 #[derive(Resource, Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub enum ViewAs {
     #[default]

@@ -45,6 +45,26 @@ pub struct ActiveTheme {
     pub map_tokens: MapTokens,
 }
 
+/// Owns the live palette: seeds `ActiveTheme` from the `TableConfig`
+/// (so `ConfigPlugin` must be applied first), the change flag, and
+/// the window clear color (plan §2.2: solid bg outside the dungeon).
+pub struct ThemePlugin;
+
+impl Plugin for ThemePlugin {
+    fn build(&self, app: &mut App) {
+        let theme_name = app
+            .world()
+            .resource::<crate::config::TableConfig>()
+            .theme
+            .clone();
+        let palette = ActiveTheme::from_name(&theme_name).palette.bg;
+        app.insert_resource(ActiveTheme::from_name(&theme_name))
+            .insert_resource(ThemeChanged::default())
+            .insert_resource(bevy::camera::ClearColor(crate::chrome::col(palette)))
+            .add_systems(Startup, load_fonts.in_set(crate::app::Boot::Fonts));
+    }
+}
+
 /// `t` cycles the live palette and re-pushes the Ink Plate ramp into
 /// every backdrop material (plan §2.3: `Ink Plate` remaps into the
 /// *active* palette, so a theme change must re-tint graded maps).

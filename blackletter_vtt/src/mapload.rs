@@ -23,6 +23,18 @@ use crate::grade;
 use crate::mirror::CELL_PX;
 use crate::session::LocalTable;
 
+/// Owns the table map resource (the sketch default; `load_map`
+/// replaces it with the discovered map at boot, before fog/draft
+/// build their textures from it).
+pub struct MapLoadPlugin;
+
+impl bevy::app::Plugin for MapLoadPlugin {
+    fn build(&self, app: &mut bevy::app::App) {
+        app.insert_resource(TableMap::sketch())
+            .add_systems(Startup, load_map.in_set(crate::app::Boot::Map));
+    }
+}
+
 /// The loaded map (or the sketch fallback).
 #[derive(Resource)]
 pub struct TableMap {
@@ -235,7 +247,7 @@ pub fn load_map(
             MeshMaterial2d(material),
             // Map cells run 0..cells: center the quad on the extent.
             Transform::from_xyz(span_x / 2.0, span_y / 2.0, -1.0),
-            crate::TABLE_LAYER,
+            crate::app::TABLE_LAYER,
             Backdrop,
         ));
         info!("backdrop spawned from {img_path:?}");

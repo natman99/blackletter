@@ -23,6 +23,19 @@ use blackletter_table::path::{GridMap, find_path};
 use crate::mirror::{CELL_PX, cell_to_world};
 use crate::session::{LocalSession, LocalTable};
 
+/// Owns the modal input state: mode, selection, and the move-preview
+/// scratch buffers.
+pub struct InputPlugin;
+
+impl Plugin for InputPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<InputMode>()
+            .init_resource::<Selection>()
+            .init_resource::<MovePreview>()
+            .init_resource::<PreviewChanged>();
+    }
+}
+
 #[derive(Resource, Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub enum InputMode {
     #[default]
@@ -485,14 +498,14 @@ pub fn draw_preview(
             MeshMaterial2d(materials.add(ColorMaterial::from(casing))),
             Transform::from_xyz(mid.x, mid.y, 0.9).with_rotation(Quat::from_rotation_z(angle)),
             PreviewQuad,
-            crate::DM_LAYER,
+            crate::app::DM_LAYER,
         ));
         commands.spawn((
             Mesh2d(meshes.add(Rectangle::new(len + THICK, THICK))),
             MeshMaterial2d(materials.add(ColorMaterial::from(seg_col))),
             Transform::from_xyz(mid.x, mid.y, 1.0).with_rotation(Quat::from_rotation_z(angle)),
             PreviewQuad,
-            crate::DM_LAYER,
+            crate::app::DM_LAYER,
         ));
     }
     // Destination marker: accent dot with bg casing (reads as the
@@ -504,7 +517,7 @@ pub fn draw_preview(
             MeshMaterial2d(materials.add(ColorMaterial::from(casing))),
             Transform::from_xyz(at.x, at.y, 0.9),
             PreviewQuad,
-            crate::DM_LAYER,
+            crate::app::DM_LAYER,
         ));
         commands.spawn((
             Mesh2d(meshes.add(Circle { radius: 8.0 })),
@@ -513,7 +526,7 @@ pub fn draw_preview(
             ))),
             Transform::from_xyz(at.x, at.y, 1.0),
             PreviewQuad,
-            crate::DM_LAYER,
+            crate::app::DM_LAYER,
         ));
     }
 }
@@ -687,7 +700,7 @@ pub fn undo_and_pull(
     session: Res<LocalSession>,
     cams: Res<crate::chrome::TableCameras>,
     live: Query<(), With<Camera>>,
-    player_windows: Query<&Window, With<crate::PlayerWindow>>,
+    player_windows: Query<&Window, With<crate::player_window::PlayerWindow>>,
     mut dm: ResMut<crate::cam::DmCamera>,
     mut broadcast: ResMut<crate::cam::TableCamera>,
     mut anchor: ResMut<crate::cam::FocusAnchor>,

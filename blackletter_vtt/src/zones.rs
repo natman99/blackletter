@@ -38,6 +38,15 @@ pub enum ZoneBrush {
     Square,
 }
 
+/// Owns the zone-brush state (the actor owns zone truth).
+pub struct ZonePlugin;
+
+impl bevy::app::Plugin for ZonePlugin {
+    fn build(&self, app: &mut bevy::app::App) {
+        app.init_resource::<ZoneState>();
+    }
+}
+
 /// The zone brush state (cockpit-side; the actor owns zone truth).
 #[derive(Resource)]
 pub struct ZoneState {
@@ -165,7 +174,7 @@ pub fn draw_zone_ghost(
             MeshMaterial2d(mat),
             Transform::from_xyz(pos.x, pos.y, z).with_scale(scale),
             ZoneGhost,
-            crate::DM_LAYER,
+            crate::app::DM_LAYER,
         ));
     };
     match shape {

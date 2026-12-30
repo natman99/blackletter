@@ -182,6 +182,22 @@ impl Material2d for FogDmMaterial {
     }
 }
 
+/// Owns the fog: both material plugins, the embedded shaders, the
+/// fog state/dirty resources, and the startup quad spawn (after
+/// `load_map` resizes the fog to the loaded map).
+pub struct FogPlugin;
+
+impl bevy::app::Plugin for FogPlugin {
+    fn build(&self, app: &mut bevy::app::App) {
+        register_fog_shader(app);
+        app.add_plugins(bevy::sprite_render::Material2dPlugin::<FogMaterial>::default())
+            .add_plugins(bevy::sprite_render::Material2dPlugin::<FogDmMaterial>::default())
+            .add_systems(Startup, spawn_fog.in_set(crate::app::Boot::Fog))
+            .insert_resource(FogState::new_all_fogged())
+            .init_resource::<FogDirty>();
+    }
+}
+
 /// Register the embedded fog shaders (call from app setup).
 pub fn register_fog_shader(app: &mut bevy::app::App) {
     bevy::asset::embedded_asset!(app, "fog.wesl");
@@ -274,7 +290,7 @@ pub fn spawn_fog(
         // The fog veil must never eat pointer events for the tokens
         // under it.
         bevy::picking::Pickable::IGNORE,
-        crate::PLAYER_LAYER,
+        crate::app::PLAYER_LAYER,
         FogQuad { image: img.clone() },
     ));
     // DM cockpit treatment: layer 1, cockpit camera only (its mask
@@ -284,7 +300,7 @@ pub fn spawn_fog(
         MeshMaterial2d(dm_mat),
         Transform::from_xyz(cx, cy, 501.0),
         bevy::picking::Pickable::IGNORE,
-        crate::DM_LAYER,
+        crate::app::DM_LAYER,
         FogQuad { image: img },
     ));
 }

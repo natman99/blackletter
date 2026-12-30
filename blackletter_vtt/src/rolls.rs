@@ -61,6 +61,23 @@ pub fn roll_key(
     ));
 }
 
+/// Owns the roll/reaction state. The corpus handle rides in from
+/// `main` (the same layered handle the actor got) so the reaction
+/// menu can label corpus rows.
+pub struct RollsPlugin {
+    pub corpus: blackletter_server::reload::CorpusHandle,
+}
+
+impl bevy::app::Plugin for RollsPlugin {
+    fn build(&self, app: &mut bevy::app::App) {
+        app.init_resource::<ReactionMenu>()
+            .init_resource::<ReactionSlots>()
+            .init_resource::<ReactionTarget>()
+            .insert_resource(CorpusRes(self.corpus.clone()))
+            .add_observer(on_reaction_button);
+    }
+}
+
 /// Menu open/closed (Table mode; `x` toggles, Escape closes through
 /// the mode-switch cleanup path).
 #[derive(Resource, Default)]

@@ -21,6 +21,16 @@ use blackletter_table::grid::DiagonalMode;
 
 use crate::mapload::discover_map;
 
+/// Owns the `TableConfig` resource (discovered from disk at startup).
+/// Applied first: `ThemePlugin` reads the theme name from it.
+pub struct ConfigPlugin;
+
+impl Plugin for ConfigPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(TableConfig::discover());
+    }
+}
+
 /// The live table config (inserted at Startup from `discover`).
 #[derive(Resource, Debug, Clone, PartialEq)]
 pub struct TableConfig {

@@ -69,7 +69,7 @@ pub fn draw_selection(
         // DM-side: the selection is the DM's hover state, not table
         // content — the player window must not show what the DM has
         // selected (infosec: selection is not client-sent state).
-        crate::DM_LAYER,
+        crate::app::DM_LAYER,
     ));
 }
 
@@ -112,7 +112,7 @@ pub fn draw_turn_anchor(
         cased_quad(size, ghost, col(p.bg)),
         Transform::from_translation(crate::mirror::cell_to_world(pos) + Vec3::Z * 0.4),
         TurnAnchorPip,
-        crate::DM_LAYER,
+        crate::app::DM_LAYER,
     ));
 }
 
