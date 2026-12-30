@@ -76,7 +76,7 @@ pub fn cheat_overlay(
                 align_items: AlignItems::Center,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),
+            BackgroundColor(crate::chrome::col(p.bg).with_alpha(0.55)),
             UiTargetCamera(cams.dm),
             CheatOverlay,
         ))

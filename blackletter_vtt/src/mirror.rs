@@ -491,12 +491,22 @@ pub fn apply_outcomes(
                     }
                 }
                 blackletter_protocol::messages::MessageBody::Pinged { cell } => {
+                    // A single expanding 1px ring (the `ping`
+                    // token), not a filled square: attention without
+                    // a blob over the tile. The motion budget is
+                    // grammar's ease-out (no bounce, no idle).
+                    let at = cell_to_world(Pos(cell.0, cell.1));
+                    let ring = meshes.add(bevy::mesh::primitives::AnnulusMeshBuilder::new(
+                        CELL_PX * 0.45,
+                        CELL_PX * 0.45 + crate::grammar::HAIRLINE_PX,
+                        48,
+                    ));
                     commands.spawn((
-                        Sprite::from_color(
-                            Color::srgba(0.95, 0.85, 0.30, 0.9),
-                            Vec2::splat(CELL_PX * 0.5),
-                        ),
-                        Transform::from_translation(cell_to_world(Pos(cell.0, cell.1)) + Vec3::Z),
+                        Mesh2d(ring),
+                        MeshMaterial2d(materials.add(ColorMaterial::from(
+                            crate::chrome::col(theme.map_tokens.ping).with_alpha(0.9),
+                        ))),
+                        Transform::from_xyz(at.x, at.y, crate::grammar::z::PINGS),
                         Ping {
                             born: time.elapsed_secs(),
                         },
@@ -682,22 +692,33 @@ pub struct ZoneView {
     pub role: crate::zone_render::ZoneRole,
 }
 
-/// Render ping rings from outcome bodies + age them out.
+/// Render ping rings from outcome bodies + age them out. One
+/// bounded ease-out expansion (grammar's motion budget: 300ms, no
+/// idle), then a clean despawn back to zero draw.
+/// TABLE_LAYER: both windows see it (attention is shared).
 pub fn ping_visuals(
     time: Res<Time>,
     mut commands: Commands,
-    mut pings: Query<(Entity, &mut Ping, &mut Sprite, &mut Transform)>,
+    mut pings: Query<(
+        Entity,
+        &Ping,
+        &MeshMaterial2d<ColorMaterial>,
+        &mut Transform,
+    )>,
+    mut materials: ResMut<Assets<ColorMaterial>>,
 ) {
-    for (e, p, mut s, mut t) in pings.iter_mut() {
+    for (e, p, mat, mut t) in pings.iter_mut() {
         let age = time.elapsed_secs() - p.born;
-        if age > 1.5 {
+        if age > crate::grammar::VFX_MAX_SECS {
             commands.entity(e).despawn();
             continue;
         }
-        // Expanding, fading ring.
-        let k = age / 1.5;
-        s.color.set_alpha(0.9 * (1.0 - k));
-        t.scale = Vec3::splat(1.0 + k * 2.5);
+        // Expand with the shared ease-out, fade linearly to zero.
+        let k = age / crate::grammar::VFX_MAX_SECS;
+        t.scale = Vec3::splat(1.0 + crate::grammar::ease_out(k) * 0.6);
+        if let Some(mut m) = materials.get_mut(mat) {
+            m.color.set_alpha(0.9 * (1.0 - k));
+        }
     }
 }
 
