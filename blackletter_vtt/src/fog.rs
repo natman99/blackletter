@@ -119,7 +119,8 @@ impl FogState {
     }
 }
 
-/// The player-side fog material: the void + the explored mist.
+/// The player-side fog material: the void + the explored hatch
+/// shroud + the screen-space sightline contour.
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 pub struct FogMaterial {
     #[texture(0)]
@@ -131,6 +132,16 @@ pub struct FogMaterial {
     /// Veil color from the active theme's `fog` token.
     #[uniform(3)]
     pub fog_color: Vec3,
+    /// Hatch/void-dot color: the theme's `hatch` token.
+    #[uniform(4)]
+    pub hatch_color: Vec3,
+    /// Sightline contour hairline: the theme's `accent` token.
+    #[uniform(5)]
+    pub contour_color: Vec3,
+    /// Quad rect in world px: (x0, y0, w, h) — the shader recovers
+    /// world coords from uv for the world-anchored patterns.
+    #[uniform(6)]
+    pub quad_rect: Vec4,
 }
 
 impl Material2d for FogMaterial {
@@ -146,7 +157,9 @@ impl Material2d for FogMaterial {
 }
 
 /// The DM-side fog material: scrim over unexplored, light veil over
-/// explored, and the 1px `accent` contour on the survey boundary.
+/// explored, the drafting hatch over both shroud states (~25%: the
+/// DM reads staged content under it), and the 1px `accent` contour
+/// hairlines — the survey boundary and the exact player sightline.
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 pub struct FogDmMaterial {
     #[texture(0)]
@@ -164,10 +177,12 @@ pub struct FogDmMaterial {
     /// Contour color: the theme's `accent` token.
     #[uniform(5)]
     pub accent: Vec3,
-    /// Contour half-width in texels (the line hugs the explored
-    /// side of the boundary).
+    /// Shroud hatch color: the theme's `hatch` token.
     #[uniform(6)]
-    pub contour_texels: f32,
+    pub hatch_color: Vec3,
+    /// Quad rect in world px: (x0, y0, w, h).
+    #[uniform(7)]
+    pub quad_rect: Vec4,
 }
 
 impl Material2d for FogDmMaterial {
@@ -260,20 +275,25 @@ pub fn spawn_fog(
     if let Some(mut img) = images.get_mut(&img) {
         img.sampler = bevy::image::ImageSampler::nearest();
     }
-    let fog_color = crate::theme::rgb_vec3(theme.map_tokens.fog);
-    let mat = materials.add(FogMaterial {
-        fog: img.clone(),
-        explored_alpha: 0.25,
-        fog_color,
-    });
-    let dm_mat = dm_materials.add(fog_dm_material(&img, &theme));
-
     // The quads cover exactly the fog texture's cell extent, anchored
     // at the fog origin (map cells run origin..origin+size).
     let span_x = map.cells_x as f32 * CELL_PX;
     let span_y = map.cells_y as f32 * CELL_PX;
-    let cx = (state.origin.0 as f32 + map.cells_x as f32 / 2.0) * CELL_PX;
-    let cy = (state.origin.1 as f32 + map.cells_y as f32 / 2.0) * CELL_PX;
+    let x0 = state.origin.0 as f32 * CELL_PX;
+    let y0 = state.origin.1 as f32 * CELL_PX;
+    let cx = x0 + span_x / 2.0;
+    let cy = y0 + span_y / 2.0;
+    // World rect for the shaders' world-anchored hatch/dot patterns.
+    let quad_rect = Vec4::new(x0, y0, span_x, span_y);
+    let mat = materials.add(FogMaterial {
+        fog: img.clone(),
+        explored_alpha: 0.18,
+        fog_color: crate::theme::rgb_vec3(theme.map_tokens.fog),
+        hatch_color: crate::theme::rgb_vec3(theme.map_tokens.hatch),
+        contour_color: crate::theme::rgb_vec3(theme.palette.accent),
+        quad_rect,
+    });
+    let dm_mat = dm_materials.add(fog_dm_material(&img, &theme, quad_rect));
     let mesh = meshes.add(Rectangle::new(span_x, span_y));
     bevy::log::info!(
         "fog quads spawned ({span_x}x{span_y} px, {}x{} texels, shared texture)",
@@ -308,17 +328,19 @@ pub fn spawn_fog(
 /// Build the DM material from the theme (shared by spawn and
 /// retheme).
 #[must_use]
-pub fn fog_dm_material(img: &Handle<Image>, theme: &crate::theme::ActiveTheme) -> FogDmMaterial {
+pub fn fog_dm_material(
+    img: &Handle<Image>,
+    theme: &crate::theme::ActiveTheme,
+    quad_rect: Vec4,
+) -> FogDmMaterial {
     FogDmMaterial {
         fog: img.clone(),
         unexplored_alpha: 0.55,
         explored_alpha: 0.12,
         scrim_color: crate::theme::rgb_vec3(theme.map_tokens.fog_dm_scrim),
         accent: crate::theme::rgb_vec3(theme.palette.accent),
-        // ~7 world px at 50 px cells; a hairline at normal zoom.
-        // (Screen-constant 1px would need a zoom uniform — the
-        // plan's zero-time-uniform stance keeps it texel-fixed.)
-        contour_texels: 0.15,
+        hatch_color: crate::theme::rgb_vec3(theme.map_tokens.hatch),
+        quad_rect,
     }
 }
 

@@ -98,18 +98,22 @@ pub fn theme_cycle(
         }
     }
     let fog_color = rgb_vec3(theme.map_tokens.fog);
+    let hatch = rgb_vec3(theme.map_tokens.hatch);
+    let accent = rgb_vec3(theme.palette.accent);
     for mat in fogs.iter() {
         if let Some(mut m) = fog_materials.get_mut(mat) {
             m.fog_color = fog_color;
+            m.hatch_color = hatch;
+            m.contour_color = accent;
         }
     }
-    // DM quad: scrim + accent contour follow the theme.
+    // DM quad: scrim + accent contours + shroud hatch follow the theme.
     let scrim = rgb_vec3(theme.map_tokens.fog_dm_scrim);
-    let accent = rgb_vec3(theme.palette.accent);
     for mat in dm_fogs.iter() {
         if let Some(mut m) = dm_fog_materials.get_mut(mat) {
             m.scrim_color = scrim;
             m.accent = accent;
+            m.hatch_color = hatch;
         }
     }
     // Draft quad: wall/floor/hairline follow the theme.
