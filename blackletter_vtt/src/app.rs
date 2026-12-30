@@ -226,6 +226,7 @@ impl Plugin for FramePipelinePlugin {
                         .chain(),
                     (
                         crate::overlay::draw_turn_anchor,
+                        crate::overlay::draw_sightline,
                         crate::overlay::readout_pill,
                         crate::fog::reveal_keys,
                         crate::fog::sight_toggle_key,

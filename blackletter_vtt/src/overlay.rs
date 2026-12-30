@@ -116,6 +116,195 @@ pub fn draw_turn_anchor(
     ));
 }
 
+/// Marks the cover sightline overlay (rebuilt on focus/hover change).
+#[derive(Component)]
+pub struct SightlineQuad;
+
+/// The targeting sightline (Typeset Ledger: "Targeting & Cover
+/// Sightline — crisp 1px accent dimension line with perpendicular
+/// end-ticks; any wall/pillar intersection that grants Half (+2) or
+/// Three-Quarters (+5) cover stamps a tiny warn notch + mono
+/// `+2 COV` label at the impact point").
+///
+/// Drawn when a token is focused and the cursor is over the board:
+/// the same focus->cursor pair the pill's range readout uses, so
+/// aiming a ranged attack reads as geometry, not just a number.
+/// The verdict comes from `blackletter_table::grid::cover_between`
+/// (the 2014 corner-ray cast, Step A) — the same geometry the rules
+/// engine will use when attacks resolve, so the table and the DM's
+/// eye never disagree.
+///
+/// Event-driven like every other overlay: rebuilt only when the
+/// focused token, the hovered cell, or the theme changes.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one straight-line draw: line, ticks, notches, label"
+)]
+pub fn draw_sightline(
+    focus: Res<Focus>,
+    preview: Res<MovePreview>,
+    tokens: Query<(&TokenView, &Transform)>,
+    map: Res<crate::mapload::TableMap>,
+    theme: Res<ActiveTheme>,
+    fonts: Res<crate::theme::UiFonts>,
+    mut last: Local<(
+        Option<blackletter_protocol::ids::TokenId>,
+        Option<blackletter_table::grid::Pos>,
+    )>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<ColorMaterial>>,
+) {
+    let key = (focus.token, preview.hover);
+    if *last == key && !theme.is_changed() {
+        return;
+    }
+    *last = key;
+    commands.despawn_all::<With<SightlineQuad>>();
+    let (Some(sel), Some(cell)) = (focus.token, preview.hover) else {
+        return;
+    };
+    let Some((_, t)) = tokens.iter().find(|(v, _)| v.id == sel) else {
+        return;
+    };
+    let from = crate::mirror::world_to_cell(t.translation);
+    if from == cell {
+        return;
+    }
+    let p = &theme.palette;
+    // Sight blocking follows the same predicate the pill's LoS gate
+    // and the fog use: blocked cells stop sight, off-map is
+    // transparent.
+    let blocked_cell =
+        |q: blackletter_table::grid::Pos| map.cells.get(&q).is_some_and(|c| c.blocked);
+    // Other tokens' spaces are the creature layer (endpoints exempt
+    // inside cover_between itself).
+    let occupant = |q: blackletter_table::grid::Pos| {
+        tokens
+            .iter()
+            .any(|(v, tt)| v.id != sel && crate::mirror::world_to_cell(tt.translation) == q)
+    };
+    let verdict = blackletter_table::grid::cover_between(blocked_cell, occupant, from, cell);
+
+    let a = crate::mirror::cell_to_world(from).xy();
+    let b = crate::mirror::cell_to_world(cell).xy();
+    let d = b - a;
+    let len = d.length();
+    if len <= 0.0 {
+        return;
+    }
+    let angle = d.y.atan2(d.x);
+    let mid = (a + b) * 0.5;
+    let hair = crate::grammar::HAIRLINE_PX;
+    // Total cover: the line itself reads as denied — dashed danger
+    // with an X at the first blocker, no end-tick at the target.
+    let total = verdict.cover == blackletter_table::grid::Cover::Total;
+    let line_col = if total {
+        col(p.danger).with_alpha(0.85)
+    } else {
+        col(p.accent).with_alpha(0.85)
+    };
+    if total {
+        // Dashed hairline (grammar: dashed = projected/denied).
+        let n = (len / 10.0).max(1.0).ceil() as usize;
+        let step = len / n as f32;
+        for k in 0..n {
+            let at = a + d.normalize_or_zero() * ((k as f32 + 0.5) * step);
+            commands.spawn((
+                Mesh2d(meshes.add(Rectangle::new(step * 0.6, hair))),
+                MeshMaterial2d(materials.add(ColorMaterial::from(line_col))),
+                Transform::from_xyz(at.x, at.y, crate::grammar::z::SIGHTLINES),
+                SightlineQuad,
+                crate::app::DM_LAYER,
+            ));
+        }
+    } else {
+        // Solid 1px accent hairline + 1px bg casing (grammar:
+        // HAIRLINE + universal casing).
+        commands.spawn((
+            Mesh2d(meshes.add(Rectangle::new(len + 2.0, hair + 2.0))),
+            MeshMaterial2d(materials.add(ColorMaterial::from(col(p.bg)))),
+            Transform::from_xyz(mid.x, mid.y, crate::grammar::z::SIGHTLINES)
+                .with_rotation(Quat::from_rotation_z(angle)),
+            SightlineQuad,
+            crate::app::DM_LAYER,
+        ));
+        commands.spawn((
+            Mesh2d(meshes.add(Rectangle::new(len, hair))),
+            MeshMaterial2d(materials.add(ColorMaterial::from(line_col))),
+            Transform::from_xyz(mid.x, mid.y, crate::grammar::z::SIGHTLINES + 0.05)
+                .with_rotation(Quat::from_rotation_z(angle)),
+            SightlineQuad,
+            crate::app::DM_LAYER,
+        ));
+        // Perpendicular end-ticks at both ends (dimension-line
+        // idiom): short hairlines across the line's ends.
+        for end in [a, b] {
+            commands.spawn((
+                Mesh2d(meshes.add(Rectangle::new(hair, 9.0))),
+                MeshMaterial2d(materials.add(ColorMaterial::from(line_col))),
+                Transform::from_xyz(end.x, end.y, crate::grammar::z::SIGHTLINES + 0.05)
+                    .with_rotation(Quat::from_rotation_z(angle + std::f32::consts::FRAC_PI_2)),
+                SightlineQuad,
+                crate::app::DM_LAYER,
+            ));
+        }
+    }
+    // Cover stamp: a warn notch at the first blocking cell + the
+    // mono verdict label offset off the line (the Ledger's
+    // "+2 COV" at the impact point).
+    if let Some(&first) = verdict.blockers.first() {
+        let at = crate::mirror::cell_to_world(first).xy();
+        let notch = col(p.warning).with_alpha(0.95);
+        // The notch: a small + (two hairline bars) cased in bg.
+        for rot in [0.0, std::f32::consts::FRAC_PI_2] {
+            commands.spawn((
+                Mesh2d(meshes.add(Rectangle::new(11.0, hair + 2.0))),
+                MeshMaterial2d(materials.add(ColorMaterial::from(col(p.bg)))),
+                Transform::from_xyz(at.x, at.y, crate::grammar::z::SIGHTLINES + 0.1)
+                    .with_rotation(Quat::from_rotation_z(rot)),
+                SightlineQuad,
+                crate::app::DM_LAYER,
+            ));
+            commands.spawn((
+                Mesh2d(meshes.add(Rectangle::new(9.0, hair))),
+                MeshMaterial2d(materials.add(ColorMaterial::from(notch))),
+                Transform::from_xyz(at.x, at.y, crate::grammar::z::SIGHTLINES + 0.15)
+                    .with_rotation(Quat::from_rotation_z(rot)),
+                SightlineQuad,
+                crate::app::DM_LAYER,
+            ));
+        }
+        let (label, lcol) = match verdict.cover {
+            blackletter_table::grid::Cover::Half => ("+2 COV", p.warning),
+            blackletter_table::grid::Cover::ThreeQuarters => ("+5 COV", p.warning),
+            blackletter_table::grid::Cover::Total => ("NO LoE", p.danger),
+            blackletter_table::grid::Cover::None => ("", p.text),
+        };
+        if !label.is_empty() {
+            // Offset perpendicular off the line so the stamp never
+            // sits on the hairline itself.
+            let perp = Vec2::new(-d.y, d.x).normalize_or_zero() * 16.0;
+            commands.spawn((
+                Text2d(label.to_string()),
+                TextFont {
+                    font: fonts.regular.clone().into(),
+                    font_size: FontSize::Px(11.0),
+                    ..default()
+                },
+                TextColor(col(lcol)),
+                Transform::from_xyz(
+                    at.x + perp.x,
+                    at.y + perp.y,
+                    crate::grammar::z::SIGHTLINES + 0.2,
+                ),
+                SightlineQuad,
+                crate::app::DM_LAYER,
+            ));
+        }
+    }
+}
+
 /// The pill's text as colored runs (0.20: multi-colored text is
 /// sibling `Text` nodes, not sections inside one). `sections`
 /// carries the amber-flagged fragments of `label`; the rest renders
