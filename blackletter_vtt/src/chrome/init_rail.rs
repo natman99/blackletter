@@ -19,8 +19,13 @@ pub fn sync_init_rail(
     focus: Res<crate::input::Focus>,
     mut sig: Local<String>,
     mut commands: Commands,
-    sections: Query<(Entity, &Children), With<CreatureSection>>,
-    rows: Query<(), With<InitRow>>,
+    // NB: query the section by marker only. A freshly spawned
+    // container has no `Children` component until its first child
+    // lands, so `&Children` here matched nothing on the first
+    // rebuild - rows never got parented, became root UI nodes, and
+    // stacked at the window's top-left corner (the user's
+    // "overlapping chips, same at every window size").
+    sections: Query<Entity, With<CreatureSection>>,
 ) {
     // Roster signature: labels, factions, conditions, and cell —
     // any change rebuilds the strip. (Cheap: the roster is small.)
@@ -50,15 +55,9 @@ pub fn sync_init_rail(
     *sig = new_sig;
 
     let p = &theme.palette;
-    // Clear old rows (the section headers stay: they have no
-    // InitRow).
-    for (_section, children) in sections.iter() {
-        for child in children.iter() {
-            if rows.get(child).is_ok() {
-                commands.entity(child).despawn();
-            }
-        }
-    }
+    // Clear old rows (despawn_all is the 0.20 idiom; the section
+    // headers have no InitRow and stay).
+    commands.despawn_all::<With<InitRow>>();
     // Rows in encounter order (query order == spawn order == the
     // staged encounter's token order).
     let mut roster: Vec<(&TokenView, &Transform)> = tokens.iter().collect();
@@ -191,7 +190,7 @@ pub fn sync_init_rail(
                 .id();
             commands.entity(row).add_child(pill);
         }
-        for (section, _) in sections.iter() {
+        for section in sections.iter() {
             commands.entity(section).add_child(row);
         }
     }

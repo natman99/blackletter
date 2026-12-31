@@ -42,8 +42,9 @@ pub fn sync_effects_section(
     focus: Res<ZoneFocus>,
     mut sig: Local<String>,
     mut commands: Commands,
-    sections: Query<(Entity, &Children), With<EffectsSection>>,
-    rows: Query<(), (With<EffectRow>, Without<InitRow>)>,
+    // Marker-only query: an empty container has no `Children`
+    // component yet (see init_rail's note on the corner-stack bug).
+    sections: Query<Entity, With<EffectsSection>>,
 ) {
     let mut parts: Vec<String> = mirror
         .zones
@@ -68,13 +69,7 @@ pub fn sync_effects_section(
 
     // Clear old rows (the section's own header, spawned with the
     // container in spawn.rs, has no EffectRow and stays).
-    for (_section, children) in sections.iter() {
-        for child in children.iter() {
-            if rows.get(child).is_ok() {
-                commands.entity(child).despawn();
-            }
-        }
-    }
+    commands.despawn_all::<With<EffectRow>>();
 
     let p = &theme.palette;
     for z in &mirror.zones {
@@ -170,7 +165,7 @@ pub fn sync_effects_section(
                 .id();
             commands.entity(row).add_child(x);
         }
-        for (section, _) in sections.iter() {
+        for section in sections.iter() {
             commands.entity(section).add_child(row);
         }
     }

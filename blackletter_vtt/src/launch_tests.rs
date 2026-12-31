@@ -142,6 +142,104 @@ fn the_cockpit_boots_and_runs_frames_headless() {
 /// `ButtonInput` is ONE global resource fed by whichever window has
 /// focus, so keys typed into the broadcast window used to drive the
 /// DM's Table systems (grade, fog, undo, mode switches). The fix is
+/// The corner-stack regression (user 2026-12-31: sidebar chips
+/// overlapping, identical at every window size): the section
+/// queries used `&Children`, which an empty container does not have
+/// yet, so rows were never parented and became root UI nodes
+/// anchored at the window's top-left. This test spawns a token and
+/// a zone into the booted cockpit and asserts every rail row is a
+/// CHILD of its section container.
+#[test]
+fn rail_rows_parent_under_their_sections_not_the_window_root() {
+    let dir = std::env::temp_dir().join(format!(
+        "blackletter-parent-probe-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let mut app = headless_app(&dir);
+    app.update();
+    app.update();
+
+    // A token (drives the creature rows) and a zone (drives the
+    // effects rows), inserted directly - the mirror's own spawn
+    // path needs a live session, and this test is about parenting.
+    let token = blackletter_protocol::ids::TokenId::new_v4();
+    app.world_mut().spawn((
+        crate::mirror::TokenView {
+            id: token,
+            label: "Skeleton".into(),
+            hp_current: 10,
+            hp_max: 10,
+            decoy_hp: None,
+            body_mat: Handle::default(),
+            faction: blackletter_table::state::Faction::Hostile,
+            order: 0,
+            instance: 1,
+            instance_label: "S1".into(),
+            conditions: vec!["prone".into()],
+            light: None,
+            faction_str: "hostile",
+        },
+        Transform::from_xyz(175.0, 225.0, 0.0),
+    ));
+    {
+        let mut m = app.world_mut().resource_mut::<crate::mirror::ZoneMirror>();
+        m.zones.push(crate::mirror::ZoneViewData {
+            id: blackletter_protocol::ids::ZoneId::new_v4(),
+            shape: blackletter_protocol::commands::ZoneShape::Circle {
+                center: (3, 4),
+                radius_ft: 5,
+            },
+            role: crate::zone_render::ZoneRole::Hazard,
+            label: "Spike Growth".into(),
+            hidden: false,
+            caster: None,
+        });
+    }
+    // Two more updates: the rails' signature gates see the new
+    // roster/zones and rebuild.
+    app.update();
+    app.update();
+
+    let world = app.world_mut();
+    let mut checked = 0;
+    // InitRow rows under a CreatureSection.
+    {
+        let mut q = world.query_filtered::<&ChildOf, With<crate::chrome::InitRow>>();
+        for parent in q.iter(world) {
+            assert!(
+                world
+                    .entity(parent.0)
+                    .contains::<crate::chrome::CreatureSection>(),
+                "creature row parented to a non-section entity"
+            );
+            checked += 1;
+        }
+    }
+    {
+        let mut q = world.query_filtered::<&ChildOf, With<crate::chrome::EffectRow>>();
+        for parent in q.iter(world) {
+            assert!(
+                world
+                    .entity(parent.0)
+                    .contains::<crate::chrome::EffectsSection>(),
+                "effect row parented to a non-section entity"
+            );
+            checked += 1;
+        }
+    }
+    assert!(
+        checked >= 2,
+        "expected rows for the token and the zone, saw {checked}"
+    );
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `InputOwner`: `track_input_owner` reads window focus first in the
 /// frame, and every DM-side input system gates on
 /// `dm_owns_keyboard`. This test pins both directions — a hotkey
