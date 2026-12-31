@@ -36,6 +36,7 @@
 use bevy::prelude::*;
 
 mod cheat;
+mod effects_rail;
 mod init_rail;
 mod inspector;
 mod rails;
@@ -45,6 +46,7 @@ mod style;
 mod tray;
 
 pub use cheat::*;
+pub use effects_rail::*;
 pub use init_rail::*;
 pub use inspector::*;
 pub use rails::*;
@@ -63,6 +65,7 @@ impl Plugin for ChromePlugin {
             .add_systems(Startup, spawn_chrome.in_set(crate::app::Boot::Chrome))
             .add_observer(on_panel_toggle)
             .add_observer(on_init_row_activate)
+            .add_observer(on_effect_row_activate)
             .add_observer(on_brush_button);
     }
 }
@@ -152,6 +155,16 @@ pub struct InspectorPanel;
 /// token mirror's roster signature changes).
 #[derive(Component)]
 pub struct InitRail;
+
+/// Marks the rail's creature section (the turn-order rows live
+/// here; rebuilt on roster change).
+#[derive(Component)]
+pub struct CreatureSection;
+
+/// Marks the rail's effects section (the live-zone rows live here;
+/// rebuilt on zone-set/selection change).
+#[derive(Component)]
+pub struct EffectsSection;
 
 /// Marks initiative-rail rows (despawned on roster change), and
 /// carries the token the row selects on click.

@@ -19,7 +19,7 @@ pub fn sync_init_rail(
     focus: Res<crate::input::Focus>,
     mut sig: Local<String>,
     mut commands: Commands,
-    rails: Query<(Entity, &Children), With<InitRail>>,
+    sections: Query<(Entity, &Children), With<CreatureSection>>,
     rows: Query<(), With<InitRow>>,
 ) {
     // Roster signature: labels, factions, conditions, and cell —
@@ -50,8 +50,9 @@ pub fn sync_init_rail(
     *sig = new_sig;
 
     let p = &theme.palette;
-    // Clear old rows (the sort header stays: it has no InitRow).
-    for (_rail, children) in rails.iter() {
+    // Clear old rows (the section headers stay: they have no
+    // InitRow).
+    for (_section, children) in sections.iter() {
         for child in children.iter() {
             if rows.get(child).is_ok() {
                 commands.entity(child).despawn();
@@ -190,8 +191,8 @@ pub fn sync_init_rail(
                 .id();
             commands.entity(row).add_child(pill);
         }
-        for (rail, _) in rails.iter() {
-            commands.entity(rail).add_child(row);
+        for (section, _) in sections.iter() {
+            commands.entity(section).add_child(row);
         }
     }
 }

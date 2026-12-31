@@ -256,24 +256,77 @@ pub fn spawn_chrome_for(
             },
             solid(p),
             InitRail,
-            children![((
-                Node {
-                    height: Val::Px(22.0),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    border: UiRect::bottom(Val::Px(1.0)),
-                    ..default()
-                },
-                children![(
-                    Text::new("\u{21c4}"), // turn-order sort mark
-                    TextFont {
-                        font: fonts.regular.clone().into(),
-                        font_size: FontSize::Px(12.0),
+            children![
+                (
+                    Node {
+                        height: Val::Px(22.0),
+                        flex_shrink: 0.0,
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        border: UiRect::bottom(Val::Px(1.0)),
                         ..default()
                     },
-                    TextColor(col(p.text_faint)),
-                )],
-            ),)],
+                    children![(
+                        Text::new("\u{21c4}"), // turn-order sort mark
+                        TextFont {
+                            font: fonts.regular.clone().into(),
+                            font_size: FontSize::Px(12.0),
+                            ..default()
+                        },
+                        TextColor(col(p.text_faint)),
+                    )],
+                ),
+                // Two stacked sections (the sidebar split): the
+                // creature rows live in the first, the live zones
+                // in the second. Structural order beats append
+                // order — a roster rebuild re-adds creature rows
+                // into the creature section, never below the
+                // effects rows.
+                (
+                    Node {
+                        display: Display::Flex,
+                        flex_direction: FlexDirection::Column,
+                        flex_grow: 1.0,
+                        flex_shrink: 1.0,
+                        min_height: Val::Px(0.0),
+                        overflow: Overflow::clip_y(),
+                        ..default()
+                    },
+                    CreatureSection,
+                ),
+                (
+                    Node {
+                        display: Display::Flex,
+                        flex_direction: FlexDirection::Column,
+                        flex_grow: 0.4,
+                        flex_shrink: 1.0,
+                        min_height: Val::Px(0.0),
+                        overflow: Overflow::clip_y(),
+                        border: UiRect::top(Val::Px(1.0)),
+                        ..default()
+                    },
+                    surface(p),
+                    EffectsSection,
+                    children![((
+                        Node {
+                            height: Val::Px(18.0),
+                            flex_shrink: 0.0,
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        },
+                        children![(
+                            Text::new("FX"),
+                            TextFont {
+                                font: fonts.bold.clone().into(),
+                                font_size: FontSize::Px(9.0),
+                                ..default()
+                            },
+                            TextColor(col(p.text_faint)),
+                        )],
+                    ),)],
+                ),
+            ],
         ));
     }
 

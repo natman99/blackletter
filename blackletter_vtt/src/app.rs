@@ -285,6 +285,10 @@ impl Plugin for FramePipelinePlugin {
                     crate::log::log_toast,
                     crate::log::log_hover_visuals,
                     crate::chrome::sync_init_rail,
+                    // The sidebar's second section (live zones):
+                    // after the creature rows so the rail reads
+                    // top-down CREATURES then EFFECTS.
+                    crate::chrome::sync_effects_section,
                     crate::chrome::sync_inspector,
                     // The zone brush steals the wheel while it is
                     // open (5 ft per notch): must read the events
