@@ -58,6 +58,44 @@ const GAP_ABOVE_EDGE: f32 = 14.0;
 const CHIP_GAP: f32 = 6.0;
 const REMOVE_W: f32 = 22.0;
 
+/// The badge's side around its shape, rotated by zone index (the
+/// same index-rotation trick as the zone hatch angles): clustered
+/// zones (the common case — overlapping fireballs, a wall of
+/// auras) fan their chips out instead of stacking every label on
+/// the same top edge into one unreadable clump.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BadgeSide {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+#[must_use]
+pub fn badge_side(index: usize) -> BadgeSide {
+    match index % 4 {
+        0 => BadgeSide::Top,
+        1 => BadgeSide::Right,
+        2 => BadgeSide::Bottom,
+        _ => BadgeSide::Left,
+    }
+}
+
+/// The chip's anchor (its center): the chip's near edge sits `gap`
+/// px out from the shape's edge on `side`, the chip centered along
+/// that edge. `half` are the shape's half-extents (x, y),
+/// `chip_half` the chip's half size (x, y). Every chip lands fully
+/// outside its shape, so the zone's own perimeter stays readable.
+#[must_use]
+pub fn badge_anchor(center: Vec2, half: Vec2, side: BadgeSide, gap: f32, chip_half: Vec2) -> Vec2 {
+    match side {
+        BadgeSide::Top => center + Vec2::new(0.0, half.y + gap + chip_half.y),
+        BadgeSide::Bottom => center - Vec2::new(0.0, half.y + gap + chip_half.y),
+        BadgeSide::Right => center + Vec2::new(half.x + gap + chip_half.x, 0.0),
+        BadgeSide::Left => center - Vec2::new(half.x + gap + chip_half.x, 0.0),
+    }
+}
+
 /// Truncate a zone label for the chip (corpus names run long; the
 /// full name lives in the log and the effects sidebar).
 #[must_use]
@@ -69,6 +107,18 @@ pub fn badge_label(label: &str) -> String {
     // never leaves a dangling space before the glyph.
     let cut: String = label.chars().take(14).collect();
     format!("{}\u{2026}", cut.trim_end())
+}
+
+/// How far a colliding chip may be pushed outward along its side
+/// normal before we give up (a clump of a dozen zones still reads:
+/// the stack is bounded, and the effects sidebar is the fallback
+/// list at that density).
+const MAX_CHIP_STACK: usize = 8;
+
+/// Axis-aligned rect overlap in world px (center + half-extents).
+#[must_use]
+fn rects_overlap(a_c: Vec2, a_h: Vec2, b_c: Vec2, b_h: Vec2) -> bool {
+    (a_c.x - b_c.x).abs() < a_h.x + b_h.x && (a_c.y - b_c.y).abs() < a_h.y + b_h.y
 }
 
 /// Rebuild all badges when the zone set, theme, or zoom changed.
@@ -108,16 +158,18 @@ pub fn sync_zone_badges(
     }
     let zoom = cam.zoom;
     let p = &theme.palette;
+    // Chips already placed this rebuild (world-space center +
+    // half-extents): the collision pass reads this so a new chip
+    // never lands on top of an earlier one.
+    let mut placed: Vec<(Vec2, Vec2)> = Vec::new();
     for (index, view) in mirror.zones.iter().enumerate() {
         let layers = if view.hidden {
             crate::app::DM_LAYER
         } else {
             crate::app::TABLE_LAYER
         };
-        let (_geom, center) = shape_geom(&view.shape);
-        let half_y = shape_half_y(&view.shape);
-        // The chip rides the shape's top edge, screen-constant.
-        let anchor = center + Vec2::new(0.0, half_y + GAP_ABOVE_EDGE * zoom);
+        let (geom, center) = shape_geom(&view.shape);
+        let half = Vec2::new(geom.y, geom.z);
         let selected = focus.0 == Some(view.id);
         let tethered = view.caster.is_some();
         // Semantic border: the zone's role color; selection
@@ -138,6 +190,34 @@ pub fn sync_zone_badges(
             badge_label(&view.label)
         };
         let w = (CHIP_PAD * 2.0 + text.chars().count() as f32 * CHAR_W).max(30.0);
+        let chip_half = Vec2::new(w / 2.0, CHIP_H / 2.0);
+        // The side rotates by zone index (top/right/bottom/left):
+        // clustered zones fan their chips around the perimeter
+        // instead of stacking every label on one edge (the user's
+        // "every badge stuffed into the corner" clump). Then a
+        // collision pass pushes a chip outward along its side
+        // normal until it clears every chip already placed.
+        let side = badge_side(index);
+        let normal = match side {
+            BadgeSide::Top => Vec2::new(0.0, 1.0),
+            BadgeSide::Bottom => Vec2::new(0.0, -1.0),
+            BadgeSide::Right => Vec2::new(1.0, 0.0),
+            BadgeSide::Left => Vec2::new(-1.0, 0.0),
+        };
+        let mut anchor = badge_anchor(center, half, side, GAP_ABOVE_EDGE * zoom, chip_half);
+        // World-space chip extents (the chip is zoom-compensated:
+        // at zoom z it occupies chip_half * z world px).
+        let world_half = chip_half * zoom;
+        for _ in 0..MAX_CHIP_STACK {
+            if placed
+                .iter()
+                .all(|(pc, ph)| !rects_overlap(anchor, world_half, *pc, *ph))
+            {
+                break;
+            }
+            anchor += normal * (CHIP_H + 2.0) * zoom;
+        }
+        placed.push((anchor, world_half));
         spawn_chip(
             &mut commands,
             &mut meshes,
@@ -256,13 +336,6 @@ fn spawn_chip(
         });
 }
 
-/// Half-extent (world px) of a shape along y — the badge anchor.
-#[must_use]
-fn shape_half_y(shape: &blackletter_protocol::commands::ZoneShape) -> f32 {
-    let (geom, _) = shape_geom(shape);
-    geom.z
-}
-
 /// Hit test: is `world_px` inside a badge rect? Returns the badge's
 /// zone, whether the `×` chip was hit, and the chip's center (the
 /// tether drag's origin — the drag starts from the badge, not the
@@ -354,12 +427,57 @@ impl Plugin for ZoneBadgesPlugin {
 mod tests {
     use super::*;
     use crate::mirror::CELL_PX;
+    use blackletter_protocol::commands::ZoneShape;
 
     #[test]
     fn badge_label_truncates_with_ellipsis() {
         assert_eq!(badge_label("Spike Growth"), "Spike Growth");
         assert_eq!(badge_label("Wall Of Force Field"), "Wall Of Force\u{2026}");
         assert_eq!(badge_label("Wall Of Force").chars().count(), 13);
+    }
+
+    #[test]
+    fn badge_sides_rotate_by_index() {
+        assert_eq!(badge_side(0), BadgeSide::Top);
+        assert_eq!(badge_side(1), BadgeSide::Right);
+        assert_eq!(badge_side(2), BadgeSide::Bottom);
+        assert_eq!(badge_side(3), BadgeSide::Left);
+        // The rotation wraps: a fifth zone starts at the top again.
+        assert_eq!(badge_side(4), BadgeSide::Top);
+    }
+
+    #[test]
+    fn badge_anchor_sits_fully_outside_the_shape() {
+        let center = Vec2::new(100.0, 100.0);
+        let half = Vec2::new(50.0, 50.0);
+        let chip = Vec2::new(40.0, 10.0);
+        let gap = 14.0;
+        // Top: the chip's bottom edge is gap above the shape's top.
+        let a = badge_anchor(center, half, BadgeSide::Top, gap, chip);
+        assert_eq!(a, Vec2::new(100.0, 174.0));
+        // Bottom / Left mirror it.
+        assert_eq!(
+            badge_anchor(center, half, BadgeSide::Bottom, gap, chip),
+            Vec2::new(100.0, 26.0)
+        );
+        // 100 - (50 shape half + 14 gap + 40 chip half) = -4.
+        assert_eq!(
+            badge_anchor(center, half, BadgeSide::Left, gap, chip),
+            Vec2::new(-4.0, 100.0)
+        );
+        // Right: the chip's left edge is gap right of the shape.
+        assert_eq!(
+            badge_anchor(center, half, BadgeSide::Right, gap, chip),
+            Vec2::new(204.0, 100.0)
+        );
+    }
+
+    #[test]
+    fn rect_overlap_is_axis_aligned_and_touch_exclusive() {
+        let h = Vec2::new(10.0, 10.0);
+        assert!(rects_overlap(Vec2::ZERO, h, Vec2::new(15.0, 0.0), h));
+        assert!(!rects_overlap(Vec2::ZERO, h, Vec2::new(20.0, 0.0), h));
+        assert!(!rects_overlap(Vec2::ZERO, h, Vec2::new(0.0, 50.0), h));
     }
 
     #[test]
@@ -376,5 +494,72 @@ mod tests {
             (w.y / CELL_PX).floor() as i32,
         );
         assert_eq!(cell, blackletter_table::grid::Pos(1, 0));
+    }
+    /// The user's complaint: clustered zones stacked every chip on
+    /// the same edge into one clump. Four zones sharing a cell must
+    /// land on four different sides, non-overlapping.
+    #[test]
+    fn clustered_zones_fan_their_badges_out() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.init_resource::<crate::mirror::ZoneMirror>();
+        app.init_resource::<crate::theme::ActiveTheme>();
+        app.init_resource::<crate::theme::ThemeChanged>();
+        app.init_resource::<crate::cam::DmCamera>();
+        app.init_resource::<BadgesDirty>();
+        app.init_resource::<ZoneFocus>();
+        app.insert_resource(crate::theme::UiFonts {
+            regular: Handle::default(),
+            bold: Handle::default(),
+            prose: Handle::default(),
+        });
+        app.init_resource::<Assets<Mesh>>();
+        app.init_resource::<Assets<ColorMaterial>>();
+        {
+            let mut m = app.world_mut().resource_mut::<crate::mirror::ZoneMirror>();
+            for i in 0..4 {
+                m.zones.push(crate::mirror::ZoneViewData {
+                    id: ZoneId::new_v4(),
+                    shape: ZoneShape::Circle {
+                        center: (3, 4),
+                        radius_ft: 5,
+                    },
+                    role: crate::zone_render::ZoneRole::Hazard,
+                    label: format!("Zone {i}"),
+                    hidden: false,
+                    caster: None,
+                });
+            }
+        }
+        app.add_systems(Update, sync_zone_badges);
+        app.update();
+        app.update();
+        let mut q = app.world_mut().query::<&ZoneBadge>();
+        let centers: Vec<Vec2> = q
+            .iter(app.world())
+            .filter(|b| !b.remove)
+            .map(|b| b.center)
+            .collect();
+        assert_eq!(centers.len(), 4);
+        // No two chips overlap (world-space rects).
+        for (i, a) in centers.iter().enumerate() {
+            for b in centers[i + 1..].iter() {
+                assert!(
+                    !rects_overlap(*a, Vec2::new(60.0, 10.0), *b, Vec2::new(60.0, 10.0)),
+                    "chips {i} and {} overlap: {a:?} vs {b:?}",
+                    i + 1
+                );
+            }
+        }
+        // They spread around the shape: distinct x AND y (a stack on
+        // one edge would share x).
+        let xs: Vec<f32> = centers.iter().map(|c| c.x).collect();
+        let ys: Vec<f32> = centers.iter().map(|c| c.y).collect();
+        assert!(
+            xs.windows(2).any(|w| w[0] != w[1]),
+            "badges share one column"
+        );
+        assert!(ys.windows(2).any(|w| w[0] != w[1]), "badges share one row");
+        println!("fan: {centers:?}");
     }
 }
